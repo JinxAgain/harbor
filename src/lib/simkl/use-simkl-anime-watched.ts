@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { airedOnly } from "@/lib/aired";
 import type { KitsuEpisode } from "@/lib/providers/kitsu";
+import { getLocalCache, subscribeSimklCache } from "./activities/store";
 import { resolveAnimeAliasKeys } from "./ids";
 import {
+  buildSimklProgressFromCache,
   loadSimklProgress,
   peekSimklWatchedMap,
   type WatchlistStatus,
@@ -69,7 +71,7 @@ export function computeSimklAnimeWatched(
     (a, b) => (a.seasonNumber ?? 1) - (b.seasonNumber ?? 1) || a.number - b.number,
   );
 
-  if (statusCompleted) {
+  if (statusCompleted && watchedKeys.size === 0) {
     for (const ep of sortedAired) {
       watchedKeys.add(`${ep.seasonNumber ?? 1}:${ep.number}`);
     }
@@ -119,13 +121,28 @@ export function useSimklAnimeWatched(
     }
 
     let cancelled = false;
-    void (async () => {
+    let resolvedAliases: string[] | null = null;
+
+    const applyFromMemory = () => {
+      if (cancelled || !resolvedAliases) return;
+      const progress = buildSimklProgressFromCache(getLocalCache());
+      const { watchedKeys, completed } = computeSimklAnimeWatched(
+        resolvedAliases,
+        progress.watched,
+        progress.statuses,
+        episodesRef.current,
+      );
+      setResult({ watchedKeys, completed, simklMap: progress.watched });
+    };
+
+    const run = async () => {
       try {
         const [progress, aliasKeys] = await Promise.all([
           loadSimklProgress(),
           resolveAnimeAliasKeys(harborId, imdbId),
         ]);
         if (cancelled) return;
+        resolvedAliases = aliasKeys;
         const { watchedKeys, completed } = computeSimklAnimeWatched(
           aliasKeys,
           progress.watched,
@@ -136,13 +153,25 @@ export function useSimklAnimeWatched(
       } catch {
         // Ignored, graceful fallback
       }
-    })();
+    };
+
+    void resolveAnimeAliasKeys(harborId, imdbId)
+      .then((aliasKeys) => {
+        if (cancelled) return;
+        resolvedAliases = aliasKeys;
+        if (getLocalCache()) applyFromMemory();
+      })
+      .catch(() => {});
+
+    void run();
+    // Subscribe strictly to in-memory cache updates so cache saves never loop into network syncs.
+    const unsub = subscribeSimklCache(applyFromMemory);
 
     return () => {
       cancelled = true;
+      unsub();
     };
   }, [harborId, imdbId, isConnected, epSig]);
 
   return result;
 }
-

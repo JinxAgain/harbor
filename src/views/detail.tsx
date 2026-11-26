@@ -117,7 +117,13 @@ import type { ListItemInput } from "@/lib/custom-lists";
 import { AddToAnilistButton } from "./detail/add-to-anilist-button";
 import { AddToMalButton } from "@/components/mal/add-to-mal-button";
 import { AddToSimklButton } from "./detail/add-to-simkl-button";
-import { getLocalCache, saveLocalCache } from "@/lib/simkl/activities";
+import {
+  getLocalCache,
+  getSimklCacheVersion,
+  isSimklMovieCompleted,
+  saveLocalCache,
+  subscribeSimklCache,
+} from "@/lib/simkl/activities";
 import { simklRequest } from "@/lib/simkl/client";
 import { CollectionRow } from "./detail/collection-row";
 import { SharedCrewLine } from "./detail/shared-crew-line";
@@ -577,7 +583,9 @@ export function DetailView({
     void fetchCinemetaMeta(capstanMeta.kind === "series" ? "series" : "movie", id)
       .then((full) => {
         if (cancelled || !full?.videos?.length) return;
-        setCinemetaFull((prev) => (prev && prev.id === meta.id ? { ...prev, videos: full.videos } : full));
+        setCinemetaFull((prev) =>
+          prev && prev.id === meta.id ? { ...prev, videos: full.videos } : full,
+        );
       })
       .catch(() => {});
     return () => {
@@ -1108,14 +1116,8 @@ export function DetailView({
     animeEpisodes,
     detail?.imdbId,
   );
-  const { watchedKeys: anilistAnimeWatchedKeys } = useAnilistWatched(
-    animeTrackId,
-    animeEpisodes,
-  );
-  const { watchedKeys: malAnimeWatchedKeys } = useMalWatched(
-    animeTrackId,
-    animeEpisodes,
-  );
+  const { watchedKeys: anilistAnimeWatchedKeys } = useAnilistWatched(animeTrackId, animeEpisodes);
+  const { watchedKeys: malAnimeWatchedKeys } = useMalWatched(animeTrackId, animeEpisodes);
   const rating = isAnime ? malRating : (imdbRatingValue ?? detail?.rating ?? meta.imdbRating);
   const runtime = detail?.runtime ?? capstanMeta?.meta.runtime;
   const genres = detail?.genres ?? meta.genres ?? cinemetaFull?.genres ?? [];
@@ -1257,15 +1259,19 @@ export function DetailView({
   }, [isAnime, animeCanonicalId, meta.id, meta.type, meta.name, title, settings.tmdbKey]);
 
   useSyncExternalStore(subscribeMovieWatched, movieWatchedVersion, movieWatchedVersion);
+  useSyncExternalStore(subscribeSimklCache, getSimklCacheVersion, getSimklCacheVersion);
   const watchedMark =
-    meta.type === "movie" && (isMovieWatchedLocal(meta.id) || stremioMovieWatched(libraryItem));
+    meta.type === "movie" &&
+    (isMovieWatchedLocal(meta.id) ||
+      stremioMovieWatched(libraryItem) ||
+      isSimklMovieCompleted(meta.id, detail?.imdbId));
   const markThisMovieWatched = () => {
     const tmdb = meta.id.startsWith("tmdb:") ? meta.id.split(":")[2] : null;
     if (watchedMark) {
       setLibraryItem((prev) =>
         prev?.state ? { ...prev, state: { ...prev.state, flaggedWatched: 0 } } : prev,
       );
-      void unmarkMovieWatched(meta, detail?.imdbId);
+      void unmarkMovieWatched(meta, detail?.imdbId, tmdb);
     } else {
       void markMovieWatched(meta, detail?.imdbId, tmdb);
     }

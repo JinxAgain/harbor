@@ -1,9 +1,11 @@
 import { activeProfileId } from "@/lib/active-profile-id";
 import {
   currentActivitiesAll,
+  getSimklUnifiedBridge,
   resetActivitiesGate,
   subscribeActivitiesMutation,
 } from "./activities/gate";
+import type { SimklCache, SimklCacheItem } from "./activities/store";
 import { simklRequest } from "./client";
 import { simklTargetIds } from "./ids";
 import { getSession, subscribeSession } from "./session";
@@ -93,16 +95,25 @@ function targetKeys(target: SimklTarget): string[] {
 let cache: Promise<SimklProgress> | null = null;
 let cacheMarker: string | null = null;
 let sessionGeneration = 0;
+let memoProgressSource: SimklCache | null = null;
+let memoProgressVersion = -1;
+let memoProgressValue: SimklProgress | null = null;
 
 subscribeSession(() => {
   sessionGeneration += 1;
   cache = null;
   cacheMarker = null;
+  memoProgressSource = null;
+  memoProgressVersion = -1;
+  memoProgressValue = null;
 });
 
 subscribeActivitiesMutation?.((mutation) => {
   if (!mutation) return;
   cacheMarker = null;
+  memoProgressSource = null;
+  memoProgressVersion = -1;
+  memoProgressValue = null;
   if (mutation.kind === "remove-episodes" && cache) {
     const keys = idKeys(mutation.ids as RawIds, "show");
     void cache
@@ -121,6 +132,167 @@ subscribeActivitiesMutation?.((mutation) => {
       .catch(() => {});
   }
 });
+
+function parseRegularEpisode(key: string): [number, number] | null {
+  const parts = key.split(":");
+  if (parts.length !== 2) return null;
+  const s = Number(parts[0]);
+  const e = Number(parts[1]);
+  if (!Number.isInteger(s) || !Number.isInteger(e) || s < 1 || e < 1) return null;
+  return [s, e];
+}
+
+function legacyCacheKeysForItem(cacheObj: SimklCache, item: SimklCacheItem): string[] {
+  const simklId = item.simklId;
+  const keys: string[] = [];
+  for (const [k, v] of Object.entries(cacheObj.imdbToSimkl)) if (v === simklId) keys.push(k);
+  for (const [k, v] of Object.entries(cacheObj.tmdbToSimkl)) {
+    if (v === simklId) keys.push(`tmdb:${k}`);
+  }
+  for (const [k, v] of Object.entries(cacheObj.malToSimkl))
+    if (v === simklId) keys.push(`mal:${k}`);
+  for (const [k, v] of Object.entries(cacheObj.kitsuToSimkl))
+    if (v === simklId) keys.push(`kitsu:${k}`);
+  if (keys.length === 0) keys.push(`simkl:${simklId}`);
+  return keys;
+}
+
+export function buildSimklProgressFromCache(cacheObj: SimklCache | null): SimklProgress {
+  if (!cacheObj) {
+    return {
+      statuses: new Map(),
+      watched: new Map(),
+      watchedAt: new Map(),
+      completedSeries: [],
+    };
+  }
+  const currentVersion = getSimklUnifiedBridge?.()?.getCacheVersion?.() ?? -1;
+  if (
+    memoProgressSource === cacheObj &&
+    memoProgressVersion === currentVersion &&
+    memoProgressValue
+  ) {
+    return memoProgressValue;
+  }
+
+  const statuses = new Map<string, WatchlistStatus>();
+  const watched = new Map<string, Set<string>>();
+  const watchedAt = new Map<string, Map<string, number>>();
+  const completedSeries: LibraryItem[] = [];
+
+  for (const item of Object.values(cacheObj.items)) {
+    const isMovie = item.type === "movie" || (item.type === "anime" && item.animeType === "movie");
+    const isAnime = item.type === "anime";
+    const kind: "movie" | "show" = isMovie ? "movie" : "show";
+    const keys = item.ids ? idKeys(item.ids, kind) : legacyCacheKeysForItem(cacheObj, item);
+    if (keys.length === 0) continue;
+
+    for (const k of keys) statuses.set(k, item.status);
+
+    if (!isMovie && item.status !== "plantowatch") {
+      const eps = new Set(item.watchedEpisodes ?? []);
+      const times = new Map<string, number>();
+      if (item.episodeWatchedAt) {
+        for (const [epKey, at] of Object.entries(item.episodeWatchedAt)) {
+          if (typeof at === "number" && Number.isFinite(at) && at > 0) times.set(epKey, at);
+        }
+      }
+      const tvdbEps = new Set(item.tvdbEpisodes ?? []);
+      const tvdbTimes = new Map<string, number>();
+      if (item.tvdbEpisodeWatchedAt) {
+        for (const [epKey, at] of Object.entries(item.tvdbEpisodeWatchedAt)) {
+          if (typeof at === "number" && Number.isFinite(at) && at > 0) tvdbTimes.set(epKey, at);
+        }
+      }
+
+      for (const k of keys) {
+        const mapped = isAnime && !/^(mal|kitsu|anilist|anidb|simkl):/.test(k);
+        const keyEps = mapped ? tvdbEps : eps;
+        const keyTimes = mapped ? tvdbTimes : times;
+        if (keyEps.size) {
+          const prev = watched.get(k);
+          if (prev) {
+            for (const epKey of keyEps) prev.add(epKey);
+          } else {
+            watched.set(k, new Set(keyEps));
+          }
+        }
+        if (keyTimes.size) {
+          const merged = watchedAt.get(k) ?? new Map<string, number>();
+          for (const [episode, at] of keyTimes) {
+            merged.set(episode, Math.max(merged.get(episode) ?? 0, at));
+          }
+          watchedAt.set(k, merged);
+        }
+      }
+
+      const anchorId = isAnime ? keys.find((k) => /^(kitsu|mal|anilist):/.test(k)) : keys[0];
+      if (
+        anchorId &&
+        item.title &&
+        (item.status === "watching" || item.status === "completed") &&
+        eps.size > 0
+      ) {
+        let bestSeason = 0;
+        let bestEpisode = 0;
+        let bestAt = -1;
+        for (const [epKey, at] of times) {
+          const parsed = parseRegularEpisode(epKey);
+          if (!parsed) continue;
+          if (at > bestAt) {
+            bestAt = at;
+            bestSeason = parsed[0];
+            bestEpisode = parsed[1];
+          }
+        }
+        if (bestSeason === 0) {
+          let bestRank = -1;
+          for (const epKey of eps) {
+            const parsed = parseRegularEpisode(epKey);
+            if (!parsed) continue;
+            const rank = parsed[0] * 100000 + parsed[1];
+            if (rank > bestRank) {
+              bestRank = rank;
+              bestSeason = parsed[0];
+              bestEpisode = parsed[1];
+            }
+          }
+          const fallbackTs = Date.parse(item.lastWatchedAt ?? item.watchedAt ?? "");
+          bestAt = Number.isFinite(fallbackTs) && fallbackTs > 0 ? fallbackTs : 0;
+        }
+        if (bestSeason >= 1 && bestEpisode >= 1) {
+          const when = new Date(Math.max(0, bestAt)).toISOString();
+          completedSeries.push({
+            _id: anchorId,
+            type: "series",
+            name: item.title,
+            isAnime,
+            state: {
+              season: bestSeason,
+              episode: bestEpisode,
+              video_id: `${anchorId}:${bestSeason}:${bestEpisode}`,
+              timeOffset: 0,
+              duration: 0,
+              flaggedWatched: 1,
+              lastWatched: when,
+            },
+            removed: false,
+            temp: false,
+            _ctime: when,
+            _mtime: when,
+            external: "simkl",
+          });
+        }
+      }
+    }
+  }
+
+  const out: SimklProgress = { statuses, watched, watchedAt, completedSeries };
+  memoProgressSource = cacheObj;
+  memoProgressVersion = currentVersion;
+  memoProgressValue = out;
+  return out;
+}
 
 async function pull(): Promise<SimklProgress> {
   const data = await simklRequest<RawAllItems | null>(
@@ -141,10 +313,10 @@ async function pull(): Promise<SimklProgress> {
         const times = new Map<string, number>();
         for (const s of e.seasons) {
           for (const ep of s.episodes ?? []) {
-            if (ep.watched_at && s.number != null && ep.number != null) {
+            if (s.number != null && ep.number != null) {
               const key = `${s.number}:${ep.number}`;
               eps.add(key);
-              const at = Date.parse(ep.watched_at);
+              const at = ep.watched_at ? Date.parse(ep.watched_at) : NaN;
               if (Number.isFinite(at) && at > 0) times.set(key, at);
             }
           }
@@ -158,10 +330,10 @@ async function pull(): Promise<SimklProgress> {
           if (mapped)
             for (const s of e.seasons)
               for (const ep of s.episodes ?? []) {
-                if (!ep.watched_at || ep.tvdb?.season == null || ep.tvdb.episode == null) continue;
+                if (ep.tvdb?.season == null || ep.tvdb.episode == null) continue;
                 const key = `${ep.tvdb.season}:${ep.tvdb.episode}`;
                 keyEps.add(key);
-                const at = Date.parse(ep.watched_at);
+                const at = ep.watched_at ? Date.parse(ep.watched_at) : NaN;
                 if (Number.isFinite(at) && at > 0) keyTimes.set(key, at);
               }
           if (keyEps.size)
@@ -221,6 +393,12 @@ async function pull(): Promise<SimklProgress> {
 
 async function loadData(): Promise<SimklProgress> {
   const generation = sessionGeneration;
+  const bridge = getSimklUnifiedBridge?.();
+  if (bridge) {
+    const unified = (await bridge.syncCache()) as SimklCache;
+    if (generation !== sessionGeneration) throw new Error("SIMKL session changed");
+    return buildSimklProgressFromCache(unified);
+  }
   const all = await currentActivitiesAll();
   if (generation !== sessionGeneration) throw new Error("SIMKL session changed");
   if (!cache || (all !== null && all !== cacheMarker)) {
@@ -264,6 +442,10 @@ function simklWatchedKey(): string {
 // Synchronous starting point for the first paint. The async load still runs and replaces
 // this, so a stale copy can only delay a card, never leave it permanently wrong.
 export function peekSimklWatchedMap(): Map<string, Set<string>> {
+  const bridge = getSimklUnifiedBridge?.();
+  if (bridge) {
+    return buildSimklProgressFromCache((bridge.getCache() as SimklCache | null) ?? null).watched;
+  }
   if (typeof localStorage === "undefined") return new Map();
   try {
     const saved = JSON.parse(localStorage.getItem(simklWatchedKey()) ?? "null");
@@ -331,11 +513,23 @@ export async function setSimklStatus(
   );
   const echoed = r?.added?.[bucket]?.[0]?.to;
   const final = isStatus(echoed) ? echoed : status;
-  resetActivitiesGate?.({ kind: "write" });
-  const statuses = await loadData()
-    .then((data) => data.statuses)
-    .catch(() => null);
-  if (statuses) for (const k of targetKeys(target)) statuses.set(k, final);
+  resetActivitiesGate?.({
+    kind: "set-status",
+    targetKind:
+      target.kind === "movie"
+        ? "movie"
+        : target.kind === "anime" || target.kind === "anime-episode"
+          ? "anime"
+          : "show",
+    ids: (ids ?? {}) as Record<string, unknown>,
+    status: final,
+  });
+  if (!getSimklUnifiedBridge?.()) {
+    const statuses = await loadData()
+      .then((data) => data.statuses)
+      .catch(() => null);
+    if (statuses) for (const k of targetKeys(target)) statuses.set(k, final);
+  }
   return final;
 }
 
@@ -360,6 +554,6 @@ export async function clearSimklStatus(target: SimklTarget): Promise<void> {
       data.watched.delete(k);
       data.watchedAt.delete(k);
     }
-    rememberSimklWatched(data.watched);
+    if (!getSimklUnifiedBridge?.()) rememberSimklWatched(data.watched);
   }
 }

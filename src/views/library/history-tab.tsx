@@ -1,7 +1,15 @@
 import { Clock } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
+import { VirtualGrid } from "@/components/virtual-grid";
 import { useAuth } from "@/lib/auth";
 import { library, removeStremioLibraryItem, type LibraryItem } from "@/lib/stremio";
+import { getLocalCache, hydrateLocalCache, subscribeSimklCache } from "@/lib/simkl/activities";
+import {
+  buildSimklHistoryFromCache,
+  fetchWatchedHistory as fetchSimklHistory,
+  type SimklHistoryItem,
+} from "@/lib/simkl/history";
+import { useSimkl } from "@/lib/simkl/provider";
 import { fetchWatchedHistory, type HistoryItem } from "@/lib/trakt/history";
 import { useTrakt } from "@/lib/trakt/provider";
 import { useSettings } from "@/lib/settings";
@@ -24,17 +32,27 @@ import { useReportFeatured } from "./featured-context";
 
 type HistoryView = "posters" | "episodes";
 
-export function HistoryTab() {
+export function HistoryTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | null> }) {
   const t = useT();
   const { authKey } = useAuth();
   const { settings } = useSettings();
   const { isConnected: traktConnected } = useTrakt();
+  const {
+    isConnected: simklConnected,
+    syncState: simklSyncState,
+    syncNow: syncSimklNow,
+  } = useSimkl();
   const [stremio, setStremio] = useState<LibraryItem[]>([]);
   const [trakt, setTrakt] = useState<HistoryItem[]>([]);
+  const [simkl, setSimkl] = useState<SimklHistoryItem[]>([]);
   const [traktStatus, setTraktStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [simklStatus, setSimklStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [stremioLoading, setStremioLoading] = useState<boolean>(!!authKey);
   const [reloadKey, setReloadKey] = useState(0);
-  const refresh = useCallback(() => setReloadKey((k) => k + 1), []);
+  const refresh = useCallback(() => {
+    setReloadKey((k) => k + 1);
+    if (simklConnected) void syncSimklNow().catch(() => {});
+  }, [simklConnected, syncSimklNow]);
 
   useEffect(() => {
     if (!authKey) {
@@ -95,7 +113,58 @@ export function HistoryTab() {
     };
   }, [traktConnected, reloadKey]);
 
-  const merged = useMemo(() => mergeHistory(stremio, trakt), [stremio, trakt]);
+  useEffect(() => {
+    if (!simklConnected) {
+      setSimkl([]);
+      setSimklStatus("idle");
+      return;
+    }
+    let cancelled = false;
+    const syncFromMemory = () => {
+      if (cancelled) return false;
+      const cached = getLocalCache();
+      if (!cached) return false;
+      setSimkl(buildSimklHistoryFromCache(cached));
+      setSimklStatus("ready");
+      return true;
+    };
+
+    if (!syncFromMemory()) {
+      setSimklStatus("loading");
+      void hydrateLocalCache()
+        .then((hydrated) => {
+          if (cancelled || !hydrated) return;
+          setSimkl(buildSimklHistoryFromCache(hydrated));
+          setSimklStatus("ready");
+        })
+        .catch(() => {});
+    }
+
+    // Pull once on mount or explicit refresh; cache subscriber reads purely from memory.
+    fetchSimklHistory()
+      .then((items) => {
+        if (!cancelled) {
+          setSimkl(items);
+          setSimklStatus("ready");
+        }
+      })
+      .catch(() => {
+        if (!cancelled && !getLocalCache()) setSimklStatus("idle");
+      });
+
+    const unsub = subscribeSimklCache(() => {
+      if (cancelled) return;
+      const cached = getLocalCache();
+      setSimkl(cached ? buildSimklHistoryFromCache(cached) : []);
+      if (cached) setSimklStatus("ready");
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [simklConnected, reloadKey]);
+
+  const merged = useMemo(() => mergeHistory(stremio, trakt, simkl), [stremio, trakt, simkl]);
   const [type, setType] = useState<TypeKey>("all");
   const [query, setQuery] = useState("");
   const [flat, setFlat] = useState(() => localStorage.getItem("harbor.history.flat") === "1");
@@ -132,17 +201,23 @@ export function HistoryTab() {
     return groupByDate(visible);
   }, [visible, settings.librarySort, flat]);
 
-  if (!authKey && !traktConnected) {
+  if (!authKey && !traktConnected && !simklConnected) {
     return (
       <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-edge-soft bg-canvas/30 px-8 py-16 text-center">
         <Clock size={28} strokeWidth={1.6} className="text-ink-subtle" />
         <h2 className="text-[16px] font-semibold text-ink">{t("No history yet")}</h2>
         <p className="max-w-md text-[13px] leading-relaxed text-ink-muted">
-          {t("Sign in to Stremio or connect Trakt to see what you've been watching here.")}
+          {t("Sign in to Stremio or connect Trakt or Simkl to see what you've been watching here.")}
         </p>
       </div>
     );
   }
+
+  const anySyncing =
+    stremioLoading ||
+    traktStatus === "loading" ||
+    simklStatus === "loading" ||
+    (simklConnected && simklSyncState.syncing);
 
   return (
     <section className="flex flex-col gap-4">
@@ -166,7 +241,7 @@ export function HistoryTab() {
       )}
       <div className="flex items-center justify-between">
         <span className="text-[12px] text-ink-muted">
-          {(stremioLoading || traktStatus === "loading") && merged.length === 0
+          {anySyncing && merged.length === 0
             ? t("Loading your history…")
             : merged.length === 1
               ? t("{n} item", { n: merged.length })
@@ -174,10 +249,15 @@ export function HistoryTab() {
           {traktConnected && traktStatus === "loading" && merged.length > 0
             ? t(" · Syncing Trakt…")
             : ""}
+          {simklConnected &&
+          (simklStatus === "loading" || simklSyncState.syncing) &&
+          merged.length > 0
+            ? t(" · Syncing Simkl…")
+            : ""}
         </span>
-        <RefreshButton onClick={refresh} spinning={stremioLoading || traktStatus === "loading"} />
+        <RefreshButton onClick={refresh} spinning={anySyncing} />
       </div>
-      {(stremioLoading || traktStatus === "loading") && merged.length === 0 ? (
+      {anySyncing && merged.length === 0 ? (
         <HistorySkeleton />
       ) : merged.length === 0 ? (
         <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-edge-soft bg-canvas/30 px-8 py-16 text-center">
@@ -194,9 +274,9 @@ export function HistoryTab() {
       ) : (
         <div key={view} className="harbor-hist-in">
           {view === "episodes" ? (
-            <EpisodesGrid groups={groups} onRemove={handleRemove} />
+            <EpisodesGrid groups={groups} onRemove={handleRemove} scrollRef={scrollRef} />
           ) : (
-            <GroupedGrid groups={groups} onRemove={handleRemove} />
+            <GroupedGrid groups={groups} onRemove={handleRemove} scrollRef={scrollRef} />
           )}
         </div>
       )}
@@ -289,9 +369,11 @@ function HistorySkeleton() {
 function EpisodesGrid({
   groups,
   onRemove,
+  scrollRef,
 }: {
   groups: Array<{ label: string; items: HistoryEntry[] }>;
   onRemove: (stremioId: string) => void;
+  scrollRef?: RefObject<HTMLElement | null>;
 }) {
   const t = useT();
   return (
@@ -301,14 +383,26 @@ function EpisodesGrid({
           <h3 className="text-[11px] font-bold uppercase tracking-[0.24em] text-ink-subtle">
             {t(g.label)} <span className="ms-1 text-ink-subtle/70">{g.items.length}</span>
           </h3>
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-4">
-            {g.items.map((it) => (
-              <HistoryEpisodeCard key={it.key} entry={it} onRemove={onRemove} />
-            ))}
-          </div>
+          {scrollRef ? (
+            <VirtualGrid
+              items={g.items}
+              scrollRef={scrollRef}
+              minColumnWidth={260}
+              gapX={16}
+              gapY={20}
+              estimateRowHeight={210}
+              getKey={(it) => it.key}
+              renderItem={(it) => <HistoryEpisodeCard entry={it} onRemove={onRemove} />}
+            />
+          ) : (
+            <div className="grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-4">
+              {g.items.map((it) => (
+                <HistoryEpisodeCard key={it.key} entry={it} onRemove={onRemove} />
+              ))}
+            </div>
+          )}
         </div>
       ))}
     </div>
   );
 }
-

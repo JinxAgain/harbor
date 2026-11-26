@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { isMovieWatchedLocal, subscribeMovieWatched } from "./movie-watched";
+import { isSimklMovieCompleted, subscribeSimklCache } from "./simkl/activities/store";
 import { persistCritical } from "./storage-recovery";
 
 const KEY_PREFIX = "harbor.watchedFlag.v1.";
@@ -105,9 +106,11 @@ export function setWatchedFlag(metaId: string, watched: boolean): void {
 function subscribe(fn: () => void): () => void {
   subs.add(fn);
   const offMovie = subscribeMovieWatched(fn);
+  const offSimkl = subscribeSimklCache(fn);
   return () => {
     subs.delete(fn);
     offMovie();
+    offSimkl();
   };
 }
 
@@ -125,6 +128,7 @@ export function useMetaWatched(
       if (type === "movie") {
         if (isMovieWatchedLocal(metaId)) return true;
         if (altId && isMovieWatchedLocal(altId)) return true;
+        if (isSimklMovieCompleted(metaId, altId)) return true;
       }
       return false;
     },

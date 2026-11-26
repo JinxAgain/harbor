@@ -37,6 +37,7 @@ export type SimklItem = {
   year: number | null;
   ids: SimklIds;
   watchedAt?: string;
+  poster?: string | null;
 };
 
 export type SimklUser = {

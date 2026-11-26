@@ -103,12 +103,7 @@ import {
   type LibraryItem,
 } from "@/lib/stremio";
 import { resolveLocalPlayVersions } from "@/lib/local-library/playback";
-import {
-  clearLocalCw,
-  listLocalCw,
-  localCwVersion,
-  subscribeLocalCw,
-} from "@/lib/local-cw";
+import { clearLocalCw, listLocalCw, localCwVersion, subscribeLocalCw } from "@/lib/local-cw";
 import { reconcileCwItem } from "@/lib/continue-watching";
 import {
   dismissManualWatched,
@@ -116,7 +111,9 @@ import {
   manualWatchedVersion,
   subscribeManualWatched,
 } from "@/lib/manual-watched";
+import { getLocalCache, subscribeSimklCache } from "@/lib/simkl/activities";
 import {
+  buildSimklProgressFromCache,
   loadSimklWatchedMap,
   loadSimklStatusMap,
   simklWatchedForId,
@@ -217,26 +214,39 @@ export function AnimeView({ active = true }: { active?: boolean }) {
           };
         });
       })
-      .catch(() => setRowsByKey(prev => ({ ...prev, [key]: { ...prev[key], failed: true } })))
+      .catch(() => setRowsByKey((prev) => ({ ...prev, [key]: { ...prev[key], failed: true } })))
       .finally(() => {
         loadingRef.current.delete(key);
       });
   }, []);
 
-  const retryRow = useCallback((key: string) => {
-    if (loadingRef.current.has(key)) return;
-    const spec = SPECS.find(s => s.key === key);
-    const row = rowsRef.current[key];
-    if (!spec || !row) return;
-    if (row.metas.length > 0) { loadMore(key); return; }
-    loadingRef.current.add(key);
-    setRowsByKey(prev => ({ ...prev, [key]: { ...prev[key], ready: false, failed: false } }));
-    spec.fetcher(1).then(metas => {
-      setRowsByKey(prev => ({ ...prev, [key]: { metas, page: 1, hasMore: metas.length >= ROW_MIN_VISIBLE, ready: true } }));
-    }).catch(() => {
-      setRowsByKey(prev => ({ ...prev, [key]: { ...prev[key], ready: true, failed: true } }));
-    }).finally(() => loadingRef.current.delete(key));
-  }, [loadMore]);
+  const retryRow = useCallback(
+    (key: string) => {
+      if (loadingRef.current.has(key)) return;
+      const spec = SPECS.find((s) => s.key === key);
+      const row = rowsRef.current[key];
+      if (!spec || !row) return;
+      if (row.metas.length > 0) {
+        loadMore(key);
+        return;
+      }
+      loadingRef.current.add(key);
+      setRowsByKey((prev) => ({ ...prev, [key]: { ...prev[key], ready: false, failed: false } }));
+      spec
+        .fetcher(1)
+        .then((metas) => {
+          setRowsByKey((prev) => ({
+            ...prev,
+            [key]: { metas, page: 1, hasMore: metas.length >= ROW_MIN_VISIBLE, ready: true },
+          }));
+        })
+        .catch(() => {
+          setRowsByKey((prev) => ({ ...prev, [key]: { ...prev[key], ready: true, failed: true } }));
+        })
+        .finally(() => loadingRef.current.delete(key));
+    },
+    [loadMore],
+  );
 
   const filterSig = `${settings.animeExcludeOrigins.join(",")}|${settings.animeHideWatchedPicks}`;
   const [heroSeed, setHeroSeed] = useState(() => Math.floor(Math.random() * 0x7fffffff));
@@ -432,7 +442,9 @@ export function AnimeView({ active = true }: { active?: boolean }) {
     void localCwVer;
     return listLocalCw(hideSharedCw)
       .filter((e) => ANIME_CLOUD_ID.test(e.id) || e.isAnime)
-      .filter((e) => (e.source === "library" ? settings.cwSources.library : settings.cwSources.local))
+      .filter((e) =>
+        e.source === "library" ? settings.cwSources.library : settings.cwSources.local,
+      )
       .map((e) => ({
         _id: e.id,
         type: e.type,
@@ -455,7 +467,13 @@ export function AnimeView({ active = true }: { active?: boolean }) {
         _mtime: new Date(e.t).toISOString(),
         local: true,
       }));
-  }, [localCwVer, hideSharedCw, settings.cwSources.library, settings.cwSources.local, activeProfile?.id]);
+  }, [
+    localCwVer,
+    hideSharedCw,
+    settings.cwSources.library,
+    settings.cwSources.local,
+    activeProfile?.id,
+  ]);
   const continueWatching = useMemo(() => {
     const disabledSources = new Set<string>();
     if (!settings.cwSources.trakt) disabledSources.add("trakt");
@@ -557,6 +575,12 @@ export function AnimeView({ active = true }: { active?: boolean }) {
       return;
     }
     let cancelled = false;
+    const cached = getLocalCache();
+    if (cached) {
+      const progress = buildSimklProgressFromCache(cached);
+      setSimklWatchedMap(progress.watched);
+      setSimklStatusMap(progress.statuses);
+    }
     loadSimklWatchedMap()
       .then((m) => {
         if (!cancelled) setSimklWatchedMap(m);
@@ -567,8 +591,15 @@ export function AnimeView({ active = true }: { active?: boolean }) {
         if (!cancelled) setSimklStatusMap(m);
       })
       .catch(() => {});
+    const unsub = subscribeSimklCache(() => {
+      if (cancelled) return;
+      const progress = buildSimklProgressFromCache(getLocalCache());
+      setSimklWatchedMap(progress.watched);
+      setSimklStatusMap(progress.statuses);
+    });
     return () => {
       cancelled = true;
+      unsub();
     };
   }, [simklConnected]);
   const isAnimeWatched = useCallback(
@@ -1055,7 +1086,9 @@ export function AnimeView({ active = true }: { active?: boolean }) {
                             candidateIds.add(`local:${entry.id}`);
                             if (entry.imdbId) candidateIds.add(entry.imdbId);
                             if (entry.tmdbId != null) {
-                              candidateIds.add(`tmdb:${entry.type === "show" ? "tv" : "movie"}:${entry.tmdbId}`);
+                              candidateIds.add(
+                                `tmdb:${entry.type === "show" ? "tv" : "movie"}:${entry.tmdbId}`,
+                              );
                             }
                           }
                           for (const cid of candidateIds) clearLocalCw(cid);
@@ -1133,9 +1166,13 @@ export function AnimeView({ active = true }: { active?: boolean }) {
                 node: r.failed ? (
                   <>
                     <AnimeRowStatus title={specName} onRetry={() => retryRow(spec.key)} />
-                    {r.metas.length > 0 && <Row title="" scrollKey={`anime:${spec.key}`} onViewAll={viewAll}>
-                      {r.metas.map((m, i) => <PickCard key={`${m.id}-${i}`} meta={m} />)}
-                    </Row>}
+                    {r.metas.length > 0 && (
+                      <Row title="" scrollKey={`anime:${spec.key}`} onViewAll={viewAll}>
+                        {r.metas.map((m, i) => (
+                          <PickCard key={`${m.id}-${i}`} meta={m} />
+                        ))}
+                      </Row>
+                    )}
                   </>
                 ) : !r.ready || settling ? (
                   <RowSkeleton title={spec.rank ? rankName : specName} />

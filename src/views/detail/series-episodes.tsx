@@ -7,7 +7,11 @@ import { CinemetaFallback } from "./series-episodes/cinemeta-fallback";
 import { EpisodeAiMode } from "./series-episodes/episode-ai-mode";
 import { EpisodeSearchBar, EpisodeSearchToggle } from "./series-episodes/episode-search-controls";
 import { EpisodeWatchedMenu, type WatchedMenuTarget } from "@/components/episode-watched-menu";
-import { manualEpisodeKeys, manualWatchedVersion, subscribeManualWatched } from "@/lib/manual-watched";
+import {
+  manualEpisodeKeys,
+  manualWatchedVersion,
+  subscribeManualWatched,
+} from "@/lib/manual-watched";
 import { useHiddenEpisodes } from "@/lib/hidden-episodes";
 import { useLocalAwareSeriesPlay } from "@/lib/local-library/use-series-play";
 import type { Meta } from "@/lib/cinemeta";
@@ -43,6 +47,7 @@ import { useEpisodeOrder } from "./series-episodes/use-episode-order";
 import { useEpisodeEnrich } from "./series-episodes/use-episode-enrich";
 import { useWatchedSets } from "./series-episodes/use-watched-sets";
 import { useEpisodeProgressMap } from "./series-episodes/use-episode-progress-map";
+import { airedOnly } from "./helpers";
 import { useTvdbSeasonTypes } from "./series-episodes/use-tvdb-season-types";
 import { useSeriesTvdbStills } from "./series-episodes/use-series-tvdb-stills";
 import { TvdbOrderPanel } from "./series-episodes/tvdb-order-panel";
@@ -99,15 +104,27 @@ export function SeriesEpisodes({
   );
   const [episodes, setEpisodes] = useState<Episode[]>([]);
   const [loading, setLoading] = useState(true);
-  const { traktWatched, simklWatched } = useWatchedSets({
+  const { traktWatched, simklWatched, simklStatus } = useWatchedSets({
     traktConnected,
     simklConnected,
     imdbId,
     metaId: meta.id,
   });
+  const simklCompletedFallback = simklStatus === "completed" && simklWatched.size === 0;
+  const allSeasonsSimklWatched = useMemo(() => {
+    if (!simklCompletedFallback) return simklWatched;
+    const s = new Set<string>(simklWatched);
+    const airedVideos = airedOnly(cinemetaVideos ?? [], (v) => v.released ?? v.firstAired ?? null);
+    for (const v of airedVideos) {
+      if ((v.season ?? 0) >= 1 && (v.episode ?? v.number) != null) {
+        s.add(`${v.season}:${v.episode ?? v.number}`);
+      }
+    }
+    return s;
+  }, [simklCompletedFallback, simklWatched, cinemetaVideos]);
   const combinedWatched = useMemo(() => {
     const s = new Set<string>(stremioWatched ?? []);
-    for (const k of simklWatched) s.add(k);
+    for (const k of allSeasonsSimklWatched) s.add(k);
     // Trakt answers with the whole account's history, not this show's.
     const mine = new Set<string>();
     if (imdbId) mine.add(`imdb:${imdbId}`);
@@ -124,7 +141,7 @@ export function SeriesEpisodes({
     for (const k of manual.watched) s.add(k);
     for (const k of manual.unwatched) s.delete(k);
     return s;
-  }, [stremioWatched, simklWatched, traktWatched, meta.id, imdbId, mwVersion]);
+  }, [stremioWatched, allSeasonsSimklWatched, traktWatched, meta.id, imdbId, mwVersion]);
   const cache = useRef<Map<number, Episode[]>>(new Map());
 
   const traktKey = imdbId ?? meta.id;
@@ -145,12 +162,18 @@ export function SeriesEpisodes({
           for (const k of combinedWatched) if (k.startsWith(`${s.seasonNumber}:`)) n += 1;
           return `S${s.seasonNumber} ${n}/${s.episodeCount}`;
         });
-      console.debug(`[season-default] ${meta.id} pick=${def} hint=${resumeSeason} [${counts.join(", ")}]`);
+      console.debug(
+        `[season-default] ${meta.id} pick=${def} hint=${resumeSeason} [${counts.join(", ")}]`,
+      );
     }
     setActive(def);
   }, [meta.id, seasons, combinedWatched, resumeSeason]);
 
-  const { episodes: enrichedBase, imdbRatings, preferredVideos } = useEpisodeEnrich({
+  const {
+    episodes: enrichedBase,
+    imdbRatings,
+    preferredVideos,
+  } = useEpisodeEnrich({
     episodes,
     active,
     imdbId,
@@ -164,7 +187,9 @@ export function SeriesEpisodes({
     if (Object.keys(tvdbStills).length === 0) return enrichedBase;
     return enrichedBase.map((ep) => {
       if (ep.stillPath || ep.stillUrl) return ep;
-      const img = tvdbStills[`s${ep.seasonNumber}e${ep.episodeNumber}`] ?? tvdbStills[`abs${ep.episodeNumber}`];
+      const img =
+        tvdbStills[`s${ep.seasonNumber}e${ep.episodeNumber}`] ??
+        tvdbStills[`abs${ep.episodeNumber}`];
       return img ? { ...ep, stillUrl: img } : ep;
     });
   }, [enrichedBase, tvdbStills]);
@@ -190,7 +215,12 @@ export function SeriesEpisodes({
     settings.tvdbSeasonType,
     settings.tvdbKey,
   );
-  const orderTypes = useTvdbSeasonTypes(imdbId, meta.id, settings.tvdbKey, tvdbPanelEnabled(settings));
+  const orderTypes = useTvdbSeasonTypes(
+    imdbId,
+    meta.id,
+    settings.tvdbKey,
+    tvdbPanelEnabled(settings),
+  );
   const orderTypesEff =
     settings.tmdbKey && orderTypes.length > 0
       ? [...orderTypes, { value: "tmdb", label: "TMDB" }]
@@ -258,13 +288,14 @@ export function SeriesEpisodes({
   const orderedEpsRaw: OrderedEpisode[] = arcActive
     ? arc.episodes
     : ordering
-      ? ordering.bySeason.get(orderSeasonEff) ?? []
+      ? (ordering.bySeason.get(orderSeasonEff) ?? [])
       : [];
   const orderedEps = useMemo(() => {
     // pickLocalizedText keys script tests by ISO-1 ("ko"), not TVDB codes ("kor").
     const lang = tmdbLanguageIso();
     const airedLike =
-      orderActive && (settings.tvdbSeasonType === "aired" || settings.tvdbSeasonType === "official");
+      orderActive &&
+      (settings.tvdbSeasonType === "aired" || settings.tvdbSeasonType === "official");
     const tmdbByKey = new Map<string, Episode>();
     if (airedLike) {
       for (const e of cache.current.get(orderSeasonEff) ?? []) {
@@ -272,7 +303,9 @@ export function SeriesEpisodes({
       }
     }
     return orderedEpsRaw.map((ep) => {
-      const tmdbEp = airedLike ? tmdbByKey.get(`${ep.seasonNumber}:${ep.episodeNumber}`) : undefined;
+      const tmdbEp = airedLike
+        ? tmdbByKey.get(`${ep.seasonNumber}:${ep.episodeNumber}`)
+        : undefined;
       const pref = preferredVideos.get(`${ep.seasonNumber}:${ep.episodeNumber}`);
       const name =
         pickLocalizedText(
@@ -328,13 +361,25 @@ export function SeriesEpisodes({
     scrollToDataEp(scrollRef.current, resumeEpisode, { center: true });
   }, [resumeEpisode, resumeSeason, active, loading, enrichedEpisodes.length, scrollRef]);
 
+  const effectiveSimklWatched = useMemo(() => {
+    if (!simklCompletedFallback) return simklWatched;
+    const s = new Set<string>(allSeasonsSimklWatched);
+    for (const ep of airedOnly(enrichedEpisodes, (e) => e.airDate)) {
+      s.add(`${ep.seasonNumber}:${ep.episodeNumber}`);
+    }
+    for (const ep of airedOnly(orderedEps, (e) => e.airDate)) {
+      s.add(`${ep.seasonNumber}:${ep.episodeNumber}`);
+    }
+    return s;
+  }, [simklCompletedFallback, simklWatched, allSeasonsSimklWatched, enrichedEpisodes, orderedEps]);
+
   const { progressByEp, spoilerFor, allWatched } = useEpisodeProgressMap({
     episodes: enrichedEpisodes,
     metaId: meta.id,
     traktKey,
     traktWatched,
     stremioWatched,
-    simklWatched,
+    simklWatched: effectiveSimklWatched,
     mwVersion,
     settings,
   });
@@ -383,7 +428,9 @@ export function SeriesEpisodes({
   return (
     <div data-episodes className="flex scroll-mt-24 flex-col gap-6">
       <div className="flex items-start justify-between gap-4">
-        <h3 className="shrink-0 pt-1 text-[22px] font-medium tracking-tight text-ink">{t("Episodes")}</h3>
+        <h3 className="shrink-0 pt-1 text-[22px] font-medium tracking-tight text-ink">
+          {t("Episodes")}
+        </h3>
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 xl:gap-2.5">
           <EpisodeDownloadsMenu meta={meta} episodes={downloadEpisodes} />
           <RandomEpisodeButton meta={meta} seasons={seasons} />
@@ -403,7 +450,11 @@ export function SeriesEpisodes({
                   : "bg-white/[0.06] text-ink-muted hover:bg-white/[0.10] hover:text-ink"
               }`}
             >
-              {showHidden ? <Eye size={14} strokeWidth={2.2} /> : <EyeOff size={14} strokeWidth={2.2} />}
+              {showHidden ? (
+                <Eye size={14} strokeWidth={2.2} />
+              ) : (
+                <EyeOff size={14} strokeWidth={2.2} />
+              )}
               {hiddenSet.size}
             </button>
           )}
@@ -455,104 +506,115 @@ export function SeriesEpisodes({
       {!aiMode && searchOpen && <EpisodeSearchBar value={epSearch} onChange={setEpSearch} />}
 
       {aiMode ? (
-        <EpisodeAiMode meta={meta} videos={cinemetaVideos} imdbId={imdbId} onExit={() => setAiMode(false)} />
+        <EpisodeAiMode
+          meta={meta}
+          videos={cinemetaVideos}
+          imdbId={imdbId}
+          onExit={() => setAiMode(false)}
+        />
       ) : searching ? (
         <CrossSeasonResults meta={meta} videos={cinemetaVideos} query={epSearch} imdbId={imdbId} />
       ) : (
-      <>
-
-      {altActive && (
-        <OrderedEpisodes
-          meta={meta}
-          episodes={visibleOrderedEps}
-          loading={orderedLoading}
-          traktKey={traktKey}
-          traktWatched={traktWatched}
-          stremioWatched={stremioWatched}
-          simklWatched={simklWatched}
-          cinemetaVideos={cinemetaVideos}
-          seriesImdbId={imdbId}
-          onContextMenu={openWatchedMenu}
-        />
-      )}
-
-      {!altActive && activeSeason && (activeSeason.airDate || activeSeason.episodeCount > 0) && (
-        <p className="text-[13px] text-ink-subtle">
-          {activeSeason.episodeCount === 1
-            ? t("{n} episode", { n: activeSeason.episodeCount })
-            : t("{n} episodes", { n: activeSeason.episodeCount })}
-          {activeSeason.airDate && ` · ${activeSeason.airDate.slice(0, 4)}`}
-        </p>
-      )}
-
-      {!altActive && loading && <EpisodeGridSkeleton />}
-
-      {!altActive && !loading && enrichedEpisodes.length === 0 && (
-        <CinemetaFallback meta={meta} videos={cinemetaVideos} season={active} />
-      )}
-
-      {!altActive && !loading && enrichedEpisodes.length > 0 && (
-        <div key={settings.episodeLayout} className="animate-fade-in">
-          {settings.episodeLayout !== "list" ? (
-            <EpisodeStrip
-              layout={settings.episodeLayout === "grid" ? "grid" : "strip"}
+        <>
+          {altActive && (
+            <OrderedEpisodes
               meta={meta}
-              seriesImdbId={imdbId}
+              episodes={visibleOrderedEps}
+              loading={orderedLoading}
+              traktKey={traktKey}
+              traktWatched={traktWatched}
+              stremioWatched={stremioWatched}
+              simklWatched={effectiveSimklWatched}
               cinemetaVideos={cinemetaVideos}
-              episodes={visibleEpisodes}
-              progressFor={(ep) =>
-                getEpisodeProgress(
-                  meta.id,
-                  ep.seasonNumber,
-                  ep.episodeNumber,
-                  ep.runtime,
-                  traktKey,
-                  traktWatched,
-                  stremioWatched,
-                  undefined,
-                  simklWatched,
-                )
-              }
-              thumbnailFor={(ep) =>
-                cinemetaVideos?.find(
-                  (v) => v.season === ep.seasonNumber && v.episode === ep.episodeNumber,
-                )?.thumbnail
-              }
-              spoilerFor={(ep) => spoilerFor(ep.episodeNumber)}
+              seriesImdbId={imdbId}
               onContextMenu={openWatchedMenu}
             />
-          ) : (
-            <div className="flex flex-col gap-1">
-              {visibleEpisodes.map((ep) => (
-                <EpisodeRow
-                  key={ep.id}
+          )}
+
+          {!altActive &&
+            activeSeason &&
+            (activeSeason.airDate || activeSeason.episodeCount > 0) && (
+              <p className="text-[13px] text-ink-subtle">
+                {activeSeason.episodeCount === 1
+                  ? t("{n} episode", { n: activeSeason.episodeCount })
+                  : t("{n} episodes", { n: activeSeason.episodeCount })}
+                {activeSeason.airDate && ` · ${activeSeason.airDate.slice(0, 4)}`}
+              </p>
+            )}
+
+          {!altActive && loading && <EpisodeGridSkeleton />}
+
+          {!altActive && !loading && enrichedEpisodes.length === 0 && (
+            <CinemetaFallback meta={meta} videos={cinemetaVideos} season={active} />
+          )}
+
+          {!altActive && !loading && enrichedEpisodes.length > 0 && (
+            <div key={settings.episodeLayout} className="animate-fade-in">
+              {settings.episodeLayout !== "list" ? (
+                <EpisodeStrip
+                  layout={settings.episodeLayout === "grid" ? "grid" : "strip"}
                   meta={meta}
-                  ep={ep}
-                  cinemetaThumbnail={
+                  seriesImdbId={imdbId}
+                  cinemetaVideos={cinemetaVideos}
+                  episodes={visibleEpisodes}
+                  progressFor={(ep) =>
+                    getEpisodeProgress(
+                      meta.id,
+                      ep.seasonNumber,
+                      ep.episodeNumber,
+                      ep.runtime,
+                      traktKey,
+                      traktWatched,
+                      stremioWatched,
+                      undefined,
+                      effectiveSimklWatched,
+                    )
+                  }
+                  thumbnailFor={(ep) =>
                     cinemetaVideos?.find(
                       (v) => v.season === ep.seasonNumber && v.episode === ep.episodeNumber,
                     )?.thumbnail
                   }
-                  cinemetaVideos={cinemetaVideos}
-                  seriesImdbId={imdbId}
-                  progress={progressByEp.get(ep.episodeNumber)!}
-                  spoiler={spoilerFor(ep.episodeNumber)}
+                  spoilerFor={(ep) => spoilerFor(ep.episodeNumber)}
                   onContextMenu={openWatchedMenu}
                 />
-              ))}
+              ) : (
+                <div className="flex flex-col gap-1">
+                  {visibleEpisodes.map((ep) => (
+                    <EpisodeRow
+                      key={ep.id}
+                      meta={meta}
+                      ep={ep}
+                      cinemetaThumbnail={
+                        cinemetaVideos?.find(
+                          (v) => v.season === ep.seasonNumber && v.episode === ep.episodeNumber,
+                        )?.thumbnail
+                      }
+                      cinemetaVideos={cinemetaVideos}
+                      seriesImdbId={imdbId}
+                      progress={progressByEp.get(ep.episodeNumber)!}
+                      spoiler={spoilerFor(ep.episodeNumber)}
+                      onContextMenu={openWatchedMenu}
+                    />
+                  ))}
+                </div>
+              )}
             </div>
           )}
-        </div>
-      )}
-      {!altActive && settings.episodeLayout === "list" && (
-        <EpisodeJumper scrollRef={scrollRef} totalEpisodes={visibleEpisodes.length} />
-      )}
-      </>
+          {!altActive && settings.episodeLayout === "list" && (
+            <EpisodeJumper scrollRef={scrollRef} totalEpisodes={visibleEpisodes.length} />
+          )}
+        </>
       )}
       {watchedMenu && (
         <EpisodeWatchedMenu
           metaId={meta.id}
-          meta={{ type: "series", name: meta.name, poster: meta.poster, background: meta.background }}
+          meta={{
+            type: "series",
+            name: meta.name,
+            poster: meta.poster,
+            background: meta.background,
+          }}
           target={watchedMenu}
           allEpisodes={enrichedEpisodes.map((ep) => ({
             season: ep.seasonNumber,
@@ -566,4 +628,3 @@ export function SeriesEpisodes({
     </div>
   );
 }
-

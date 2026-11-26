@@ -92,7 +92,9 @@ import { peekTraktWatched } from "@/lib/trakt/watched-keys";
 import { recentlyPlayed, subscribePlayback, type WatchedSet } from "@/lib/playback-history";
 import { detectAnimeForCw, useDetectedAnimeVersion } from "@/lib/anime-detect";
 import { buildSimklHomeRows } from "@/lib/simkl/home-rails";
+import { getLocalCache, subscribeSimklCache } from "@/lib/simkl/activities";
 import {
+  buildSimklProgressFromCache,
   loadSimklWatchedMap,
   loadSimklStatusMap,
   peekSimklWatchedMap,
@@ -447,6 +449,12 @@ export function Home({
       return;
     }
     let cancelled = false;
+    const cached = getLocalCache();
+    if (cached) {
+      const progress = buildSimklProgressFromCache(cached);
+      setSimklWatchedMap(progress.watched);
+      setSimklStatusMap(progress.statuses);
+    }
     loadSimklWatchedMap()
       .then((map) => {
         if (!cancelled) setSimklWatchedMap(map);
@@ -457,8 +465,15 @@ export function Home({
         if (!cancelled) setSimklStatusMap(map);
       })
       .catch(() => {});
+    const unsub = subscribeSimklCache(() => {
+      if (cancelled) return;
+      const progress = buildSimklProgressFromCache(getLocalCache());
+      setSimklWatchedMap(progress.watched);
+      setSimklStatusMap(progress.statuses);
+    });
     return () => {
       cancelled = true;
+      unsub();
     };
   }, [simklConnected]);
 
@@ -612,9 +627,7 @@ export function Home({
       subscribeLibraryItemWrites((updated) => {
         setItems((prev) => {
           const idx = prev.findIndex((i) => i._id === updated._id);
-          return idx >= 0
-            ? prev.map((i, k) => (k === idx ? updated : i))
-            : [updated, ...prev];
+          return idx >= 0 ? prev.map((i, k) => (k === idx ? updated : i)) : [updated, ...prev];
         });
       }),
     [],
@@ -632,7 +645,9 @@ export function Home({
   const localCwItems = useMemo<LibraryItem[]>(() => {
     void localCwVer;
     return listLocalCw(hideSharedCw)
-      .filter((e) => (e.source === "library" ? settings.cwSources.library : settings.cwSources.local))
+      .filter((e) =>
+        e.source === "library" ? settings.cwSources.library : settings.cwSources.local,
+      )
       .map((e) => ({
         _id: e.id,
         type: e.type,
@@ -647,7 +662,9 @@ export function Home({
           episode: e.episode,
           video_id:
             e.videoId ??
-            (e.season != null && e.episode != null ? `${e.id}:${e.season}:${e.episode}` : undefined),
+            (e.season != null && e.episode != null
+              ? `${e.id}:${e.season}:${e.episode}`
+              : undefined),
           flaggedWatched: e.durationMs > 0 && e.positionMs / e.durationMs >= 0.9 ? 1 : 0,
           lastWatched: new Date(e.t).toISOString(),
         },
@@ -657,7 +674,13 @@ export function Home({
         _mtime: new Date(e.t).toISOString(),
         local: true,
       }));
-  }, [localCwVer, hideSharedCw, settings.cwSources.library, settings.cwSources.local, activeProfile?.id]);
+  }, [
+    localCwVer,
+    hideSharedCw,
+    settings.cwSources.library,
+    settings.cwSources.local,
+    activeProfile?.id,
+  ]);
   const continueWatching = useMemo(() => {
     const disabledSources = new Set<string>();
     if (!settings.cwSources.trakt) disabledSources.add("trakt");
@@ -685,7 +708,8 @@ export function Home({
           isMovieCompletedAfter(i._id, lastWatchedOf(i), tmdbImdbCached(i._id))
         )
           return false;
-        if ((settings.animeOnlyInAnimeRoom || settings.hideContent.anime) && isAnimeCwItem(i)) return false;
+        if ((settings.animeOnlyInAnimeRoom || settings.hideContent.anime) && isAnimeCwItem(i))
+          return false;
         if (disabledSources.size > 0 && cwMemberViaResume(i)) {
           const src = resumeSourceForItem(i);
           if (src && disabledSources.has(src)) return false;
@@ -902,7 +926,7 @@ export function Home({
       const syntheticItem: LibraryItem = {
         ...item,
         state: {
-          ...(item.state ?? {}),
+          ...item.state,
           timeOffset: Math.round(maxRatio * dur),
           duration: dur,
         },

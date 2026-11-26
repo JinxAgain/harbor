@@ -2,7 +2,7 @@ import type { HomeRow } from "@/views/home/home-types";
 import type { Settings } from "@/lib/settings";
 import { fetchWatchingItems, fetchWatchlist } from "./watchlist";
 import type { SimklItem } from "./types";
-import { getLocalCache } from "./activities";
+import { getLocalCache, hydrateLocalCache } from "./activities";
 import { enhanceGroupsWithRelations, type AnimeFranchise } from "./anime-grouping";
 import { clearCdnCache, fetchSimklTrending } from "./home-rails/cdn";
 import {
@@ -20,6 +20,7 @@ export async function buildSimklHomeRows(settings: Settings): Promise<HomeRow[]>
   if (!settings.simklHomeRailsEnabled) return [];
 
   const tmdbKey = settings.tmdbKey;
+  await hydrateLocalCache().catch(() => null);
   const cache = getLocalCache();
   const upcomingShows = cache ? await computeUpNextShows(cache) : [];
 

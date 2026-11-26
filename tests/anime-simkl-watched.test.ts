@@ -62,9 +62,8 @@ test("resolveAnimeAliasKeys collects cross-provider candidate keys", async () =>
 });
 
 test("syncSimklWatchedMany groups episodes by season and calls Simkl history dispatchers", async () => {
-  const { syncSimklWatchedMany } = await import(
-    "../src/views/detail/anime-episodes/use-anime-watched-routing.ts"
-  );
+  const { syncSimklWatchedMany } =
+    await import("../src/views/detail/anime-episodes/use-anime-watched-routing.ts");
   const markCalls: Array<{ ids: unknown; season: number; episodes: number[] }> = [];
   const unmarkCalls: Array<{ ids: unknown; season: number; episodes: number[] }> = [];
 
@@ -90,23 +89,29 @@ test("syncSimklWatchedMany groups episodes by season and calls Simkl history dis
   const marked = await syncSimklWatchedMany("kitsu:47640", eps, true, mockDispatchers as any);
   assert.equal(marked, true);
   assert.equal(markCalls.length, 2);
-  assert.deepEqual(markCalls[0], { ids: { kitsu: 47640, mal: 51191 }, season: 1, episodes: [1, 2] });
+  assert.deepEqual(markCalls[0], {
+    ids: { kitsu: 47640, mal: 51191 },
+    season: 1,
+    episodes: [1, 2],
+  });
   assert.deepEqual(markCalls[1], { ids: { kitsu: 47640, mal: 51191 }, season: 2, episodes: [1] });
 
   // Unmark
   const unmarked = await syncSimklWatchedMany("kitsu:47640", eps, false, mockDispatchers as any);
   assert.equal(unmarked, true);
   assert.equal(unmarkCalls.length, 2);
-  assert.deepEqual(unmarkCalls[0], { ids: { kitsu: 47640, mal: 51191 }, season: 1, episodes: [1, 2] });
+  assert.deepEqual(unmarkCalls[0], {
+    ids: { kitsu: 47640, mal: 51191 },
+    season: 1,
+    episodes: [1, 2],
+  });
   assert.deepEqual(unmarkCalls[1], { ids: { kitsu: 47640, mal: 51191 }, season: 2, episodes: [1] });
 });
 
 test("computeSimklAnimeWatched translates franchise keys using imdbSeason/imdbEpisode and ignores franchise-only completed status", () => {
   const candidateKeys = ["kitsu:47640", "tt0388629"];
   // Simkl stores Season 2 Ep 1 under IMDb TVDB coords "2:1", and Season 1 Ep 1 under "1:1"
-  const watchedMap = new Map<string, Set<string>>([
-    ["tt0388629", new Set(["1:1", "2:1"])],
-  ]);
+  const watchedMap = new Map<string, Set<string>>([["tt0388629", new Set(["1:1", "2:1"])]]);
   // Franchise IMDb key has "completed" from Season 1 completion
   const statusMap = new Map([["tt0388629", "completed" as const]]);
 
@@ -120,5 +125,20 @@ test("computeSimklAnimeWatched translates franchise keys using imdbSeason/imdbEp
   // Only "2:1" matches episode 1 (imdbSeason: 2, imdbEpisode: 1 -> 1:1), "1:1" (Season 1 Ep 1) does NOT match Season 2
   assert.deepEqual(Array.from(result.watchedKeys), ["1:1"]);
   // Franchise status "completed" does NOT mark Season 2 completed because kitsu:47640 is present
+  assert.equal(result.completed, false);
+});
+
+test("computeSimklAnimeWatched prefers explicit watched episodes over completed status when episodes exist", () => {
+  const candidateKeys = ["mal:51191"];
+  const watchedMap = new Map<string, Set<string>>([["mal:51191", new Set(["1:1", "1:2"])]]);
+  const statusMap = new Map([["mal:51191", "completed" as const]]);
+  const episodes: KitsuEpisode[] = [
+    { id: 101, number: 1, seasonNumber: 1, airdate: "2023-01-01" },
+    { id: 102, number: 2, seasonNumber: 1, airdate: "2023-01-08" },
+    { id: 103, number: 3, seasonNumber: 1, airdate: "2023-01-15" },
+  ];
+
+  const result = computeSimklAnimeWatched(candidateKeys, watchedMap, statusMap, episodes);
+  assert.deepEqual(Array.from(result.watchedKeys).sort(), ["1:1", "1:2"]);
   assert.equal(result.completed, false);
 });

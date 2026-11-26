@@ -1,5 +1,12 @@
 import { useEffect, useState } from "react";
-import { loadSimklWatchedMap, simklWatchedForId } from "@/lib/simkl/list-status";
+import { getLocalCache, hydrateLocalCache, subscribeSimklCache } from "@/lib/simkl/activities";
+import {
+  buildSimklProgressFromCache,
+  loadSimklProgress,
+  simklWatchedForId,
+  statusForId,
+  type WatchlistStatus,
+} from "@/lib/simkl/list-status";
 import { fetchWatchedKeySet } from "@/lib/trakt/history";
 
 export function useWatchedSets({
@@ -12,9 +19,14 @@ export function useWatchedSets({
   simklConnected: boolean;
   imdbId: string | null;
   metaId: string;
-}): { traktWatched: Set<string>; simklWatched: Set<string> } {
+}): {
+  traktWatched: Set<string>;
+  simklWatched: Set<string>;
+  simklStatus: WatchlistStatus | null;
+} {
   const [traktWatched, setTraktWatched] = useState<Set<string>>(() => new Set());
   const [simklWatched, setSimklWatched] = useState<Set<string>>(() => new Set());
+  const [simklStatus, setSimklStatus] = useState<WatchlistStatus | null>(null);
 
   useEffect(() => {
     if (!traktConnected) {
@@ -35,18 +47,58 @@ export function useWatchedSets({
   useEffect(() => {
     if (!simklConnected) {
       setSimklWatched(new Set());
+      setSimklStatus(null);
       return;
     }
     let cancelled = false;
-    loadSimklWatchedMap()
-      .then((map) => {
-        if (!cancelled) setSimklWatched(simklWatchedForId(map, imdbId, metaId));
+    const applyFromMemory = () => {
+      if (cancelled) return false;
+      const cached = getLocalCache();
+      if (!cached) return false;
+      const progress = buildSimklProgressFromCache(cached);
+      setSimklWatched(simklWatchedForId(progress.watched, imdbId, metaId));
+      const st =
+        (imdbId ? statusForId(progress.statuses, imdbId) : null) ??
+        statusForId(progress.statuses, metaId);
+      setSimklStatus(st);
+      return true;
+    };
+
+    if (!applyFromMemory()) {
+      void hydrateLocalCache()
+        .then((hydrated) => {
+          if (cancelled || !hydrated) return;
+          applyFromMemory();
+        })
+        .catch(() => {});
+    }
+
+    // Trigger at most one sync on mount/id change; subscriber updates only read memory.
+    void loadSimklProgress()
+      .then((progress) => {
+        if (cancelled) return;
+        setSimklWatched(simklWatchedForId(progress.watched, imdbId, metaId));
+        const st =
+          (imdbId ? statusForId(progress.statuses, imdbId) : null) ??
+          statusForId(progress.statuses, metaId);
+        setSimklStatus(st);
       })
       .catch(() => {});
+
+    const unsub = subscribeSimklCache(() => {
+      if (cancelled) return;
+      const progress = buildSimklProgressFromCache(getLocalCache());
+      setSimklWatched(simklWatchedForId(progress.watched, imdbId, metaId));
+      const st =
+        (imdbId ? statusForId(progress.statuses, imdbId) : null) ??
+        statusForId(progress.statuses, metaId);
+      setSimklStatus(st);
+    });
     return () => {
       cancelled = true;
+      unsub();
     };
   }, [simklConnected, imdbId, metaId]);
 
-  return { traktWatched, simklWatched };
+  return { traktWatched, simklWatched, simklStatus };
 }

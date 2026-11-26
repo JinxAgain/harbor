@@ -39,13 +39,22 @@ function fixture() {
   const requests: string[] = [];
   const store = compile("src/lib/simkl/activities/store.ts", {
     "@/lib/active-profile-id": { activeProfileId: () => "fixture" },
+    "@/lib/storage-recovery": { setItemWithRecovery: () => true },
+    "@/lib/idb-cache": {
+      idbCacheGet: async () => null,
+      idbCacheSet: async () => {},
+      idbCacheDelete: async () => {},
+    },
   });
   const api = compile("src/lib/simkl/activities/sync.ts", {
     "../session": { getSession: () => session },
     "@/lib/active-profile-id": { activeProfileId: () => "fixture" },
+    "./gate": { registerSimklUnifiedBridge: () => {}, subscribeActivitiesMutation: () => () => {} },
+    "./targets": { addCachedEpisodesByTarget: () => {}, removeCachedEpisodesByTarget: () => {} },
     "./store": {
       ...store,
       getLocalCache: () => cache,
+      hydrateLocalCache: async () => cache,
       saveLocalCache: (c: any) => {
         writes++;
         cache = c;

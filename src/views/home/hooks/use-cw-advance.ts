@@ -37,10 +37,7 @@ import { isCwDismissed, useCwDismissVersion } from "@/lib/cw-dismiss";
 import { anyProfileSharesStremioWith, useProfiles } from "@/lib/profiles";
 import { listLocalCw } from "@/lib/local-cw";
 import { localToLibraryItem } from "@/lib/continue-watching";
-import {
-  DEFAULT_WATCHED_THRESHOLD_PCT,
-  isPlaybackFinished,
-} from "@/lib/player/playback-finished";
+import { DEFAULT_WATCHED_THRESHOLD_PCT, isPlaybackFinished } from "@/lib/player/playback-finished";
 const ANIME_ID = /^(kitsu|mal|anilist|anidb):/;
 
 const EMPTY_TRAKT_WATCHED: Set<string> = new Set();
@@ -90,7 +87,8 @@ export function shouldDropFinished(
   const finaleEp = list[list.length - 1];
   const dur = state?.duration ?? 0;
   const off = state?.timeOffset ?? 0;
-  const midEpisode = off > 0 && (dur <= 0 || !isPlaybackFinished(off / 1000, dur / 1000, thresholdPct, []));
+  const midEpisode =
+    off > 0 && (dur <= 0 || !isPlaybackFinished(off / 1000, dur / 1000, thresholdPct, []));
   const freshMidResume =
     animeMode === "only" && midEpisode && finaleEp != null && effCur.episode < finaleEp.episode;
   if (freshMidResume || midEpisode) return false;
@@ -292,8 +290,19 @@ export function useCwAdvance(
       const completedRemotely = (i: LibraryItem): boolean => {
         const cur = currentEpisode(i);
         if (!cur || i.type !== "series" || !simkl) return false;
-        const at = simkl.watchedAt.get(i._id)?.get(`${cur.season}:${cur.episode}`);
-        if (!at) return false;
+        const epKey = `${cur.season}:${cur.episode}`;
+        const watchedByEp = simkl.watched.get(i._id)?.has(epKey) ?? false;
+        const rawAt = simkl.watchedAt.get(i._id)?.get(epKey);
+        const fallbackParsed = Date.parse(i.state?.lastWatched ?? i._mtime ?? "");
+        const fallbackAt =
+          watchedByEp && i.external === "simkl"
+            ? Number.isFinite(fallbackParsed)
+              ? fallbackParsed
+              : 0
+            : NaN;
+        const at = rawAt ?? fallbackAt;
+        if (!Number.isFinite(at)) return false;
+        if (at === 0 && !(watchedByEp && i.external === "simkl")) return false;
         const resume = readResumeEntry(i._id, cur.season, cur.episode);
         const lastPlayed = lastPlayedEpisode(i._id);
         // Imported resume timestamps record fetch time, not playback time. Only
@@ -476,7 +485,12 @@ export function useCwAdvance(
           const status = simkl?.statuses.get(i._id);
           return (status === "watching" || status === "completed") && completedRemotely(i);
         })
-        .sort((a, b) => Date.parse(b._mtime) - Date.parse(a._mtime))
+        .sort((a, b) => {
+          const aWatching = simkl?.statuses.get(a._id) === "watching" ? 0 : 1;
+          const bWatching = simkl?.statuses.get(b._id) === "watching" ? 0 : 1;
+          if (aWatching !== bWatching) return aWatching - bWatching;
+          return (Date.parse(b._mtime) || 0) - (Date.parse(a._mtime) || 0);
+        })
         .slice(0, 40);
       for (const remote of remoteSeries) {
         const times = simkl!.watchedAt.get(remote._id);

@@ -27,6 +27,7 @@ function fixture() {
     useRef: (current: unknown) => ({ current }),
     useMemo: (read: () => unknown) => read(),
     useCallback: (fn: unknown) => fn,
+    useSyncExternalStore: (_sub: unknown, getSnap: () => unknown) => getSnap(),
     useEffect: (effect: () => void | (() => void)) => {
       if (!mounted) effects.push(effect);
     },
@@ -34,6 +35,19 @@ function fixture() {
   const dependencies: Record<string, unknown> = {
     react,
     "react/jsx-runtime": { jsx: (_: unknown, props: unknown) => ({ props }) },
+    "./activities": {
+      clearLocalCache: () => {},
+      getSimklSyncState: () => ({
+        phase: "idle",
+        syncing: false,
+        lastSync: null,
+        counts: { movies: 0, shows: 0, anime: 0, total: 0 },
+        error: null,
+      }),
+      hydrateLocalCache: async () => null,
+      subscribeSimklSyncState: () => () => {},
+      syncWatchlistCache: async () => null,
+    },
     "./session": {
       getSession: () => session,
       subscribeSession: (fn: () => void) => {

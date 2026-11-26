@@ -11,7 +11,16 @@ import { traktItemToMeta } from "@/lib/trakt/to-meta";
 import type { TraktItem } from "@/lib/trakt/types";
 import { useAnilist } from "@/lib/anilist/provider";
 import { useMal } from "@/lib/mal/provider";
+import {
+  getLocalCache,
+  hydrateLocalCache,
+  subscribeSimklCache,
+  type SimklCache,
+} from "@/lib/simkl/activities";
+import { buildSimklHistoryFromCache } from "@/lib/simkl/history";
+import type { WatchlistStatus } from "@/lib/simkl/list-status";
 import { useSimkl } from "@/lib/simkl/provider";
+import { buildSimklWatchlistFromCache } from "@/lib/simkl/watchlist";
 import { useLetterboxd } from "@/lib/stremboxd/provider";
 import { localEntryToMeta, useLocalLibrary, type LocalEntry } from "@/lib/local-library";
 import {
@@ -149,6 +158,64 @@ function useTraktItems(enabled: boolean, reload: number) {
   return { watchlist, history, status, connected: isConnected };
 }
 
+function useSimklItems(enabled: boolean) {
+  const { isConnected } = useSimkl();
+  const [cache, setCache] = useState<SimklCache | null>(() =>
+    isConnected ? getLocalCache() : null,
+  );
+  const [status, setStatus] = useState<BpLibStatus>(() =>
+    !isConnected || getLocalCache() ? "ready" : "loading",
+  );
+
+  useEffect(() => {
+    if (!enabled || !isConnected) {
+      setCache(null);
+      setStatus("ready");
+      return;
+    }
+    let alive = true;
+    const local = getLocalCache();
+    if (local) {
+      setCache(local);
+      setStatus("ready");
+    } else {
+      setStatus("loading");
+      void hydrateLocalCache()
+        .then((hydrated) => {
+          if (!alive) return;
+          setCache(hydrated);
+          setStatus("ready");
+        })
+        .catch(() => {
+          if (alive) setStatus("ready");
+        });
+    }
+    const unsub = subscribeSimklCache(() => {
+      if (!alive) return;
+      setCache(getLocalCache());
+      setStatus("ready");
+    });
+    return () => {
+      alive = false;
+      unsub();
+    };
+  }, [enabled, isConnected]);
+
+  return useMemo(
+    () => ({
+      watchlist: buildSimklWatchlistFromCache(cache, new Set<WatchlistStatus>(["plantowatch"])),
+      library: buildSimklWatchlistFromCache(
+        cache,
+        new Set<WatchlistStatus>(["plantowatch", "watching", "hold"]),
+      ),
+      history: buildSimklHistoryFromCache(cache),
+      status,
+      connected: isConnected,
+    }),
+    [cache, status, isConnected],
+  );
+}
+
 function useSavedEntries(): SavedEntry[] {
   const [entries, setEntries] = useState<SavedEntry[]>(() => readLocalEntries());
   useEffect(() => subscribeWatchlist(() => setEntries(readLocalEntries())), []);
@@ -268,6 +335,7 @@ export function useBpLibraryFeed(
   const stremioTab = tab === "library" || tab === "watchlist" || tab === "history";
   const stremio = useStremioItems(stremioTab, reload);
   const trakt = useTraktItems(stremioTab || tab === "trakt", reload);
+  const simkl = useSimklItems(stremioTab);
   const saved = useSavedEntries();
   const files = useLocalLibrary();
   const lists = useCustomLists();
@@ -288,16 +356,17 @@ export function useBpLibraryFeed(
         saved,
         filterLibrary(keep, settings.libraryBookmarkedOnly, tab),
         trakt.watchlist,
+        tab === "library" ? simkl.library : simkl.watchlist,
       );
       return {
         entries: merged.map((m) => ({ key: m.key, meta: m.meta, date: m.date })),
-        status: worst(stremio.status, trakt.status),
+        status: worst(worst(stremio.status, trakt.status), simkl.status),
         groups: [],
       };
     }
 
     if (tab === "history") {
-      const own = mergeHistory(filterHistory(keep), []);
+      const own = mergeHistory(filterHistory(keep), [], simkl.history);
       const seen = new Set(own.map((e) => e.key));
       const extra = historyItemsToDated(trakt.history).filter((e) => !seen.has(e.key));
       return {
@@ -305,7 +374,7 @@ export function useBpLibraryFeed(
           ...own.map((e) => ({ key: e.key, meta: e.meta, date: e.date, item: e.item })),
           ...extra.map((e) => ({ key: e.key, meta: e.meta, date: e.date })),
         ],
-        status: worst(stremio.status, trakt.status),
+        status: worst(worst(stremio.status, trakt.status), simkl.status),
         groups: [],
       };
     }
@@ -389,11 +458,15 @@ export function useBpLibraryFeed(
     trakt.watchlist,
     trakt.history,
     trakt.status,
+    simkl.library,
+    simkl.watchlist,
+    simkl.history,
+    simkl.status,
     stremio.status,
     settings.libraryBookmarkedOnly,
   ]);
 
-  return { ...feed, refresh, signedIn: stremio.signedIn || trakt.connected };
+  return { ...feed, refresh, signedIn: stremio.signedIn || trakt.connected || simkl.connected };
 }
 
 export function buildBpSections(

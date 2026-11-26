@@ -12,6 +12,7 @@ import {
 import type { HiddenTabs } from "./lockable-tabs";
 import type { ContentFilters } from "./settings";
 import { isRemovedBuiltinAvatar } from "./avatars/catalog";
+import { idbCacheDelete } from "./idb-cache";
 import { deleteProfileBgImage } from "./theme-storage";
 // Concrete modules, not the barrel: it re-exports ProfileSyncRunner, and pulling the
 // whole sync layer in from the profile provider is how a cycle gets built by accident.
@@ -71,6 +72,7 @@ const PROFILE_KEY_PREFIXES = [
   "harbor.anilist.session.v1.",
   "harbor.mal.session.v1.",
   "harbor.simkl.cache.v2.",
+  "harbor.simkl.watched.v1.",
   "harbor.anilist.synced.v1.",
   "harbor.mal.synced.v1.",
   "harbor.moviewatched.v1.",
@@ -91,7 +93,11 @@ const PROFILE_KEY_PREFIXES = [
 ];
 
 function purgeProfileStorage(id: string): void {
-  try { purgeGameNotes(id); } catch { /* Keep the existing profile cleanup best-effort. */ }
+  try {
+    purgeGameNotes(id);
+  } catch {
+    /* Keep the existing profile cleanup best-effort. */
+  }
   try {
     for (const prefix of PROFILE_KEY_PREFIXES) localStorage.removeItem(`${prefix}${id}`);
     localStorage.removeItem(`harbor.games.search-history.v1:${encodeURIComponent(id)}`);
@@ -101,6 +107,7 @@ function purgeProfileStorage(id: string): void {
       const key = localStorage.key(index);
       if (key?.startsWith(tftPrefix)) localStorage.removeItem(key);
     }
+    void idbCacheDelete(`simkl.cache.v3.${id}`).catch(() => {});
   } catch {
     /* ignore */
   }

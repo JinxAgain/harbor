@@ -56,31 +56,25 @@ export async function computeUpNextShows(cache: SimklCache): Promise<SimklItem[]
         ) {
           matchedIds.add(matchedSimklId);
 
+          const num = (v: number | string | undefined): number | undefined => {
+            if (typeof v === "number" && Number.isFinite(v)) return v;
+            if (typeof v === "string" && v.trim() !== "") {
+              const n = Number(v);
+              return Number.isFinite(n) ? n : undefined;
+            }
+            return undefined;
+          };
+          const rawIds = cachedItem.ids;
           const ids: SimklIds = {
             simkl: cachedItem.simklId,
+            imdb: rawIds?.imdb || cdnItem.ids?.imdb || undefined,
+            tmdb: num(rawIds?.tmdb) ?? num(cdnItem.ids?.tmdb),
+            tvdb: num(rawIds?.tvdb),
+            mal: num(rawIds?.mal),
+            anidb: num(rawIds?.anidb),
+            kitsu: num(rawIds?.kitsu),
+            anilist: num(rawIds?.anilist),
           };
-          for (const [imdbId, sId] of Object.entries(cache.imdbToSimkl)) {
-            if (sId === cachedItem.simklId) ids.imdb = imdbId;
-          }
-          for (const [tmdbKey, sId] of Object.entries(cache.tmdbToSimkl)) {
-            if (sId === cachedItem.simklId) {
-              const parts = tmdbKey.split(":");
-              if (parts.length === 2) {
-                ids.tmdb = Number.isFinite(Number(parts[1])) ? Number(parts[1]) : parts[1];
-              }
-            }
-          }
-          for (const [malId, sId] of Object.entries(cache.malToSimkl)) {
-            if (sId === cachedItem.simklId) ids.mal = Number(malId);
-          }
-          for (const kitsuId of Object.keys(cache.kitsuToSimkl)) {
-            if (cache.kitsuToSimkl[kitsuId] === cachedItem.simklId) {
-              ids.kitsu = Number(kitsuId);
-            }
-          }
-
-          if (!ids.imdb && cdnItem.ids?.imdb) ids.imdb = cdnItem.ids.imdb;
-          if (!ids.tmdb && cdnItem.ids?.tmdb) ids.tmdb = Number(cdnItem.ids.tmdb);
 
           upcomingShows.push({
             type: "show",

@@ -153,14 +153,14 @@ export function LibraryView({ active }: { active: boolean }) {
           />
           {tab === "library" && <WatchlistTab mode="library" scrollRef={scrollRef} />}
           {tab === "watchlist" && <WatchlistTab mode="watchlist" scrollRef={scrollRef} />}
-          {tab === "history" && <HistoryTab />}
+          {tab === "history" && <HistoryTab scrollRef={scrollRef} />}
           {tab === "local" && <LocalTab scrollRef={scrollRef} />}
           {tab === "media-servers" && <MediaServersTab scrollRef={scrollRef} />}
           {tab === "lists" && <MyListsTab />}
           {tab === "favorites" && <FavoritesTab />}
           {tab === "trakt" && traktConnected && <TraktTab />}
           {tab === "anilist" && anilistConnected && <AnilistTab />}
-          {tab === "simkl" && simklConnected && <SimklTab />}
+          {tab === "simkl" && simklConnected && <SimklTab scrollRef={scrollRef} />}
           {tab === "letterboxd" && lb.isActive && <LetterboxdTab />}
           {tab === "mal" && malConnected && <MalTab />}
         </div>
@@ -216,7 +216,7 @@ function Header({
           </h1>
           <p className="text-[14px] leading-snug text-ink-muted">
             {t(
-              "Library is everything from Stremio, Trakt, and this device. Watchlist is only titles you haven't watched yet. History is what you've watched. Local is files on your computer.",
+              "Library is everything from Stremio, Trakt, Simkl, and this device. Watchlist is only titles you haven't watched yet. History is what you've watched. Local is files on your computer.",
             )}
           </p>
         </div>

@@ -1,10 +1,13 @@
 import {
   currentActivitiesAll,
+  getSimklUnifiedBridge,
   resetActivitiesGate,
   subscribeActivitiesMutation,
 } from "./activities/gate";
+import type { SimklCache } from "./activities/store";
 import { simklRequest } from "./client";
 import { simklTargetIds } from "./ids";
+import type { WatchlistStatus } from "./list-status";
 import type { SimklIds, SimklItem, SimklTarget } from "./types";
 
 export type RawIds = {
@@ -55,7 +58,10 @@ export function mapIds(ids: RawIds | undefined): SimklIds {
 }
 
 const WATCHLIST_TTL_MS = 25000;
-const statusCache = new Map<string, { at: number; marker: string | null; val: Promise<SimklItem[]> }>();
+const statusCache = new Map<
+  string,
+  { at: number; marker: string | null; val: Promise<SimklItem[]> }
+>();
 
 export function invalidateWatchlistCache(): void {
   statusCache.clear();
@@ -63,7 +69,36 @@ export function invalidateWatchlistCache(): void {
 
 subscribeActivitiesMutation?.(() => invalidateWatchlistCache());
 
-async function fetchByStatus(status: string): Promise<SimklItem[]> {
+export function buildSimklWatchlistFromCache(
+  cache: SimklCache | null,
+  statuses: Set<WatchlistStatus>,
+): SimklItem[] {
+  if (!cache) return [];
+  const out: SimklItem[] = [];
+  for (const item of Object.values(cache.items)) {
+    if (!statuses.has(item.status)) continue;
+    const isMovie = item.type === "movie" || (item.type === "anime" && item.animeType === "movie");
+    const ids = mapIds({ ...item.ids, simkl: item.simklId });
+    out.push({
+      type: isMovie ? "movie" : "show",
+      category: item.type,
+      status: item.status,
+      title: item.title,
+      year: item.year,
+      ids,
+      watchedAt: item.lastWatchedAt ?? item.addedAt ?? item.watchedAt ?? undefined,
+      poster: item.poster ?? null,
+    });
+  }
+  return out;
+}
+
+async function fetchByStatus(status: WatchlistStatus): Promise<SimklItem[]> {
+  const bridge = getSimklUnifiedBridge?.();
+  if (bridge) {
+    const cache = (await bridge.syncCache().catch(() => bridge.getCache())) as SimklCache | null;
+    return buildSimklWatchlistFromCache(cache, new Set([status]));
+  }
   const all = await currentActivitiesAll();
   const hit = statusCache.get(status);
   if (hit) {
@@ -78,7 +113,12 @@ async function fetchByStatus(status: string): Promise<SimklItem[]> {
 async function fetchByStatusRaw(status: string): Promise<SimklItem[]> {
   const data = await simklRequest<RawAllItems>(`/sync/all-items/all/${status}?extended=full`)
     .catch((err) => {
-      if (err && typeof err === "object" && "status" in err && (err as { status?: number }).status === 400) {
+      if (
+        err &&
+        typeof err === "object" &&
+        "status" in err &&
+        (err as { status?: number }).status === 400
+      ) {
         return simklRequest<RawAllItems>(`/sync/all-items/all/${status}`);
       }
       throw err;
@@ -142,15 +182,43 @@ export async function fetchHoldItems(): Promise<SimklItem[]> {
   return fetchByStatus("hold");
 }
 
+export async function fetchSimklLibraryItems(): Promise<SimklItem[]> {
+  const bridge = getSimklUnifiedBridge?.();
+  if (bridge) {
+    const cache = (await bridge.syncCache().catch(() => bridge.getCache())) as SimklCache | null;
+    return buildSimklWatchlistFromCache(
+      cache,
+      new Set<WatchlistStatus>(["plantowatch", "watching", "hold"]),
+    );
+  }
+  const [plan, watching, hold] = await Promise.all([
+    fetchWatchlist().catch(() => []),
+    fetchWatchingItems().catch(() => []),
+    fetchHoldItems().catch(() => []),
+  ]);
+  return [...plan, ...watching, ...hold];
+}
+
 export async function addToWatchlist(target: SimklTarget): Promise<boolean> {
   try {
+    const ids = target.kind === "movie" ? target.ids : simklTargetIds(target);
     const body =
       target.kind === "movie"
-        ? { movies: [{ to: "plantowatch", ids: target.ids }] }
-        : { shows: [{ to: "plantowatch", ids: simklTargetIds(target) }] };
+        ? { movies: [{ to: "plantowatch", ids }] }
+        : { shows: [{ to: "plantowatch", ids }] };
     await simklRequest("/sync/add-to-list", { method: "POST", body });
     invalidateWatchlistCache();
-    resetActivitiesGate?.({ kind: "write" });
+    resetActivitiesGate?.({
+      kind: "set-status",
+      targetKind:
+        target.kind === "movie"
+          ? "movie"
+          : target.kind === "anime" || target.kind === "anime-episode"
+            ? "anime"
+            : "show",
+      ids: (ids ?? {}) as Record<string, unknown>,
+      status: "plantowatch",
+    });
     return true;
   } catch {
     return false;
@@ -165,8 +233,7 @@ export async function removeFromWatchlist(target: SimklTarget): Promise<boolean>
       ids: ids as Record<string, unknown>,
       targetKind: target.kind,
     });
-    const body =
-      target.kind === "movie" ? { movies: [{ ids }] } : { shows: [{ ids }] };
+    const body = target.kind === "movie" ? { movies: [{ ids }] } : { shows: [{ ids }] };
     await simklRequest("/sync/history/remove", { method: "POST", body });
     invalidateWatchlistCache();
     resetActivitiesGate?.({

@@ -3,25 +3,36 @@ import { getSession, subscribeSession } from "./session";
 import { resolveForMeta } from "@/lib/tracker-resolve";
 import {
   currentActivitiesAll,
+  getSimklUnifiedBridge,
   resetActivitiesGate,
   subscribeActivitiesMutation,
 } from "./activities/gate";
+import type { SimklCache } from "./activities/store";
 import { simklRequest } from "./client";
 import { simklTargetIds } from "./ids";
+import type { WatchlistStatus } from "./list-status";
 import type { SimklIds, SimklTarget } from "./types";
 
 const ANIME_ID = /^(kitsu|mal|anilist|anidb):/;
 
 export type SimklHistoryItem = {
   id: number;
+  simklId?: number;
   watchedAt: string;
   type: "movie" | "episode";
+  category?: "movie" | "show" | "anime";
+  status?: WatchlistStatus;
   imdb?: string;
   tmdb?: number;
   title: string;
   year: number | null;
+  poster?: string | null;
   showImdb?: string;
   showTmdb?: number;
+  mal?: number;
+  kitsu?: number;
+  anilist?: number;
+  anidb?: number;
   season?: number;
   number?: number;
 };
@@ -71,7 +82,118 @@ export function invalidateHistoryCache(): void {
 subscribeSession?.(invalidateHistoryCache);
 subscribeActivitiesMutation?.(invalidateHistoryCache);
 
+export function buildSimklHistoryFromCache(cache: SimklCache | null): SimklHistoryItem[] {
+  if (!cache) return [];
+  const out: SimklHistoryItem[] = [];
+  for (const item of Object.values(cache.items)) {
+    const isMovie = item.type === "movie" || (item.type === "anime" && item.animeType === "movie");
+    const hasWatchedEpisodes = (item.watchedEpisodes?.length ?? 0) > 0;
+    const isWatched =
+      item.status === "completed" ||
+      (!isMovie &&
+        hasWatchedEpisodes &&
+        (item.status === "watching" || item.status === "hold" || item.status === "dropped"));
+    if (!isWatched) continue;
+
+    const ids = item.ids;
+    if (isMovie) {
+      out.push({
+        id: item.simklId,
+        simklId: item.simklId,
+        watchedAt: item.lastWatchedAt ?? item.watchedAt ?? "",
+        type: "movie",
+        category: item.type,
+        status: item.status,
+        title: item.title,
+        year: item.year,
+        poster: item.poster ?? null,
+        imdb: ids?.imdb,
+        tmdb: num(ids?.tmdb),
+        mal: num(ids?.mal),
+        kitsu: num(ids?.kitsu),
+        anilist: num(ids?.anilist),
+        anidb: num(ids?.anidb),
+      });
+      continue;
+    }
+
+    let bestSeason: number | undefined;
+    let bestNumber: number | undefined;
+    let bestEpTs = 0;
+
+    if (item.episodeWatchedAt) {
+      for (const [epKey, ts] of Object.entries(item.episodeWatchedAt)) {
+        if (!Number.isFinite(ts) || ts <= 0) continue;
+        const [sRaw, eRaw] = epKey.split(":");
+        const s = Number(sRaw);
+        const e = Number(eRaw);
+        if (!Number.isInteger(s) || !Number.isInteger(e)) continue;
+        if (ts > bestEpTs) {
+          bestEpTs = ts;
+          bestSeason = s;
+          bestNumber = e;
+        }
+      }
+    }
+    if (bestSeason === undefined && item.watchedEpisodes && item.watchedEpisodes.length > 0) {
+      let bestRank = -1;
+      for (const epKey of item.watchedEpisodes) {
+        const [sRaw, eRaw] = epKey.split(":");
+        const s = Number(sRaw);
+        const e = Number(eRaw);
+        if (!Number.isInteger(s) || !Number.isInteger(e)) continue;
+        const rank = s * 100000 + e;
+        if (rank > bestRank) {
+          bestRank = rank;
+          bestSeason = s;
+          bestNumber = e;
+        }
+      }
+    }
+
+    const itemTs = Date.parse(item.lastWatchedAt ?? item.watchedAt ?? "");
+    const effectiveTs = Math.max(bestEpTs, Number.isFinite(itemTs) && itemTs > 0 ? itemTs : 0);
+    const watchedAt =
+      effectiveTs > 0
+        ? new Date(effectiveTs).toISOString()
+        : (item.lastWatchedAt ?? item.watchedAt ?? "");
+
+    out.push({
+      id: item.simklId,
+      simklId: item.simklId,
+      watchedAt,
+      type: "episode",
+      category: item.type,
+      status: item.status,
+      title: item.title,
+      year: item.year,
+      poster: item.poster ?? null,
+      showImdb: ids?.imdb,
+      showTmdb: num(ids?.tmdb),
+      mal: num(ids?.mal),
+      kitsu: num(ids?.kitsu),
+      anilist: num(ids?.anilist),
+      anidb: num(ids?.anidb),
+      season: bestSeason,
+      number: bestNumber,
+    });
+  }
+
+  out.sort((a, b) => {
+    if (!a.watchedAt && !b.watchedAt) return 0;
+    if (!a.watchedAt) return 1;
+    if (!b.watchedAt) return -1;
+    return b.watchedAt.localeCompare(a.watchedAt);
+  });
+  return out;
+}
+
 async function loadHistory(): Promise<SimklHistoryItem[]> {
+  const bridge = getSimklUnifiedBridge?.();
+  if (bridge) {
+    const cache = (await bridge.syncCache().catch(() => bridge.getCache())) as SimklCache | null;
+    return buildSimklHistoryFromCache(cache);
+  }
   const all = await currentActivitiesAll();
   if (historyCache) {
     if (all !== null && all === historyMarker) return historyCache.val;
@@ -83,8 +205,9 @@ async function loadHistory(): Promise<SimklHistoryItem[]> {
   return val;
 }
 
-export async function fetchWatchedHistory(limit = 200): Promise<SimklHistoryItem[]> {
-  return (await loadHistory()).slice(0, limit);
+export async function fetchWatchedHistory(limit?: number): Promise<SimklHistoryItem[]> {
+  const items = await loadHistory();
+  return limit != null ? items.slice(0, limit) : items;
 }
 
 async function pullHistory(): Promise<SimklHistoryItem[]> {
@@ -150,7 +273,10 @@ async function pullHistory(): Promise<SimklHistoryItem[]> {
   return out;
 }
 
-function isConfirmedMovieOrShow(r: HistoryWriteResult | undefined, kind: "movies" | "shows"): boolean {
+function isConfirmedMovieOrShow(
+  r: HistoryWriteResult | undefined,
+  kind: "movies" | "shows",
+): boolean {
   if ((r?.not_found?.[kind]?.length ?? 0) > 0) return false;
   if ((r?.added?.[kind] ?? 0) > 0) return true;
   if (kind === "shows" && (r?.added?.episodes ?? 0) > 0) return true;
@@ -184,7 +310,16 @@ async function postHistory(target: SimklTarget): Promise<boolean> {
         method: "POST",
         body: { movies: [{ ids: target.ids, watched_at: watchedAt }] },
       });
-      return isConfirmedMovieOrShow(r, "movies");
+      const ok = isConfirmedMovieOrShow(r, "movies");
+      if (ok) {
+        resetActivitiesGate?.({
+          kind: "set-status",
+          targetKind: "movie",
+          ids: target.ids as Record<string, unknown>,
+          status: "completed",
+        });
+      }
+      return ok;
     }
     if (target.kind === "episode") {
       const r = await simklRequest<HistoryWriteResult>("/sync/history", {
@@ -203,15 +338,33 @@ async function postHistory(target: SimklTarget): Promise<boolean> {
           ],
         },
       });
-      return isConfirmedEpisodes(r, 1);
+      const ok = isConfirmedEpisodes(r, 1);
+      if (ok) {
+        getSimklUnifiedBridge?.()?.onAddEpisodes?.(
+          target.show.ids as Record<string, unknown>,
+          target.season,
+          [target.number],
+        );
+      }
+      return ok;
     }
+    const showIds = simklTargetIds(target);
     const r = await simklRequest<HistoryWriteResult>("/sync/history", {
       method: "POST",
       body: {
-        shows: [{ ids: simklTargetIds(target), status: "completed", watched_at: watchedAt }],
+        shows: [{ ids: showIds, status: "completed", watched_at: watchedAt }],
       },
     });
-    return isConfirmedMovieOrShow(r, "shows");
+    const ok = isConfirmedMovieOrShow(r, "shows");
+    if (ok) {
+      resetActivitiesGate?.({
+        kind: "set-status",
+        targetKind: target.kind === "anime" || target.kind === "anime-episode" ? "anime" : "show",
+        ids: showIds as Record<string, unknown>,
+        status: "completed",
+      });
+    }
+    return ok;
   } catch {
     return false;
   }
@@ -260,7 +413,11 @@ export async function markEpisodesWatched(
         ],
       },
     });
-    return isConfirmedEpisodes(result, new Set(episodes).size);
+    const ok = isConfirmedEpisodes(result, new Set(episodes).size);
+    if (ok) {
+      getSimklUnifiedBridge?.()?.onAddEpisodes?.(show as Record<string, unknown>, season, episodes);
+    }
+    return ok;
   } catch {
     return false;
   }

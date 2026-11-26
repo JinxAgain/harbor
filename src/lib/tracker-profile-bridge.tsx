@@ -5,6 +5,7 @@ import { resetForProfile as resetSimkl } from "./simkl/session";
 import { resetForProfile as resetAnilist } from "./anilist/session";
 import { resetForProfile as resetMal } from "./mal/session";
 import { resetForProfile as resetSimklCache } from "./simkl/activities/store";
+import { resetSyncState as resetSimklSyncState } from "./simkl/activities/sync";
 import { resetForProfile as resetAnilistSync } from "./anilist/sync";
 import { resetForProfile as resetAnilistLists } from "./anilist/lists";
 import { resetForProfile as resetMalSync } from "./mal/sync";
@@ -18,14 +19,15 @@ export function TrackerProfileBridge() {
       first.current = false;
       return;
     }
-    resetSimklCache();
-    resetAnilistSync();
-    resetAnilistLists();
-    resetMalSync();
     resetTrakt();
     resetSimkl();
     resetAnilist();
     resetMal();
+    resetSimklSyncState();
+    resetSimklCache();
+    resetAnilistSync();
+    resetAnilistLists();
+    resetMalSync();
   }, [id]);
   return null;
 }

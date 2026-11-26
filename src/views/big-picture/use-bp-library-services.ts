@@ -9,7 +9,15 @@ import { fetchMalList, readCachedMalList } from "@/lib/mal/lists";
 import { malAnimeToMeta } from "@/lib/mal/to-meta";
 import type { MalListEntry } from "@/lib/mal/types";
 import { useSimkl } from "@/lib/simkl/provider";
-import { getLocalCache, syncWatchlistCache, type SimklCache } from "@/lib/simkl/activities";
+import {
+  getLocalCache,
+  hydrateLocalCache,
+  simklItemIsMovie,
+  simklItemPrimaryId,
+  subscribeSimklCache,
+  syncWatchlistCache,
+  type SimklCache,
+} from "@/lib/simkl/activities";
 import { SIMKL_STATUS_LABELS } from "@/lib/simkl/list-status";
 import { useLetterboxd } from "@/lib/stremboxd/provider";
 import { fetchFullModeCatalog, fetchStremboxdCatalog } from "@/lib/stremboxd/client";
@@ -166,7 +174,18 @@ function useSimklFeed(enabled: boolean, reload: number): BpLibFeed {
       setStatus("ready");
     } else {
       setStatus("loading");
+      void hydrateLocalCache().then((hydrated) => {
+        if (!alive || !hydrated) return;
+        setCache(hydrated);
+        setStatus("ready");
+      });
     }
+    const unsub = subscribeSimklCache(() => {
+      if (!alive) return;
+      const latest = getLocalCache();
+      setCache(latest);
+      if (latest) setStatus("ready");
+    });
     syncWatchlistCache()
       .then((next) => {
         if (!alive) return;
@@ -178,6 +197,7 @@ function useSimklFeed(enabled: boolean, reload: number): BpLibFeed {
       });
     return () => {
       alive = false;
+      unsub();
     };
   }, [enabled, isConnected, reload]);
 
@@ -187,8 +207,10 @@ function useSimklFeed(enabled: boolean, reload: number): BpLibFeed {
     const out: BpLibEntry[] = [];
     for (const item of Object.values(cache.items)) {
       const meta: Meta = {
-        id: index.get(item.simklId) ?? `simkl:${item.simklId}`,
-        type: item.type === "movie" ? "movie" : "series",
+        id: item.ids
+          ? simklItemPrimaryId(item)
+          : (index.get(item.simklId) ?? `simkl:${item.simklId}`),
+        type: simklItemIsMovie(item) ? "movie" : "series",
         name: item.title,
         releaseInfo: item.year ? String(item.year) : undefined,
         poster: item.poster ? `https://simkl.in/posters/${item.poster}_m.jpg` : undefined,

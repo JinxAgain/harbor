@@ -1,12 +1,18 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type RefObject } from "react";
 import { useSettings } from "@/lib/settings";
 import { useT } from "@/lib/i18n";
 import {
   getLocalCache,
+  getSimklCacheCounts,
+  hydrateLocalCache,
+  simklItemIsMovie,
+  simklItemPrimaryId,
+  subscribeSimklCache,
   syncWatchlistCache,
   type SimklCacheItem,
   type SimklCache,
 } from "@/lib/simkl/activities";
+import { useSimkl } from "@/lib/simkl/provider";
 import {
   groupAnimeByFranchise,
   enhanceGroupsWithRelations,
@@ -18,6 +24,7 @@ import {
   FilterBar,
   GroupedGrid,
   parseTs,
+  RefreshButton,
   SortControl,
   sortedGroups,
   type TypeKey,
@@ -35,67 +42,47 @@ const STATUS_LABELS: Record<string, string> = {
   dropped: "Dropped",
 };
 
-function cacheItemToMeta(item: SimklCacheItem, cache: SimklCache): Meta | null {
-  let id: string | null = null;
-  const simklId = item.simklId;
+function isAnimeLikeItem(item: SimklCacheItem): boolean {
+  if (item.type === "anime") return true;
+  if (item.type === "movie") {
+    return (
+      item.ids?.mal != null ||
+      item.ids?.kitsu != null ||
+      item.ids?.anilist != null ||
+      item.ids?.anidb != null
+    );
+  }
+  return false;
+}
 
-  const imdbId = Object.keys(cache.imdbToSimkl).find((k) => cache.imdbToSimkl[k] === simklId);
-  if (imdbId) {
-    id = imdbId;
-  } else {
-    const tmdbKey = Object.keys(cache.tmdbToSimkl).find((k) => cache.tmdbToSimkl[k] === simklId);
-    if (tmdbKey) {
-      const parts = tmdbKey.split(":");
-      if (parts.length === 2) {
-        id = `tmdb:${parts[0]}:${parts[1]}`;
-      }
-    }
-  }
-
-  if (!id) {
-    const malId = Object.keys(cache.malToSimkl).find((k) => cache.malToSimkl[k] === simklId);
-    if (malId) id = `mal:${malId}`;
-  }
-  if (!id) {
-    const kitsuId = Object.keys(cache.kitsuToSimkl).find((k) => cache.kitsuToSimkl[k] === simklId);
-    if (kitsuId) id = `kitsu:${kitsuId}`;
-  }
-  if (!id) {
-    id = `simkl:${simklId}`;
-  }
-
+function cacheItemToMeta(item: SimklCacheItem): Meta {
   return {
-    id,
-    type: item.type === "movie" ? "movie" : "series",
+    id: simklItemPrimaryId(item),
+    type: simklItemIsMovie(item) ? "movie" : "series",
     name: item.title || "Unknown Title",
     releaseInfo: item.year ? String(item.year) : undefined,
     poster: item.poster ? `https://simkl.in/posters/${item.poster}_m.jpg` : undefined,
   };
 }
 
-export function SimklTab() {
+export function SimklTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | null> }) {
   const tr = useT();
   const { settings } = useSettings();
-  const [cache, setCache] = useState<SimklCache | null>(null);
-  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
+  const { syncState, syncNow } = useSimkl();
+  const [cache, setCache] = useState<SimklCache | null>(() => getLocalCache());
+  const [status, setStatus] = useState<"loading" | "ready" | "error">(() =>
+    getLocalCache() ? "ready" : "loading",
+  );
+  const [subTab, setSubTab] = useState<"movies" | "shows" | "anime">("movies");
   const [enhancedFranchises, setEnhancedFranchises] = useState<AnimeFranchise[]>([]);
 
   useEffect(() => {
-    if (!cache) {
-      setEnhancedFranchises([]);
+    if (!cache || subTab !== "anime") {
+      if (!cache) setEnhancedFranchises([]);
       return;
     }
 
-    const animeItems = Object.values(cache.items).filter((item) => {
-      if (item.type === "anime") return true;
-      if (item.type === "movie") {
-        const simklId = item.simklId;
-        const hasMal = Object.values(cache.malToSimkl).includes(simklId);
-        const hasKitsu = Object.values(cache.kitsuToSimkl).includes(simklId);
-        return hasMal || hasKitsu;
-      }
-      return false;
-    });
+    const animeItems = Object.values(cache.items).filter(isAnimeLikeItem);
     const syncFranchises = groupAnimeByFranchise(animeItems);
     setEnhancedFranchises(syncFranchises);
 
@@ -112,10 +99,17 @@ export function SimklTab() {
     return () => {
       cancelled = true;
     };
-  }, [cache]);
+  }, [cache, subTab]);
 
   useEffect(() => {
     let cancelled = false;
+
+    const refreshFromMemory = () => {
+      if (cancelled) return;
+      const latest = getLocalCache();
+      setCache(latest);
+      if (latest) setStatus("ready");
+    };
 
     const initial = getLocalCache();
     if (initial) {
@@ -123,7 +117,14 @@ export function SimklTab() {
       setStatus("ready");
     } else {
       setStatus("loading");
+      void hydrateLocalCache().then((hydrated) => {
+        if (cancelled || !hydrated) return;
+        setCache(hydrated);
+        setStatus("ready");
+      });
     }
+
+    const unsub = subscribeSimklCache(refreshFromMemory);
 
     syncWatchlistCache()
       .then((updated) => {
@@ -132,15 +133,14 @@ export function SimklTab() {
         setStatus("ready");
       })
       .catch(() => {
-        if (!cancelled && !initial) setStatus("error");
+        if (!cancelled && !getLocalCache()) setStatus("error");
       });
 
     return () => {
       cancelled = true;
+      unsub();
     };
   }, []);
-
-  const [subTab, setSubTab] = useState<"movies" | "shows" | "anime">("movies");
 
   const allowedStatuses = useMemo(() => {
     if (subTab === "movies") {
@@ -162,13 +162,14 @@ export function SimklTab() {
     if (!cache) return counts;
 
     if (subTab === "anime") {
-      for (const franchise of enhancedFranchises) {
+      const franchises =
+        enhancedFranchises.length > 0
+          ? enhancedFranchises
+          : groupAnimeByFranchise(Object.values(cache.items).filter(isAnimeLikeItem));
+      for (const franchise of franchises) {
         const statuses = new Set(franchise.items.map((i) => i.status));
         for (const st of statuses) {
-          const hasValidMeta = franchise.items.some((item) => cacheItemToMeta(item, cache));
-          if (hasValidMeta) {
-            counts[st] = (counts[st] ?? 0) + 1;
-          }
+          counts[st] = (counts[st] ?? 0) + 1;
         }
       }
       return counts;
@@ -176,24 +177,14 @@ export function SimklTab() {
 
     if (subTab === "movies") {
       for (const item of Object.values(cache.items)) {
-        if (item.type !== "movie") continue;
-        const hasMal = Object.values(cache.malToSimkl).includes(item.simklId);
-        const hasKitsu = Object.values(cache.kitsuToSimkl).includes(item.simklId);
-        if (hasMal || hasKitsu) continue;
-        const meta = cacheItemToMeta(item, cache);
-        if (!meta) continue;
-
+        if (item.type !== "movie" || isAnimeLikeItem(item)) continue;
         counts[item.status] = (counts[item.status] ?? 0) + 1;
       }
       return counts;
     }
 
-    const targetType = "show";
     for (const item of Object.values(cache.items)) {
-      if (item.type !== targetType) continue;
-      const meta = cacheItemToMeta(item, cache);
-      if (!meta) continue;
-
+      if (item.type !== "show") continue;
       counts[item.status] = (counts[item.status] ?? 0) + 1;
     }
     return counts;
@@ -210,9 +201,7 @@ export function SimklTab() {
         .filter((franchise) => franchise.items.some((item) => item.status === statusFilter))
         .map((franchise) => {
           const representativeItem = (() => {
-            const watching = franchise.items.filter(
-              (item) => item.status === "watching" && cacheItemToMeta(item, cache) !== null,
-            );
+            const watching = franchise.items.filter((item) => item.status === "watching");
             if (watching.length > 0) {
               watching.sort((a, b) => {
                 const tA = a.watchedAt ? new Date(a.watchedAt).getTime() : 0;
@@ -221,22 +210,18 @@ export function SimklTab() {
               });
               return watching[0];
             }
-            return franchise.items.find((item) => cacheItemToMeta(item, cache) !== null);
+            return franchise.items[0];
           })();
 
           if (!representativeItem) return null;
-          const meta = cacheItemToMeta(representativeItem, cache);
-          if (!meta) return null;
-
+          const meta = cacheItemToMeta(representativeItem);
           meta.name = franchise.name;
           if (franchise.yearStart != null) {
             meta.releaseInfo = formatYearRange(franchise.yearStart, franchise.yearEnd);
           }
 
           if (!meta.poster) {
-            const fallbackItem = franchise.items.find(
-              (it) => it.poster && cacheItemToMeta(it, cache) !== null,
-            );
+            const fallbackItem = franchise.items.find((it) => Boolean(it.poster));
             if (fallbackItem?.poster) {
               meta.poster = `https://simkl.in/posters/${fallbackItem.poster}_m.jpg`;
             }
@@ -258,43 +243,23 @@ export function SimklTab() {
 
     if (subTab === "movies") {
       return Object.values(cache.items)
-        .filter((item) => {
-          if (item.type !== "movie") return false;
-          if (item.status !== statusFilter) return false;
-          const hasMal = Object.values(cache.malToSimkl).includes(item.simklId);
-          const hasKitsu = Object.values(cache.kitsuToSimkl).includes(item.simklId);
-          if (hasMal || hasKitsu) return false;
-          return true;
-        })
-        .map((item) => {
-          const meta = cacheItemToMeta(item, cache);
-          if (!meta) return null;
-          return {
-            key: `simkl-${item.simklId}`,
-            meta,
-            date: item.watchedAt ? parseTs(item.watchedAt) : null,
-          };
-        })
-        .filter((x): x is WatchlistMerged => x !== null);
+        .filter(
+          (item) => item.type === "movie" && item.status === statusFilter && !isAnimeLikeItem(item),
+        )
+        .map((item) => ({
+          key: `simkl-${item.simklId}`,
+          meta: cacheItemToMeta(item),
+          date: item.watchedAt ? parseTs(item.watchedAt) : null,
+        }));
     }
 
-    const targetType = "show";
     return Object.values(cache.items)
-      .filter((item) => {
-        if (item.type !== targetType) return false;
-        if (item.status !== statusFilter) return false;
-        return true;
-      })
-      .map((item) => {
-        const meta = cacheItemToMeta(item, cache);
-        if (!meta) return null;
-        return {
-          key: `simkl-${item.simklId}`,
-          meta,
-          date: item.watchedAt ? parseTs(item.watchedAt) : null,
-        };
-      })
-      .filter((x): x is WatchlistMerged => x !== null);
+      .filter((item) => item.type === "show" && item.status === statusFilter)
+      .map((item) => ({
+        key: `simkl-${item.simklId}`,
+        meta: cacheItemToMeta(item),
+        date: item.watchedAt ? parseTs(item.watchedAt) : null,
+      }));
   }, [cache, subTab, statusFilter, enhancedFranchises]);
 
   const counts = useMemo(() => countByType(filteredItems), [filteredItems]);
@@ -302,44 +267,62 @@ export function SimklTab() {
     () => applyFilter(filteredItems, type, query),
     [filteredItems, type, query],
   );
+  const groups = useMemo(
+    () => sortedGroups(visible, settings.librarySort),
+    [visible, settings.librarySort],
+  );
   useReportFeatured(useMemo(() => visible.map((v) => v.meta), [visible]));
+  const totalCounts = useMemo(() => getSimklCacheCounts(cache), [cache]);
 
   return (
     <section className="flex flex-col gap-6">
-      <div className="flex gap-2 border-b border-edge-soft/60 pb-3">
-        <button
-          type="button"
-          onClick={() => setSubTab("movies")}
-          className={`rounded-lg px-4 py-2 text-[14px] font-semibold transition-all ${
-            subTab === "movies"
-              ? "bg-accent/15 text-accent border border-accent/30"
-              : "text-ink-muted hover:text-ink border border-transparent hover:bg-canvas/50"
-          }`}
-        >
-          {tr("Movies")}
-        </button>
-        <button
-          type="button"
-          onClick={() => setSubTab("shows")}
-          className={`rounded-lg px-4 py-2 text-[14px] font-semibold transition-all ${
-            subTab === "shows"
-              ? "bg-accent/15 text-accent border border-accent/30"
-              : "text-ink-muted hover:text-ink border border-transparent hover:bg-canvas/50"
-          }`}
-        >
-          {tr("TV Shows")}
-        </button>
-        <button
-          type="button"
-          onClick={() => setSubTab("anime")}
-          className={`rounded-lg px-4 py-2 text-[14px] font-semibold transition-all ${
-            subTab === "anime"
-              ? "bg-accent/15 text-accent border border-accent/30"
-              : "text-ink-muted hover:text-ink border border-transparent hover:bg-canvas/50"
-          }`}
-        >
-          {tr("Anime")}
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-edge-soft/60 pb-3">
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => setSubTab("movies")}
+            className={`rounded-lg px-4 py-2 text-[14px] font-semibold transition-all ${
+              subTab === "movies"
+                ? "bg-accent/15 text-accent border border-accent/30"
+                : "text-ink-muted hover:text-ink border border-transparent hover:bg-canvas/50"
+            }`}
+          >
+            {tr("Movies")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab("shows")}
+            className={`rounded-lg px-4 py-2 text-[14px] font-semibold transition-all ${
+              subTab === "shows"
+                ? "bg-accent/15 text-accent border border-accent/30"
+                : "text-ink-muted hover:text-ink border border-transparent hover:bg-canvas/50"
+            }`}
+          >
+            {tr("TV Shows")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab("anime")}
+            className={`rounded-lg px-4 py-2 text-[14px] font-semibold transition-all ${
+              subTab === "anime"
+                ? "bg-accent/15 text-accent border border-accent/30"
+                : "text-ink-muted hover:text-ink border border-transparent hover:bg-canvas/50"
+            }`}
+          >
+            {tr("Anime")}
+          </button>
+        </div>
+        <div className="flex items-center gap-3">
+          <span className="text-[12px] text-ink-muted">
+            {syncState.syncing
+              ? tr("Syncing Simkl…")
+              : tr("{n} items synced", { n: totalCounts.total })}
+          </span>
+          <RefreshButton
+            onClick={() => void syncNow().catch(() => {})}
+            spinning={syncState.syncing}
+          />
+        </div>
       </div>
 
       <div className="flex flex-wrap gap-2">
@@ -392,7 +375,7 @@ export function SimklTab() {
         </p>
       )}
 
-      {visible.length > 0 && <GroupedGrid groups={sortedGroups(visible, settings.librarySort)} />}
+      {visible.length > 0 && <GroupedGrid groups={groups} scrollRef={scrollRef} />}
     </section>
   );
 }

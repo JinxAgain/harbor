@@ -38,8 +38,31 @@ export async function currentActivitiesAll(): Promise<string | null> {
   return inflight;
 }
 
+export type SimklUnifiedCacheBridge = {
+  getCache: () => unknown;
+  getCacheVersion?: () => number;
+  syncCache: (opts?: { forceFull?: boolean }) => Promise<unknown>;
+  onAddEpisodes?: (ids: Record<string, unknown>, season: number, episodes: number[]) => void;
+};
+
+let unifiedBridge: SimklUnifiedCacheBridge | null = null;
+
+export function registerSimklUnifiedBridge(bridge: SimklUnifiedCacheBridge): void {
+  unifiedBridge = bridge;
+}
+
+export function getSimklUnifiedBridge(): SimklUnifiedCacheBridge | null {
+  return unifiedBridge;
+}
+
 export type SimklGateMutation =
   | { kind: "write" }
+  | {
+      kind: "set-status";
+      targetKind: "movie" | "show" | "anime";
+      ids: Record<string, unknown>;
+      status: string;
+    }
   | {
       kind: "remove-target";
       ids: Record<string, unknown>;

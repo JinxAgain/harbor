@@ -11,7 +11,7 @@ export type WatchEvent = {
 export type TopTitle = { title: string; count: number; imdb?: string; id: string; type: WatchType };
 export type HeatCell = { date: string; count: number };
 
-export type WrappedSource = "trakt" | "local" | "empty";
+export type WrappedSource = "trakt" | "simkl" | "local" | "empty";
 
 export type WrappedStats = {
   source: WrappedSource;

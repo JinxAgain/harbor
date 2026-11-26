@@ -1,5 +1,12 @@
 import { manualWatchedLibraryItems } from "@/lib/manual-watched";
 import { playbackEntries } from "@/lib/playback-history";
+import {
+  getLocalCache,
+  hydrateLocalCache,
+  simklItemIsMovie,
+  simklItemPrimaryId,
+  syncWatchlistCache,
+} from "@/lib/simkl/activities";
 import { fetchWatchedHistory as fetchTraktHistory } from "@/lib/trakt/history";
 import { isDetectedAnime } from "@/lib/anime-detect";
 import type { WatchEvent, WatchType, WrappedSource } from "./types";
@@ -42,13 +49,60 @@ function localAnimeEvents(exclude: Set<string>): WatchEvent[] {
   return out;
 }
 
+async function collectSimklEvents(): Promise<WatchEvent[]> {
+  await hydrateLocalCache().catch(() => null);
+  const cache = await syncWatchlistCache().catch(() => getLocalCache());
+  if (!cache) return [];
+
+  const events: WatchEvent[] = [];
+  for (const item of Object.values(cache.items)) {
+    if (!item.title) continue;
+    const isMovie = simklItemIsMovie(item);
+    const id = simklItemPrimaryId(item, item.type === "anime");
+    const imdb = item.ids?.imdb;
+    const type: WatchType =
+      item.type === "anime" || isAnime(id, imdb) ? "anime" : isMovie ? "movie" : "series";
+
+    if (isMovie) {
+      if (item.status !== "completed") continue;
+      const ts = Date.parse(item.lastWatchedAt ?? item.watchedAt ?? "");
+      if (Number.isFinite(ts) && ts > 0) {
+        events.push({ id, title: item.title, type, watchedAt: ts, imdb });
+      }
+      continue;
+    }
+
+    let emittedEpisodes = 0;
+    if (item.episodeWatchedAt) {
+      for (const ts of Object.values(item.episodeWatchedAt)) {
+        if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
+          events.push({ id, title: item.title, type, watchedAt: ts, imdb });
+          emittedEpisodes += 1;
+        }
+      }
+    }
+    if (
+      emittedEpisodes === 0 &&
+      (item.status === "completed" || (item.watchedEpisodes?.length ?? 0) > 0)
+    ) {
+      const ts = Date.parse(item.lastWatchedAt ?? item.watchedAt ?? "");
+      if (Number.isFinite(ts) && ts > 0) {
+        events.push({ id, title: item.title, type, watchedAt: ts, imdb });
+      }
+    }
+  }
+  return events;
+}
+
 export async function collectWatchEvents(opts: {
   traktConnected: boolean;
+  simklConnected?: boolean;
 }): Promise<{ events: WatchEvent[]; source: WrappedSource }> {
+  let traktEvents: WatchEvent[] = [];
   if (opts.traktConnected) {
     try {
       const hist = await fetchTraktHistory(2000);
-      const events = hist
+      traktEvents = hist
         .map((h): WatchEvent => {
           const movie = h.type === "movie";
           const imdb = movie ? h.imdb : (h.showImdb ?? h.imdb);
@@ -59,13 +113,49 @@ export async function collectWatchEvents(opts: {
           return { id, title: h.title, type, watchedAt: Date.parse(h.watchedAt), imdb };
         })
         .filter((e) => e.title && Number.isFinite(e.watchedAt));
-      if (events.length > 0) {
-        const seen = new Set(events.map((e) => `${e.id}:${e.watchedAt}`));
-        return { events: [...events, ...localAnimeEvents(seen)], source: "trakt" };
-      }
     } catch {
-      /* fall through to local */
+      /* fall through */
     }
+  }
+
+  let simklEvents: WatchEvent[] = [];
+  if (opts.simklConnected) {
+    try {
+      simklEvents = await collectSimklEvents();
+    } catch {
+      /* fall through */
+    }
+  }
+
+  if (traktEvents.length > 0 || simklEvents.length > 0) {
+    const merged: WatchEvent[] = [];
+    const seenExact = new Set<string>();
+    const traktTimestamps = new Map<string, number[]>();
+    const DEDUP_WINDOW_MS = 5 * 60 * 1000;
+
+    for (const ev of traktEvents) {
+      seenExact.add(`${ev.id}:${ev.watchedAt}`);
+      merged.push(ev);
+      const canonKey = `${ev.type}:${ev.imdb ?? ev.id}`;
+      const list = traktTimestamps.get(canonKey);
+      if (list) list.push(ev.watchedAt);
+      else traktTimestamps.set(canonKey, [ev.watchedAt]);
+    }
+
+    for (const ev of simklEvents) {
+      const exactKey = `${ev.id}:${ev.watchedAt}`;
+      if (seenExact.has(exactKey)) continue;
+      const canonKey = `${ev.type}:${ev.imdb ?? ev.id}`;
+      const traktTimes = traktTimestamps.get(canonKey);
+      if (traktTimes?.some((ts) => Math.abs(ts - ev.watchedAt) <= DEDUP_WINDOW_MS)) {
+        continue;
+      }
+      seenExact.add(exactKey);
+      merged.push(ev);
+    }
+
+    const source: WrappedSource = traktEvents.length > 0 ? "trakt" : "simkl";
+    return { events: [...merged, ...localAnimeEvents(seenExact)], source };
   }
 
   const events: WatchEvent[] = [];

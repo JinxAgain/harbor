@@ -1,5 +1,6 @@
 import type { SimklTarget } from "../types";
 import type { WatchlistStatus } from "../list-status";
+import { getSimklUnifiedBridge } from "./gate";
 import {
   getLocalCache,
   indexItem,
@@ -58,16 +59,24 @@ export function updateCachedStatus(
     pruneItem(cache, simklId);
   } else {
     const existing = cache.items[simklIdStr];
+    const nowIso = new Date().toISOString();
     const item: SimklCacheItem = {
       simklId,
       type,
+      animeType: existing?.animeType ?? null,
       title: title || existing?.title || "",
       year: year ?? existing?.year ?? null,
       status,
       userRating: existing?.userRating ?? null,
-      watchedAt: existing?.watchedAt ?? new Date().toISOString(),
+      watchedAt: status === "completed" ? nowIso : (existing?.watchedAt ?? nowIso),
+      lastWatchedAt: status === "completed" ? nowIso : (existing?.lastWatchedAt ?? null),
+      addedAt: existing?.addedAt ?? nowIso,
       watchedEpisodes: existing?.watchedEpisodes,
+      episodeWatchedAt: existing?.episodeWatchedAt,
+      tvdbEpisodes: existing?.tvdbEpisodes,
+      tvdbEpisodeWatchedAt: existing?.tvdbEpisodeWatchedAt,
       poster: existing?.poster ?? null,
+      ids: existing?.ids,
     };
     cache.items[simklIdStr] = item;
     if (externalIds) {
@@ -83,8 +92,115 @@ export function updateCachedStatusByTarget(target: SimklTarget, status: Watchlis
   if (!cache) return;
   const ids = targetIds(target);
   const simklId = cachedTargetId(cache, target);
-  if (simklId == null) return;
+  if (simklId == null) {
+    if (status !== null) {
+      void getSimklUnifiedBridge?.()
+        ?.syncCache()
+        .catch(() => {});
+    }
+    return;
+  }
   updateCachedStatus(simklId, targetType(target), "", null, status, ids);
+}
+
+export function addCachedEpisodesByTarget(
+  ids: RawIds,
+  season: number,
+  episodes: number[],
+  watchedAtMs = Date.now(),
+) {
+  if (episodes.length === 0) return;
+  const cache = getLocalCache();
+  if (!cache) return;
+  const simklId =
+    ids.simkl ??
+    (ids.imdb ? cache.imdbToSimkl[ids.imdb] : undefined) ??
+    (ids.tmdb != null ? cache.tmdbToSimkl[`tv:${ids.tmdb}`] : undefined) ??
+    (ids.mal != null ? cache.malToSimkl[String(ids.mal)] : undefined) ??
+    (ids.kitsu != null ? cache.kitsuToSimkl[String(ids.kitsu)] : undefined);
+  if (simklId == null) {
+    void getSimklUnifiedBridge?.()
+      ?.syncCache()
+      .catch(() => {});
+    return;
+  }
+
+  const existing = cache.items[String(simklId)];
+  if (!existing) {
+    void getSimklUnifiedBridge?.()
+      ?.syncCache()
+      .catch(() => {});
+    return;
+  }
+
+  const set = new Set(existing.watchedEpisodes ?? []);
+  const times = { ...existing.episodeWatchedAt };
+  for (const ep of episodes) {
+    const key = `${season}:${ep}`;
+    set.add(key);
+    times[key] = watchedAtMs;
+  }
+  const iso = new Date(watchedAtMs).toISOString();
+  cache.items[String(simklId)] = {
+    ...existing,
+    status: existing.status === "plantowatch" ? "watching" : existing.status,
+    watchedAt: iso,
+    lastWatchedAt: iso,
+    watchedEpisodes: [...set],
+    episodeWatchedAt: times,
+  };
+  saveLocalCache(cache);
+}
+
+export function removeCachedEpisodesByTarget(ids: RawIds, season: number, episodes: number[]) {
+  if (episodes.length === 0) return;
+  const cache = getLocalCache();
+  if (!cache) return;
+  const simklId =
+    ids.simkl ??
+    (ids.imdb ? cache.imdbToSimkl[ids.imdb] : undefined) ??
+    (ids.tmdb != null ? cache.tmdbToSimkl[`tv:${ids.tmdb}`] : undefined) ??
+    (ids.mal != null ? cache.malToSimkl[String(ids.mal)] : undefined) ??
+    (ids.kitsu != null ? cache.kitsuToSimkl[String(ids.kitsu)] : undefined);
+  if (simklId == null) return;
+
+  const existing = cache.items[String(simklId)];
+  if (!existing) return;
+  if (!existing.watchedEpisodes && !existing.tvdbEpisodes) return;
+
+  const removeKeys = new Set(episodes.map((ep) => `${season}:${ep}`));
+  const nextEpisodes = existing.watchedEpisodes
+    ? existing.watchedEpisodes.filter((k) => !removeKeys.has(k))
+    : undefined;
+  const nextTimes = existing.episodeWatchedAt ? { ...existing.episodeWatchedAt } : undefined;
+  if (nextTimes) {
+    for (const k of removeKeys) delete nextTimes[k];
+  }
+  const nextTvdbEpisodes = existing.tvdbEpisodes
+    ? existing.tvdbEpisodes.filter((k) => !removeKeys.has(k))
+    : undefined;
+  const nextTvdbTimes = existing.tvdbEpisodeWatchedAt
+    ? { ...existing.tvdbEpisodeWatchedAt }
+    : undefined;
+  if (nextTvdbTimes) {
+    for (const k of removeKeys) delete nextTvdbTimes[k];
+  }
+  // Downgrade completed shows to watching when all tracked episodes are removed so
+  // the empty-list completed fallback does not immediately re-mark all aired episodes.
+  const nextStatus =
+    existing.status === "completed" && (nextEpisodes?.length ?? 0) === 0
+      ? "watching"
+      : existing.status;
+
+  cache.items[String(simklId)] = {
+    ...existing,
+    status: nextStatus,
+    watchedEpisodes: nextEpisodes,
+    episodeWatchedAt: nextTimes,
+    tvdbEpisodes: nextTvdbEpisodes,
+    tvdbEpisodeWatchedAt: nextTvdbTimes,
+  };
+  saveLocalCache(cache);
 }
 
 export function updateCachedRatingByTarget(target: SimklTarget, rating: number | null) {

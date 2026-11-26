@@ -2,12 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@/lib/auth";
 import { useSettings } from "@/lib/settings";
 import { type Meta } from "@/lib/cinemeta";
-import {
-  library,
-  libraryMetaType,
-  removeStremioBookmark,
-  type LibraryItem,
-} from "@/lib/stremio";
+import { library, libraryMetaType, removeStremioBookmark, type LibraryItem } from "@/lib/stremio";
 import { fetchWatchlist } from "@/lib/trakt/watchlist";
 import { useTrakt } from "@/lib/trakt/provider";
 import { traktItemToMeta } from "@/lib/trakt/to-meta";
@@ -15,8 +10,17 @@ import type { TraktItem } from "@/lib/trakt/types";
 import { stremioIdToTraktTarget } from "@/lib/trakt/ids";
 import { removeFromWatchlist as removeTraktWatchlist } from "@/lib/trakt/watchlist";
 import { stremioIdToSimklTarget } from "@/lib/simkl/ids";
-import { removeFromWatchlist as removeSimklWatchlist } from "@/lib/simkl/watchlist";
+import { getLocalCache, hydrateLocalCache, subscribeSimklCache } from "@/lib/simkl/activities";
+import { useSimkl } from "@/lib/simkl/provider";
+import {
+  buildSimklWatchlistFromCache,
+  fetchSimklLibraryItems,
+  fetchWatchlist as fetchSimklWatchlist,
+  removeFromWatchlist as removeSimklWatchlist,
+} from "@/lib/simkl/watchlist";
+import type { WatchlistStatus } from "@/lib/simkl/list-status";
 import { isAuthenticated as simklConnected } from "@/lib/simkl/session";
+import type { SimklItem } from "@/lib/simkl/types";
 import {
   evictWatchlistAggregate,
   readLocalEntries,
@@ -53,11 +57,14 @@ export function WatchlistTab({
   const { authKey } = useAuth();
   const { settings } = useSettings();
   const { isConnected: traktConnected } = useTrakt();
+  const { isConnected: simklConnectedState } = useSimkl();
   const [stremio, setStremio] = useState<LibraryItem[]>([]);
   const [rawCount, setRawCount] = useState(0);
   const [trakt, setTrakt] = useState<TraktItem[]>([]);
+  const [simkl, setSimkl] = useState<SimklItem[]>([]);
   const [localEntries, setLocalEntries] = useState<LocalEntry[]>(() => readLocalEntries());
   const [traktStatus, setTraktStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [simklStatus, setSimklStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
   // Bumped on every removal. Fetch completions capture the value at start and
   // revalidate instead of applying when a removal landed mid-flight, so a
   // stale response can never resurrect a just-removed card for a beat.
@@ -218,9 +225,72 @@ export function WatchlistTab({
     };
   }, [traktConnected, refreshSeq]);
 
+  useEffect(() => {
+    if (!simklConnectedState) {
+      setSimkl([]);
+      setSimklStatus("idle");
+      return;
+    }
+    let cancelled = false;
+    const statuses =
+      mode === "watchlist"
+        ? new Set<WatchlistStatus>(["plantowatch"])
+        : new Set<WatchlistStatus>(["plantowatch", "watching", "hold"]);
+
+    const syncFromMemory = () => {
+      if (cancelled || pendingRemovals.current > 0) return false;
+      const cached = getLocalCache();
+      if (!cached) return false;
+      setSimkl(buildSimklWatchlistFromCache(cached, statuses));
+      setSimklStatus("ready");
+      return true;
+    };
+
+    if (!syncFromMemory()) {
+      setSimklStatus("loading");
+      void hydrateLocalCache()
+        .then((hydrated) => {
+          if (cancelled || !hydrated || pendingRemovals.current > 0) return;
+          setSimkl(buildSimklWatchlistFromCache(hydrated, statuses));
+          setSimklStatus("ready");
+        })
+        .catch(() => {});
+    }
+
+    const loadSimkl = () => {
+      if (cancelled || pendingRemovals.current > 0) return;
+      const mySeq = guardSeq.current;
+      const fetcher = mode === "watchlist" ? fetchSimklWatchlist : fetchSimklLibraryItems;
+      fetcher()
+        .then((items) => {
+          if (cancelled) return;
+          if (guardSeq.current !== mySeq) {
+            loadSimkl();
+            return;
+          }
+          setSimkl(items);
+          setSimklStatus("ready");
+        })
+        .catch(() => {
+          if (!cancelled && !getLocalCache()) setSimklStatus("error");
+        });
+    };
+    loadSimkl();
+    const unsub = subscribeSimklCache(() => {
+      if (cancelled || pendingRemovals.current > 0) return;
+      const cached = getLocalCache();
+      setSimkl(cached ? buildSimklWatchlistFromCache(cached, statuses) : []);
+      if (cached) setSimklStatus("ready");
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [simklConnectedState, mode, refreshSeq]);
+
   const merged = useMemo(
-    () => mergeWatchlist(localEntries, stremio, trakt),
-    [localEntries, stremio, trakt],
+    () => mergeWatchlist(localEntries, stremio, trakt, simkl),
+    [localEntries, stremio, trakt, simkl],
   );
 
   const [type, setType] = useState<TypeKey>("all");
@@ -244,7 +314,11 @@ export function WatchlistTab({
       parts.push(
         traktStatus === "loading" ? tr("Syncing Trakt…") : tr("{n} on Trakt", { n: trakt.length }),
       );
-    else parts.push(tr("Connect Trakt in Settings to sync"));
+    else if (!simklConnectedState) parts.push(tr("Connect Trakt in Settings to sync"));
+    if (simklConnectedState)
+      parts.push(
+        simklStatus === "loading" ? tr("Syncing Simkl…") : tr("{n} on Simkl", { n: simkl.length }),
+      );
     parts.push(tr("{n} saved on this device", { n: localEntries.length }));
     if (authKey && rawCount > 0) parts.push(tr("{n} in your Stremio library", { n: rawCount }));
     return parts.join(" · ");
@@ -273,7 +347,13 @@ export function WatchlistTab({
         <span className="text-[12px] text-ink-muted">{subtitle}</span>
       </div>
       {merged.length === 0 ? (
-        <EmptyWatchlist connected={traktConnected} />
+        simklConnectedState && simklStatus === "loading" ? (
+          <p className="rounded-2xl border border-dashed border-edge-soft bg-canvas/30 px-6 py-10 text-center text-[13px] text-ink-muted">
+            {tr("Syncing Simkl…")}
+          </p>
+        ) : (
+          <EmptyWatchlist connected={traktConnected || simklConnectedState} />
+        )
       ) : visible.length === 0 ? (
         <p className="rounded-2xl border border-dashed border-edge-soft bg-canvas/30 px-6 py-10 text-center text-[13px] text-ink-muted">
           {tr("No matches for these filters.")}
@@ -387,10 +467,39 @@ export function filterLibrary(
   });
 }
 
+function simklItemToMeta(it: SimklItem): Meta | null {
+  const { imdb, tmdb, kitsu, mal, anilist, anidb, simkl } = it.ids;
+  const mediaType = it.type === "movie" ? "movie" : "series";
+  const id = imdb
+    ? imdb
+    : tmdb != null
+      ? `tmdb:${it.type === "movie" ? "movie" : "tv"}:${tmdb}`
+      : kitsu != null
+        ? `kitsu:${kitsu}`
+        : mal != null
+          ? `mal:${mal}`
+          : anilist != null
+            ? `anilist:${anilist}`
+            : anidb != null
+              ? `anidb:${anidb}`
+              : simkl != null
+                ? `simkl:${simkl}`
+                : null;
+  if (!id) return null;
+  return {
+    id,
+    type: mediaType,
+    name: it.title || id,
+    releaseInfo: it.year ? String(it.year) : undefined,
+    poster: it.poster ? `https://simkl.in/posters/${it.poster}_m.jpg` : undefined,
+  };
+}
+
 export function mergeWatchlist(
   localEntries: LocalEntry[],
   stremio: LibraryItem[],
   trakt: TraktItem[],
+  simkl: SimklItem[] = [],
 ): WatchlistMerged[] {
   const norm = (s: string) =>
     s
@@ -426,9 +535,12 @@ export function mergeWatchlist(
   // Identity index: every placed id/imdbId -> its card slot, so the same film
   // kept as tt… in one source and tmdb:… in another lands on one card.
   const filmSlot = new Map<string, string>();
-  const identityKeys = (id: string, imdb: string | null): string[] => {
+  const identityKeys = (id: string, imdb: string | null, extraAliases: string[] = []): string[] => {
     const keys = [id];
     if (imdb && imdb.startsWith("tt") && imdb !== id) keys.push(imdb);
+    for (const a of extraAliases) {
+      if (a && !keys.includes(a)) keys.push(a);
+    }
     return keys;
   };
   const place = (
@@ -437,8 +549,9 @@ export function mergeWatchlist(
     imdb: string | null,
     typeForKey: string,
     nameForKey: string,
+    extraAliases: string[] = [],
   ) => {
-    const keys = identityKeys(entry.meta.id, imdb);
+    const keys = identityKeys(entry.meta.id, imdb, extraAliases);
     const slots = new Set(
       keys.map((key) => filmSlot.get(key)).filter((slot) => slot !== undefined),
     );
@@ -467,9 +580,9 @@ export function mergeWatchlist(
     }
     const key = dedupKey(typeForKey, nameForKey, year, entry.meta.id);
     if (setOrUpgrade(key, entry, year)) {
-      for (const k of identityKeys(entry.meta.id, imdb)) filmSlot.set(k, key);
+      for (const k of keys) filmSlot.set(k, key);
     } else {
-      filmSlot.set(entry.meta.id, key);
+      for (const k of keys) filmSlot.set(k, key);
     }
   };
   for (const item of stremio) {
@@ -503,6 +616,28 @@ export function mergeWatchlist(
       t.ids.imdb ?? null,
       m.type,
       m.name ?? "",
+    );
+  }
+  for (const s of simkl) {
+    const m = simklItemToMeta(s);
+    if (!m) continue;
+    const year = s.year ? String(s.year) : null;
+    const { imdb, tmdb, kitsu, mal, anilist, anidb, simkl: simklNum } = s.ids;
+    const aliases: string[] = [];
+    if (imdb) aliases.push(imdb);
+    if (tmdb != null) aliases.push(`tmdb:${s.type === "movie" ? "movie" : "tv"}:${tmdb}`);
+    if (kitsu != null) aliases.push(`kitsu:${kitsu}`);
+    if (mal != null) aliases.push(`mal:${mal}`);
+    if (anilist != null) aliases.push(`anilist:${anilist}`);
+    if (anidb != null) aliases.push(`anidb:${anidb}`);
+    if (simklNum != null) aliases.push(`simkl:${simklNum}`);
+    place(
+      { key: `simkl-${s.ids.simkl ?? m.id}`, meta: m, date: parseTs(s.watchedAt) },
+      year,
+      s.ids.imdb ?? null,
+      m.type,
+      m.name ?? "",
+      aliases,
     );
   }
   for (const e of localEntries) {

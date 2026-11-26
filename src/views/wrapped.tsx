@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { useT } from "@/lib/i18n";
+import { useProfiles } from "@/lib/profiles";
 import { useSettings } from "@/lib/settings";
 import { useView } from "@/lib/view";
 import { useTrakt } from "@/lib/trakt/provider";
+import { useSimkl } from "@/lib/simkl/provider";
 import { aggregateWrapped } from "@/lib/wrapped/aggregate";
 import { collectWatchEvents } from "@/lib/wrapped/collect";
 import { enrichTopTitles } from "@/lib/wrapped/enrich";
@@ -24,17 +26,21 @@ export function WrappedView({ active }: { active: boolean }) {
   const { settings } = useSettings();
   const { setView, openMeta, canGoBack, goBack } = useView();
   const { isConnected: traktConnected } = useTrakt();
+  const { isConnected: simklConnected } = useSimkl();
+  const { activeProfile } = useProfiles();
+  const profileId = activeProfile?.id ?? "";
   const [stats, setStats] = useState<WrappedStats | null>(null);
   const [loading, setLoading] = useState(true);
-  const loadedRef = useRef(false);
+  const loadedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!active || loadedRef.current) return;
-    loadedRef.current = true;
+    const loadKey = `${profileId}:${traktConnected}:${simklConnected}`;
+    if (!active || loadedKeyRef.current === loadKey) return;
     let cancelled = false;
+    setLoading(true);
     void (async () => {
       try {
-        const { events, source } = await collectWatchEvents({ traktConnected });
+        const { events, source } = await collectWatchEvents({ traktConnected, simklConnected });
         const year = new Date().getFullYear();
         const yearStats = aggregateWrapped(events, source, year);
         const resolved =
@@ -42,16 +48,24 @@ export function WrappedView({ active }: { active: boolean }) {
             ? aggregateWrapped(events, source, null)
             : yearStats;
         if (cancelled) return;
+        loadedKeyRef.current = loadKey;
         setStats(resolved);
         if (resolved.source !== "empty" && resolved.topTitles.length > 0) {
-          void enrichTopTitles(resolved.topTitles, settings.tmdbKey).then(({ genres, posters, actors }) => {
-            if (cancelled) return;
-            setStats((prev) =>
-              prev
-                ? { ...prev, topGenres: genres.length > 0 ? genres : prev.topGenres, topActors: actors, posters }
-                : prev,
-            );
-          });
+          void enrichTopTitles(resolved.topTitles, settings.tmdbKey).then(
+            ({ genres, posters, actors }) => {
+              if (cancelled) return;
+              setStats((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      topGenres: genres.length > 0 ? genres : prev.topGenres,
+                      topActors: actors,
+                      posters,
+                    }
+                  : prev,
+              );
+            },
+          );
         }
       } catch {
         if (!cancelled) setStats(null);
@@ -62,7 +76,7 @@ export function WrappedView({ active }: { active: boolean }) {
     return () => {
       cancelled = true;
     };
-  }, [active, traktConnected]);
+  }, [active, profileId, traktConnected, simklConnected]);
 
   const back = () => (canGoBack ? goBack() : setView("library"));
   const openTitle = (tt: TopTitle) =>

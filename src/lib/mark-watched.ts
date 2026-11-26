@@ -6,8 +6,10 @@ import { stremioIdToTraktTarget } from "@/lib/trakt/ids";
 import { getSession as getTraktSession } from "@/lib/trakt/session";
 import { activeProfileId } from "@/lib/active-profile-id";
 import { addToHistory as simklAddToHistory } from "@/lib/simkl/history";
+import { stremioIdToSimklTarget } from "@/lib/simkl/ids";
 import { clearSimklStatus } from "@/lib/simkl/list-status";
 import { isAuthenticated as simklConnected } from "@/lib/simkl/session";
+import { updateCachedStatusByTarget } from "@/lib/simkl/activities/targets";
 import { setMovieWatchedLocal } from "@/lib/movie-watched";
 import { recordManualWatchedMeta, setManualWatchedMany } from "@/lib/manual-watched";
 import { setWatchedFlag } from "@/lib/watched-flag";
@@ -34,28 +36,54 @@ export async function markMovieWatched(
     at: Date.now(),
   });
   const imdb = imdbId ?? (meta.id.startsWith("tt") ? meta.id : undefined);
-  const tmdb = typeof tmdbId === "string" ? Number(tmdbId) || undefined : (tmdbId ?? undefined);
+  const rawTmdb = tmdbId ?? (meta.id.startsWith("tmdb:movie:") ? meta.id.split(":")[2] : undefined);
+  const tmdb = typeof rawTmdb === "string" ? Number(rawTmdb) || undefined : (rawTmdb ?? undefined);
   const authKey = readActiveStremioAuthKey();
   const cid = authKey ? cloudWriteId(meta.id, imdb ?? null, !!imdb) : null;
   const writes: Promise<unknown>[] = [];
   if (authKey && cid) writes.push(markMovieWatchedStremio(authKey, meta, cid, true));
+  const simklTarget =
+    imdb || tmdb
+      ? ({ kind: "movie", ids: { ...(imdb ? { imdb } : {}), ...(tmdb ? { tmdb } : {}) } } as const)
+      : (() => {
+          const r = stremioIdToSimklTarget(meta.id);
+          return r.ok ? r.target : null;
+        })();
   if (imdb || tmdb) {
     const ids = { ...(imdb ? { imdb } : {}), ...(tmdb ? { tmdb } : {}) };
-    writes.push(pushWatched({ kind: "movie", ids }), simklAddToHistory({ kind: "movie", ids }));
+    writes.push(pushWatched({ kind: "movie", ids }));
+  }
+  if (simklConnected() && simklTarget) {
+    updateCachedStatusByTarget(simklTarget, "completed");
+    writes.push(simklAddToHistory(simklTarget));
   }
   await Promise.allSettled(writes);
 }
 
-export async function unmarkMovieWatched(meta: Meta, imdbId?: string | null): Promise<void> {
+export async function unmarkMovieWatched(
+  meta: Meta,
+  imdbId?: string | null,
+  tmdbId?: string | number | null,
+): Promise<void> {
   setMovieWatchedLocal(meta.id, false);
   setWatchedFlag(meta.id, false);
   const imdb = imdbId ?? (meta.id.startsWith("tt") ? meta.id : undefined);
+  const rawTmdb = tmdbId ?? (meta.id.startsWith("tmdb:movie:") ? meta.id.split(":")[2] : undefined);
+  const tmdb = typeof rawTmdb === "string" ? Number(rawTmdb) || undefined : (rawTmdb ?? undefined);
   const authKey = readActiveStremioAuthKey();
   const cid = authKey ? cloudWriteId(meta.id, imdb ?? null, !!imdb) : null;
   const writes: Promise<unknown>[] = [];
   if (authKey && cid) writes.push(markMovieWatchedStremio(authKey, meta, cid, false));
-  if (imdb && simklConnected()) {
-    writes.push(clearSimklStatus({ kind: "movie", ids: { imdb } }));
+  const simklTarget =
+    imdb || tmdb
+      ? ({ kind: "movie", ids: { ...(imdb ? { imdb } : {}), ...(tmdb ? { tmdb } : {}) } } as const)
+      : (() => {
+          const r = stremioIdToSimklTarget(meta.id);
+          return r.ok ? r.target : null;
+        })();
+  if (simklConnected() && simklTarget) {
+    updateCachedStatusByTarget(simklTarget, null);
+    writes.push(clearSimklStatus(simklTarget));
   }
   await Promise.allSettled(writes);
 }

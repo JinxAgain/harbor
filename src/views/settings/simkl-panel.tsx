@@ -2,18 +2,18 @@ import { TrackerIdentity } from "./tracker-identity";
 import simklLogo from "@/assets/simkl.png";
 import { TrackerConnect } from "./tracker-connect";
 import { Dropdown } from "@/components/dropdown";
-import {
-  Info,
-  Languages,
-  LogOut,
-  PenLine,
-  Radio,
-  Star,
-} from "./icons";
-import { useEffect, useState } from "react";
+import { Info, Languages, LogOut, PenLine, Radio, RefreshCw, RotateCw, Star } from "./icons";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { SimklDeviceModal } from "@/components/simkl/simkl-device-modal";
 import { useProfiles } from "@/lib/profiles";
 import { useSettings } from "@/lib/settings";
+import {
+  getLocalCache,
+  getSimklCacheCounts,
+  getSimklCacheVersion,
+  subscribeSimklCache,
+  type SimklSyncPhase,
+} from "@/lib/simkl/activities";
 import { fetchSimklAvatar } from "@/lib/simkl/profile";
 import { useSimkl } from "@/lib/simkl/provider";
 import { useT } from "@/lib/i18n";
@@ -25,14 +25,45 @@ import { clearHomeRailsCache } from "@/lib/simkl/home-rails";
 import { clearCalendarSourceCache } from "@/lib/calendar-sources";
 import { clearAnimeGroupingCache } from "@/lib/simkl/anime-grouping";
 
+function syncPhaseLabel(
+  t: (k: string, vars?: Record<string, string | number>) => string,
+  phase: SimklSyncPhase,
+): string {
+  switch (phase) {
+    case "checking":
+      return t("Checking Simkl activity…");
+    case "syncing-shows":
+      return t("Syncing TV shows…");
+    case "syncing-movies":
+      return t("Syncing movies…");
+    case "syncing-anime":
+      return t("Syncing anime…");
+    case "syncing-ratings":
+      return t("Syncing ratings…");
+    case "syncing-delta":
+      return t("Syncing recent changes…");
+    case "pruning":
+      return t("Updating removed items…");
+    case "error":
+      return t("Sync failed");
+    default:
+      return t("Synced");
+  }
+}
+
 export function SimklPanel() {
   const t = useT();
-  const { isConnected, username, disconnect } = useSimkl();
+  const { isConnected, username, disconnect, syncState, syncNow, forceFullResync } = useSimkl();
   const { settings, update } = useSettings();
   const { activeProfile, updateProfile } = useProfiles();
   const [modalOpen, setModalOpen] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [simklAvatar, setSimklAvatar] = useState<string | null>(null);
+  useSyncExternalStore(subscribeSimklCache, getSimklCacheVersion, getSimklCacheVersion);
+  const cached = getLocalCache();
+  const counts = cached ? getSimklCacheCounts(cached) : syncState.counts;
+  const lastSyncIso = cached?.lastSync ?? syncState.lastSync ?? null;
+  const lastSyncLabel = lastSyncIso ? new Date(lastSyncIso).toLocaleString() : t("Never");
 
   useEffect(() => {
     if (!isConnected) {
@@ -78,7 +109,9 @@ export function SimklPanel() {
           <TrackerConnect
             service="Simkl"
             logo={simklLogo}
-            description={t("Keep your movie, show, and anime lists in sync. Connect with a short code to update Simkl as you watch.")}
+            description={t(
+              "Keep your movie, show, and anime lists in sync. Connect with a short code to update Simkl as you watch.",
+            )}
             onConnect={() => setModalOpen(true)}
             website="https://simkl.com"
           />
@@ -87,17 +120,20 @@ export function SimklPanel() {
         <>
           <Section
             title={t("Connected")}
-            subtitle={t("Harbor will mark what you finish as watched on Simkl and sync your plan-to-watch list.")}
+            subtitle={t(
+              "Harbor will mark what you finish as watched on Simkl and sync your plan-to-watch list.",
+            )}
           >
             <TrackerIdentity
               service="Simkl"
               logo={simklLogo}
               handle={username || undefined}
               avatar={simklAvatar}
-              profileUrl={username ? `https://simkl.com/${encodeURIComponent(username)}` : undefined}
+              profileUrl={
+                username ? `https://simkl.com/${encodeURIComponent(username)}` : undefined
+              }
               onDisconnect={() => setConfirmDisconnect(true)}
             />
-
 
             {simklAvatar && (
               <ToggleRow
@@ -118,7 +154,9 @@ export function SimklPanel() {
 
             <ToggleRow
               label={t("Scrobble to Simkl")}
-              sub={t("Automatically track what you are playing and save watch progress in real-time.")}
+              sub={t(
+                "Automatically track what you are playing and save watch progress in real-time.",
+              )}
               value={settings.simklScrobbleEnabled}
               onChange={(val) => update({ simklScrobbleEnabled: val })}
               leading={<Radio size={20} strokeWidth={2.1} />}
@@ -161,7 +199,50 @@ export function SimklPanel() {
               </div>
             </SettingRow>
 
-
+            <SettingRow
+              icon={<RefreshCw size={20} strokeWidth={2.1} />}
+              label={t("Library Sync")}
+              desc={
+                syncState.syncing
+                  ? syncPhaseLabel(t, syncState.phase)
+                  : t(
+                      "{total} items ({movies} movies · {shows} shows · {anime} anime) · Last sync: {time}",
+                      {
+                        total: counts.total,
+                        movies: counts.movies,
+                        shows: counts.shows,
+                        anime: counts.anime,
+                        time: lastSyncLabel,
+                      },
+                    )
+              }
+              warn={
+                syncState.error ? t("Last sync error: {err}", { err: syncState.error }) : undefined
+              }
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <SButton
+                  variant="secondary"
+                  disabled={syncState.syncing}
+                  onClick={() => void syncNow().catch(() => {})}
+                >
+                  <RefreshCw
+                    size={15}
+                    strokeWidth={2.2}
+                    className={syncState.syncing ? "animate-spin" : ""}
+                  />
+                  {t("Sync now")}
+                </SButton>
+                <SButton
+                  variant="secondary"
+                  disabled={syncState.syncing}
+                  onClick={() => void forceFullResync().catch(() => {})}
+                >
+                  <RotateCw size={15} strokeWidth={2.2} />
+                  {t("Full resync")}
+                </SButton>
+              </div>
+            </SettingRow>
           </Section>
 
           <Section
@@ -170,7 +251,9 @@ export function SimklPanel() {
           >
             <ToggleRow
               label={t("Show Simkl rails on Home")}
-              sub={t("Display your Watching, Plan to Watch, Up Next, and Trending rows on the home screen.")}
+              sub={t(
+                "Display your Watching, Plan to Watch, Up Next, and Trending rows on the home screen.",
+              )}
               value={settings.simklHomeRailsEnabled}
               onChange={(val) => update({ simklHomeRailsEnabled: val })}
             />
