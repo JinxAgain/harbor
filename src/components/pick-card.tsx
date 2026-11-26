@@ -1,5 +1,5 @@
 import { ScoreStack, type CardBadge } from "./card-score-stack";
-import { Bookmark, Check, RefreshCcw } from "lucide-react";
+import { Bookmark, RefreshCcw } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { animeHasDub, dubSetReady, ensureDubSet, subscribeDubSet } from "@/lib/providers/anime-dub-sub";
 import { awardSourceMeta, findAnyAwardWins, findTopAward, parseAwardYear } from "@/lib/anime-awards";
@@ -45,7 +45,8 @@ import { TvCard } from "@/components/tv-card";
 import { useTilt } from "@/lib/use-tilt";
 import { observe } from "@/lib/visibility";
 import { useInWatchlist } from "@/lib/watchlist";
-import { useMetaWatched } from "@/lib/watched-flag";
+import { useMetaWatchBadge } from "@/lib/watched-flag";
+import { WatchStateBadge } from "./watch-state-badge";
 import { useInLocalLibrary } from "@/lib/local-library";
 import { LocalDot } from "@/components/local-badge";
 import { ClapperMini } from "./icons/clapper-mini";
@@ -246,7 +247,11 @@ const PosterCard = memo(function PosterCard({
   const tiltable = !activeCustom;
   const altIds = useMemo(() => [imdbId], [imdbId]);
   const inWatchlist = useInWatchlist(meta.id, altIds);
-  const watched = useMetaWatched(meta.id, meta.type, resolvedImdb);
+  const watchBadge = useMetaWatchBadge(
+    settings.showWatchedBadge ? meta.id : undefined,
+    meta.type,
+    resolvedImdb,
+  );
   const inLocalLibrary = useInLocalLibrary(meta.id, altIds);
   const bookmarkTopEnd = inWatchlist && settings.watchlistBadge === "topEnd";
   const watchedPos =
@@ -718,15 +723,7 @@ const PosterCard = memo(function PosterCard({
             <Bookmark size={11} strokeWidth={2.6} fill="currentColor" />
           </span>
         )}
-        {settings.showWatchedBadge && watched && (
-          <span
-            className={`pointer-events-none absolute flex h-6 w-6 items-center justify-center rounded-full bg-emerald-500 text-white ring-1 ring-emerald-300/40 ${watchedPos}`}
-            title={t("Watched")}
-            aria-label={t("Watched")}
-          >
-            <Check size={12} strokeWidth={3} />
-          </span>
-        )}
+        {settings.showWatchedBadge && <WatchStateBadge badge={watchBadge} className={watchedPos} />}
         {settings.showLocalLibraryBadge && inLocalLibrary && (
           <LocalDot
             title={t("In your local library")}

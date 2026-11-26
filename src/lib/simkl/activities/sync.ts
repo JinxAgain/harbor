@@ -64,11 +64,17 @@ interface RawEntry {
   anime_type?: string | null;
   user_rating?: number | null;
   rating?: number | null;
+  next_to_watch?: string | null;
+  total_episodes_count?: number | null;
+  not_aired_episodes_count?: number | null;
+  watched_episodes_count?: number | null;
   movie?: RawNode;
   show?: RawNode;
   anime?: RawNode;
   seasons?: RawSeason[];
 }
+
+const WATCHING_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 interface RawAllItems {
   movies?: RawEntry[];
@@ -230,6 +236,28 @@ function parseAndMergeEntry(cache: SimklCache, entry: RawEntry, type: "movie" | 
     tvdbEpisodeWatchedAt: clearedByPlanToWatch
       ? undefined
       : (tvdbEpisodeWatchedAt ?? existing?.tvdbEpisodeWatchedAt),
+    nextToWatch:
+      "next_to_watch" in entry
+        ? (entry.next_to_watch ?? null)
+        : clearedByPlanToWatch
+          ? undefined
+          : existing?.nextToWatch,
+    totalEpisodesCount:
+      typeof entry.total_episodes_count === "number"
+        ? entry.total_episodes_count
+        : existing?.totalEpisodesCount,
+    notAiredEpisodesCount:
+      "not_aired_episodes_count" in entry
+        ? typeof entry.not_aired_episodes_count === "number"
+          ? entry.not_aired_episodes_count
+          : 0
+        : existing?.notAiredEpisodesCount,
+    watchedEpisodesCount:
+      typeof entry.watched_episodes_count === "number"
+        ? entry.watched_episodes_count
+        : clearedByPlanToWatch
+          ? undefined
+          : existing?.watchedEpisodesCount,
     poster:
       (entry.anime?.poster || entry.show?.poster || entry.movie?.poster) ??
       existing?.poster ??
@@ -308,7 +336,7 @@ function isHttp400(err: unknown): boolean {
 async function pullFullType(kind: "shows" | "movies" | "anime"): Promise<RawAllItems> {
   if (kind === "anime") {
     return simklRequest<RawAllItems>(
-      "/sync/all-items/anime/all?extended=full_anime_seasons&episode_watched_at=yes",
+      "/sync/all-items/anime/all?extended=full_anime_seasons&episode_watched_at=yes&next_watch_info=yes",
     ).catch((err) => {
       if (!isHttp400(err)) throw err;
       return simklRequest<RawAllItems>(
@@ -320,13 +348,101 @@ async function pullFullType(kind: "shows" | "movies" | "anime"): Promise<RawAllI
     });
   }
   return simklRequest<RawAllItems>(
-    `/sync/all-items/${kind}/all?extended=full&episode_watched_at=yes`,
+    `/sync/all-items/${kind}/all?extended=full&episode_watched_at=yes&next_watch_info=yes`,
   ).catch((err) => {
     if (isHttp400(err)) {
       return simklRequest<RawAllItems>(`/sync/all-items/${kind}/all`);
     }
     throw err;
   });
+}
+
+async function pullWatchingList(kind: "shows" | "anime"): Promise<RawAllItems> {
+  if (kind === "anime") {
+    return simklRequest<RawAllItems>(
+      "/sync/all-items/anime/watching?extended=full_anime_seasons&episode_watched_at=yes&next_watch_info=yes",
+    ).catch((err) => {
+      if (!isHttp400(err)) throw err;
+      return simklRequest<RawAllItems>(
+        "/sync/all-items/anime/watching?extended=full&episode_watched_at=yes",
+      ).catch((err2) => {
+        if (!isHttp400(err2)) throw err2;
+        return simklRequest<RawAllItems>("/sync/all-items/anime/watching");
+      });
+    });
+  }
+  return simklRequest<RawAllItems>(
+    "/sync/all-items/shows/watching?extended=full&episode_watched_at=yes&next_watch_info=yes",
+  ).catch((err) => {
+    if (isHttp400(err)) {
+      return simklRequest<RawAllItems>("/sync/all-items/shows/watching");
+    }
+    throw err;
+  });
+}
+
+function hasWatchingSeries(cache: SimklCache): boolean {
+  for (const item of Object.values(cache.items)) {
+    if (item.type !== "movie" && item.status === "watching") return true;
+  }
+  return false;
+}
+
+function isWatchingRefreshDue(cache: SimklCache, nowMs = Date.now()): boolean {
+  if (!hasWatchingSeries(cache)) return false;
+  if (!cache.lastWatchingRefresh) return true;
+  const ts = Date.parse(cache.lastWatchingRefresh);
+  return !Number.isFinite(ts) || nowMs - ts >= WATCHING_REFRESH_INTERVAL_MS;
+}
+
+type RefreshedWatchingBatch = {
+  refreshedIds: Set<number>;
+  entries: Array<{ type: "show" | "anime"; entry: RawEntry }>;
+};
+
+async function refreshWatchingProgress(cache: SimklCache): Promise<RefreshedWatchingBatch> {
+  const [showsData, animeData] = await Promise.all([
+    pullWatchingList("shows"),
+    pullWatchingList("anime"),
+  ]);
+  const refreshedIds = new Set<number>();
+  const entries: Array<{ type: "show" | "anime"; entry: RawEntry }> = [];
+  for (const entry of showsData?.shows ?? []) {
+    const id = entry.show?.ids?.simkl;
+    if (typeof id === "number") refreshedIds.add(id);
+    entries.push({ type: "show", entry });
+    parseAndMergeEntry(cache, entry, "show");
+  }
+  for (const entry of animeData?.anime ?? []) {
+    const node = entry.anime || entry.show || entry.movie;
+    const id = node?.ids?.simkl;
+    if (typeof id === "number") refreshedIds.add(id);
+    entries.push({ type: "anime", entry });
+    parseAndMergeEntry(cache, entry, "anime");
+  }
+
+  // Reconcile previously-watching shows that disappeared from the watching list
+  // (e.g., auto-completed by Simkl after series finale without user activity).
+  const vanishedWatching = Object.values(cache.items).some(
+    (item) =>
+      item.type !== "movie" && item.status === "watching" && !refreshedIds.has(item.simklId),
+  );
+  if (vanishedWatching && cache.lastSync) {
+    const delta = await pullDelta(encodeURIComponent(cache.lastSync)).catch(() => null);
+    if (delta) {
+      for (const entry of delta.shows ?? []) {
+        entries.push({ type: "show", entry });
+        parseAndMergeEntry(cache, entry, "show");
+      }
+      for (const entry of delta.anime ?? []) {
+        entries.push({ type: "anime", entry });
+        parseAndMergeEntry(cache, entry, "anime");
+      }
+    }
+  }
+
+  cache.lastWatchingRefresh = new Date().toISOString();
+  return { refreshedIds, entries };
 }
 
 async function bootstrapCache(
@@ -362,13 +478,14 @@ async function bootstrapCache(
   } else {
     cache.schemaVersion = SIMKL_CACHE_SCHEMA_VERSION;
   }
+  cache.lastWatchingRefresh = new Date().toISOString();
 
   return cache;
 }
 
 async function pullDelta(dateFrom: string): Promise<RawAllItems> {
   return simklRequest<RawAllItems>(
-    `/sync/all-items?date_from=${dateFrom}&extended=full_anime_seasons&episode_watched_at=yes`,
+    `/sync/all-items?date_from=${dateFrom}&extended=full_anime_seasons&episode_watched_at=yes&next_watch_info=yes`,
   ).catch((err) => {
     if (!isHttp400(err)) throw err;
     return simklRequest<RawAllItems>(
@@ -461,6 +578,11 @@ async function performDeltaSync(
   }
 
   applyActivities(cache, activities);
+  // Newly aired episodes do not bump /sync/activities, so periodically refresh
+  // in-progress shows to update next_to_watch and unwatched aired counts.
+  if (isWatchingRefreshDue(cache)) {
+    await refreshWatchingProgress(cache).catch(() => {});
+  }
   return cache;
 }
 
@@ -532,8 +654,44 @@ export function syncWatchlistCache(opts?: { forceFull?: boolean }): Promise<Simk
         activities.all === saved.lastSync;
 
       let cache: SimklCache;
+      let shouldSave = !canSkipDelta;
       if (canSkipDelta && saved) {
-        cache = saved;
+        if (isWatchingRefreshDue(saved)) {
+          const beforeVersion = getSimklCacheVersion?.() ?? 0;
+          const next = structuredClone(saved);
+          const batch = await refreshWatchingProgress(next).catch(() => null);
+          if (batch) {
+            if ((getSimklCacheVersion?.() ?? 0) !== beforeVersion) {
+              // Merge refreshed watching entries onto the latest cache so mid-flight
+              // optimistic updates from the user are never overwritten.
+              const latest = structuredClone(getLocalCache() ?? next);
+              for (const { type, entry } of batch.entries) {
+                const node =
+                  type === "anime" ? entry.anime || entry.show || entry.movie : entry.show;
+                const sid = node?.ids?.simkl;
+                const existing = sid != null ? latest.items[String(sid)] : undefined;
+                if (
+                  existing?.lastWatchedAt &&
+                  entry.last_watched_at &&
+                  existing.lastWatchedAt > entry.last_watched_at
+                ) {
+                  continue;
+                }
+                parseAndMergeEntry(latest, entry, type);
+              }
+              latest.lastWatchingRefresh = next.lastWatchingRefresh;
+              cache = latest;
+            } else {
+              cache = next;
+            }
+            shouldSave = true;
+          } else {
+            cache = saved;
+            shouldSave = false;
+          }
+        } else {
+          cache = saved;
+        }
       } else if (
         forceFull ||
         !saved ||
@@ -554,7 +712,7 @@ export function syncWatchlistCache(opts?: { forceFull?: boolean }): Promise<Simk
       if (getSession() !== ownerSession || activeProfileId() !== ownerProfile) {
         throw new Error("SIMKL session changed");
       }
-      if (!canSkipDelta) {
+      if (shouldSave) {
         saveLocalCache(cache);
       }
       guardState({

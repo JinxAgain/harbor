@@ -20,13 +20,23 @@ export type SimklCacheItem = {
   episodeWatchedAt?: Record<string, number>;
   tvdbEpisodes?: string[];
   tvdbEpisodeWatchedAt?: Record<string, number>;
+  nextToWatch?: string | null;
+  totalEpisodesCount?: number | null;
+  notAiredEpisodesCount?: number | null;
+  watchedEpisodesCount?: number | null;
   poster?: string | null;
   ids?: RawIds;
 };
 
+export type SimklSeriesBadgeState =
+  | { kind: "completed" }
+  | { kind: "caught_up" }
+  | { kind: "watching"; remaining: number | null };
+
 export type SimklCache = {
   schemaVersion?: number;
   lastSync: string | null;
+  lastWatchingRefresh?: string | null;
   activities: {
     movies: string | null;
     shows: string | null;
@@ -81,6 +91,7 @@ type DerivedIndexes = {
   version: number;
   completedMovieIds: Set<string>;
   allWatchedIds: Set<string>;
+  seriesBadges: Map<string, SimklSeriesBadgeState>;
   counts: { movies: number; shows: number; anime: number; total: number };
 };
 let derivedCache: DerivedIndexes | null = null;
@@ -429,12 +440,53 @@ export function simklItemAliasKeys(item: SimklCacheItem, cache?: SimklCache): st
   return keys;
 }
 
+export function computeSimklItemBadge(item: SimklCacheItem): SimklSeriesBadgeState | null {
+  if (simklItemIsMovie(item)) {
+    return item.status === "completed" ? { kind: "completed" } : null;
+  }
+  if (item.status === "completed") return { kind: "completed" };
+  if (item.status !== "watching") return null;
+
+  const aired =
+    typeof item.totalEpisodesCount === "number" && typeof item.notAiredEpisodesCount === "number"
+      ? Math.max(0, item.totalEpisodesCount - item.notAiredEpisodesCount)
+      : null;
+  const watchedCount =
+    typeof item.watchedEpisodesCount === "number"
+      ? item.watchedEpisodesCount
+      : (item.watchedEpisodes?.length ?? 0);
+
+  if (item.nextToWatch === null) {
+    return { kind: "caught_up" };
+  }
+  if (typeof item.nextToWatch === "string" && item.nextToWatch.length > 0) {
+    const remaining = aired != null ? Math.max(1, aired - watchedCount) : null;
+    return { kind: "watching", remaining };
+  }
+  if (aired != null && aired > 0 && watchedCount >= aired) {
+    return { kind: "caught_up" };
+  }
+  if (aired != null && aired > watchedCount) {
+    return { kind: "watching", remaining: aired - watchedCount };
+  }
+  return { kind: "watching", remaining: null };
+}
+
+function seriesBadgeRank(state: SimklSeriesBadgeState): number {
+  if (state.kind === "watching") return 3;
+  if (state.kind === "caught_up") return 2;
+  return 1;
+}
+
+const ANIME_NATIVE_KEY = /^(kitsu|mal|anilist|anidb|simkl):/;
+
 function getDerivedIndexes(cache: SimklCache | null): DerivedIndexes {
   if (!cache) {
     return {
       version: -1,
       completedMovieIds: new Set(),
       allWatchedIds: new Set(),
+      seriesBadges: new Map(),
       counts: { movies: 0, shows: 0, anime: 0, total: 0 },
     };
   }
@@ -444,6 +496,7 @@ function getDerivedIndexes(cache: SimklCache | null): DerivedIndexes {
 
   const completedMovieIds = new Set<string>();
   const allWatchedIds = new Set<string>();
+  const seriesBadges = new Map<string, SimklSeriesBadgeState>();
   let movies = 0;
   let shows = 0;
   let anime = 0;
@@ -459,8 +512,9 @@ function getDerivedIndexes(cache: SimklCache | null): DerivedIndexes {
       item.status === "completed" ||
       ((item.watchedEpisodes?.length ?? 0) > 0 &&
         (item.status === "watching" || item.status === "hold" || item.status === "dropped"));
+    const seriesBadge = !isMovie ? computeSimklItemBadge(item) : null;
 
-    if (!isCompletedMovie && !isWatchedEntry) continue;
+    if (!isCompletedMovie && !isWatchedEntry && !seriesBadge) continue;
     const keys = simklItemAliasKeys(item, cache);
     if (isCompletedMovie) {
       for (const k of keys) completedMovieIds.add(k);
@@ -468,12 +522,36 @@ function getDerivedIndexes(cache: SimklCache | null): DerivedIndexes {
     if (isWatchedEntry) {
       for (const k of keys) allWatchedIds.add(k);
     }
+    if (seriesBadge) {
+      for (const k of keys) {
+        if (ANIME_NATIVE_KEY.test(k)) {
+          seriesBadges.set(k, seriesBadge);
+          continue;
+        }
+        // When multiple anime entries share a franchise key (e.g. S1 completed, S2 watching),
+        // prefer active watching/caught-up over completed, and sum remaining counts if multiple
+        // seasons are actively being watched.
+        const prev = seriesBadges.get(k);
+        if (!prev) {
+          seriesBadges.set(k, seriesBadge);
+        } else if (prev.kind === "watching" && seriesBadge.kind === "watching") {
+          const remaining =
+            prev.remaining != null && seriesBadge.remaining != null
+              ? prev.remaining + seriesBadge.remaining
+              : (prev.remaining ?? seriesBadge.remaining);
+          seriesBadges.set(k, { kind: "watching", remaining });
+        } else if (seriesBadgeRank(seriesBadge) > seriesBadgeRank(prev)) {
+          seriesBadges.set(k, seriesBadge);
+        }
+      }
+    }
   }
 
   const next: DerivedIndexes = {
     version: cacheVersion,
     completedMovieIds,
     allWatchedIds,
+    seriesBadges,
     counts: { movies, shows, anime, total: movies + shows + anime },
   };
   if (cache === memoryCache) derivedCache = next;
@@ -485,6 +563,16 @@ export function isSimklMovieCompleted(metaId: string, altId?: string | null): bo
   if (!cache) return false;
   const idx = getDerivedIndexes(cache);
   return idx.completedMovieIds.has(metaId) || (!!altId && idx.completedMovieIds.has(altId));
+}
+
+export function getSimklSeriesBadge(
+  metaId: string,
+  altId?: string | null,
+): SimklSeriesBadgeState | null {
+  const cache = getLocalCache();
+  if (!cache) return null;
+  const idx = getDerivedIndexes(cache);
+  return idx.seriesBadges.get(metaId) ?? (altId ? (idx.seriesBadges.get(altId) ?? null) : null);
 }
 
 export function getSimklAllWatchedIds(cache: SimklCache | null = getLocalCache()): Set<string> {

@@ -22,7 +22,9 @@ import type { WatchlistStatus } from "@/lib/simkl/list-status";
 import { useSimkl } from "@/lib/simkl/provider";
 import { buildSimklWatchlistFromCache } from "@/lib/simkl/watchlist";
 import { useLetterboxd } from "@/lib/stremboxd/provider";
-import { localEntryToMeta, useLocalLibrary, type LocalEntry } from "@/lib/local-library";
+import { useLocalLibrary, localEntryToMeta, type LocalEntry } from "@/lib/local-library";
+import { listLocalCw, subscribeLocalCw, type LocalCwEntry } from "@/lib/local-cw";
+import { manualWatchedLibraryItems, subscribeManualWatched } from "@/lib/manual-watched";
 import {
   mediaServerConnections,
   subscribeMediaServerConnections,
@@ -45,6 +47,7 @@ import { useMangaFavorites } from "@/lib/manga-favorites";
 import { parseTs, sortedGroups, type SortKey } from "@/views/library/shared";
 import { filterLibrary, mergeWatchlist } from "@/views/library/watchlist-tab";
 import { filterHistory, historyItemsToDated, mergeHistory } from "@/views/library/history-merge";
+import { buildWatchingBuckets } from "@/views/library/watching-merge";
 import { hydrateLibraryMeta } from "@/views/library/hydrate-meta";
 import { useBpServiceFeed } from "./use-bp-library-services";
 import type {
@@ -57,6 +60,7 @@ import type {
 
 const CORE_TABS: Array<{ id: BpLibTab; label: string }> = [
   { id: "library", label: "Saved" },
+  { id: "watching", label: "Watching" },
   { id: "watchlist", label: "Watchlist" },
   { id: "history", label: "History" },
   { id: "local", label: "Local" },
@@ -159,7 +163,7 @@ function useTraktItems(enabled: boolean, reload: number) {
 }
 
 function useSimklItems(enabled: boolean) {
-  const { isConnected } = useSimkl();
+  const { isConnected, syncState, syncNow } = useSimkl();
   const [cache, setCache] = useState<SimklCache | null>(() =>
     isConnected ? getLocalCache() : null,
   );
@@ -203,17 +207,47 @@ function useSimklItems(enabled: boolean) {
 
   return useMemo(
     () => ({
+      cache,
       watchlist: buildSimklWatchlistFromCache(cache, new Set<WatchlistStatus>(["plantowatch"])),
       library: buildSimklWatchlistFromCache(
         cache,
         new Set<WatchlistStatus>(["plantowatch", "watching", "hold"]),
       ),
       history: buildSimklHistoryFromCache(cache),
-      status,
+      status: syncState.syncing ? ("loading" as const) : status,
       connected: isConnected,
+      syncNow,
     }),
-    [cache, status, isConnected],
+    [cache, status, syncState.syncing, isConnected, syncNow],
   );
+}
+
+function useLocalCwEntries(enabled: boolean): LocalCwEntry[] {
+  const [entries, setEntries] = useState<LocalCwEntry[]>(() => (enabled ? listLocalCw() : []));
+  useEffect(() => {
+    if (!enabled) {
+      setEntries([]);
+      return;
+    }
+    setEntries(listLocalCw());
+    return subscribeLocalCw(() => setEntries(listLocalCw()));
+  }, [enabled]);
+  return entries;
+}
+
+function useManualWatchedItems(enabled: boolean): LibraryItem[] {
+  const [items, setItems] = useState<LibraryItem[]>(() =>
+    enabled ? manualWatchedLibraryItems() : [],
+  );
+  useEffect(() => {
+    if (!enabled) {
+      setItems([]);
+      return;
+    }
+    setItems(manualWatchedLibraryItems());
+    return subscribeManualWatched(() => setItems(manualWatchedLibraryItems()));
+  }, [enabled]);
+  return items;
 }
 
 function useSavedEntries(): SavedEntry[] {
@@ -329,13 +363,22 @@ export function useBpLibraryFeed(
   tab: BpLibTab,
 ): BpLibFeed & { refresh: () => void; signedIn: boolean } {
   const [reload, setReload] = useState(0);
-  const refresh = useCallback(() => setReload((n) => n + 1), []);
   const { settings } = useSettings();
   const hideAnime = useHideAnime();
-  const stremioTab = tab === "library" || tab === "watchlist" || tab === "history";
+  const stremioTab =
+    tab === "library" || tab === "watching" || tab === "watchlist" || tab === "history";
+  const traktTab = tab === "library" || tab === "watchlist" || tab === "history" || tab === "trakt";
   const stremio = useStremioItems(stremioTab, reload);
-  const trakt = useTraktItems(stremioTab || tab === "trakt", reload);
+  const trakt = useTraktItems(traktTab, reload);
   const simkl = useSimklItems(stremioTab);
+  const refresh = useCallback(() => {
+    setReload((n) => n + 1);
+    if (simkl.connected && stremioTab) {
+      void simkl.syncNow().catch(() => {});
+    }
+  }, [simkl.connected, simkl.syncNow, stremioTab]);
+  const localCw = useLocalCwEntries(tab === "watching");
+  const manualItems = useManualWatchedItems(tab === "watching");
   const saved = useSavedEntries();
   const files = useLocalLibrary();
   const lists = useCustomLists();
@@ -362,6 +405,31 @@ export function useBpLibraryFeed(
         entries: merged.map((m) => ({ key: m.key, meta: m.meta, date: m.date })),
         status: worst(worst(stremio.status, trakt.status), simkl.status),
         groups: [],
+      };
+    }
+
+    if (tab === "watching") {
+      const buckets = buildWatchingBuckets(simkl.cache, keep, localCw, manualItems);
+      return {
+        entries: [
+          ...buckets.unwatched.map((m) => ({
+            key: m.key,
+            meta: m.meta,
+            date: m.date,
+            group: "unwatched",
+          })),
+          ...buckets.caughtUp.map((m) => ({
+            key: m.key,
+            meta: m.meta,
+            date: m.date,
+            group: "caught-up",
+          })),
+        ],
+        status: worst(stremio.status, simkl.status),
+        groups: [
+          { id: "unwatched", label: "New episodes" },
+          { id: "caught-up", label: "Caught up" },
+        ],
       };
     }
 
@@ -458,10 +526,13 @@ export function useBpLibraryFeed(
     trakt.watchlist,
     trakt.history,
     trakt.status,
+    simkl.cache,
     simkl.library,
     simkl.watchlist,
     simkl.history,
     simkl.status,
+    localCw,
+    manualItems,
     stremio.status,
     settings.libraryBookmarkedOnly,
   ]);

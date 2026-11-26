@@ -1,7 +1,38 @@
 import { useSyncExternalStore } from "react";
+import { localCwEntry, subscribeLocalCw } from "./local-cw";
+import { hasManualWatchedEpisodes, subscribeManualWatched } from "./manual-watched";
 import { isMovieWatchedLocal, subscribeMovieWatched } from "./movie-watched";
-import { isSimklMovieCompleted, subscribeSimklCache } from "./simkl/activities/store";
+import {
+  getSimklSeriesBadge,
+  isSimklMovieCompleted,
+  subscribeSimklCache,
+} from "./simkl/activities/store";
 import { persistCritical } from "./storage-recovery";
+
+export type MetaWatchBadge =
+  | { kind: "none" }
+  | { kind: "completed" }
+  | { kind: "caught_up" }
+  | { kind: "watching"; remaining: number | null };
+
+const NONE_BADGE: MetaWatchBadge = { kind: "none" };
+const COMPLETED_BADGE: MetaWatchBadge = { kind: "completed" };
+const CAUGHT_UP_BADGE: MetaWatchBadge = { kind: "caught_up" };
+const WATCHING_UNKNOWN_BADGE: MetaWatchBadge = { kind: "watching", remaining: null };
+const WATCHING_COUNT_BADGES = new Map<number, MetaWatchBadge>();
+
+function watchingBadge(remaining: number | null): MetaWatchBadge {
+  if (remaining == null || !Number.isFinite(remaining) || remaining < 1) {
+    return WATCHING_UNKNOWN_BADGE;
+  }
+  const n = Math.floor(remaining);
+  let cached = WATCHING_COUNT_BADGES.get(n);
+  if (!cached) {
+    cached = { kind: "watching", remaining: n };
+    WATCHING_COUNT_BADGES.set(n, cached);
+  }
+  return cached;
+}
 
 const KEY_PREFIX = "harbor.watchedFlag.v1.";
 const LEGACY_KEY = "harbor.watchedFlag.v1";
@@ -107,11 +138,64 @@ function subscribe(fn: () => void): () => void {
   subs.add(fn);
   const offMovie = subscribeMovieWatched(fn);
   const offSimkl = subscribeSimklCache(fn);
+  const offCw = subscribeLocalCw(fn);
+  const offManual = subscribeManualWatched(fn);
   return () => {
     subs.delete(fn);
     offMovie();
     offSimkl();
+    offCw();
+    offManual();
   };
+}
+
+export function getMetaWatchBadge(
+  metaId: string | undefined,
+  type: string | undefined,
+  altId?: string | null,
+): MetaWatchBadge {
+  if (!metaId) return NONE_BADGE;
+  if (load().has(metaId) || (altId && load().has(altId))) return COMPLETED_BADGE;
+  if (type === "movie") {
+    if (isMovieWatchedLocal(metaId)) return COMPLETED_BADGE;
+    if (altId && isMovieWatchedLocal(altId)) return COMPLETED_BADGE;
+    if (isSimklMovieCompleted(metaId, altId)) return COMPLETED_BADGE;
+    return NONE_BADGE;
+  }
+
+  if (type && type !== "series" && type !== "anime") {
+    return NONE_BADGE;
+  }
+
+  const simkl = getSimklSeriesBadge(metaId, altId);
+  if (simkl) {
+    if (simkl.kind === "completed") return COMPLETED_BADGE;
+    if (simkl.kind === "caught_up") return CAUGHT_UP_BADGE;
+    return watchingBadge(simkl.remaining);
+  }
+  // Anime movies can appear with meta.type === "series" in Kitsu/addon catalogs.
+  if (isSimklMovieCompleted(metaId, altId)) return COMPLETED_BADGE;
+
+  // Fallback for local/Stremio series without a Simkl status: mark as watching when
+  // either an active local resume or locally tracked watched episodes exist.
+  const cw = localCwEntry(metaId) ?? (altId ? localCwEntry(altId) : null);
+  if (cw && cw.type === "series") return WATCHING_UNKNOWN_BADGE;
+  if (hasManualWatchedEpisodes(metaId) || (!!altId && hasManualWatchedEpisodes(altId))) {
+    return WATCHING_UNKNOWN_BADGE;
+  }
+  return NONE_BADGE;
+}
+
+export function useMetaWatchBadge(
+  metaId: string | undefined,
+  type: string | undefined,
+  altId?: string | null,
+): MetaWatchBadge {
+  return useSyncExternalStore(
+    subscribe,
+    () => getMetaWatchBadge(metaId, type, altId),
+    () => NONE_BADGE,
+  );
 }
 
 export function useMetaWatched(
@@ -119,21 +203,7 @@ export function useMetaWatched(
   type: string | undefined,
   altId?: string | null,
 ): boolean {
-  return useSyncExternalStore(
-    subscribe,
-    () => {
-      if (!metaId) return false;
-      if (load().has(metaId)) return true;
-      if (altId && load().has(altId)) return true;
-      if (type === "movie") {
-        if (isMovieWatchedLocal(metaId)) return true;
-        if (altId && isMovieWatchedLocal(altId)) return true;
-        if (isSimklMovieCompleted(metaId, altId)) return true;
-      }
-      return false;
-    },
-    () => false,
-  );
+  return useMetaWatchBadge(metaId, type, altId).kind === "completed";
 }
 
 if (typeof window !== "undefined") {

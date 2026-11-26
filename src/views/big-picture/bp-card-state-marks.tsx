@@ -1,4 +1,4 @@
-import { Bookmark, Check, HardDrive } from "lucide-react";
+import { Bookmark, Check, HardDrive, Play } from "lucide-react";
 import { useMemo, type ReactNode } from "react";
 import type { Meta } from "@/lib/cinemeta";
 import { useInLocalLibrary } from "@/lib/local-library";
@@ -6,7 +6,7 @@ import { isAndroidTv } from "@/lib/platform";
 import { useSettings } from "@/lib/settings";
 import type { Settings } from "@/lib/settings/types";
 import { isTop10, useTop10Version } from "@/lib/top10-set";
-import { useMetaWatched } from "@/lib/watched-flag";
+import { useMetaWatchBadge, type MetaWatchBadge } from "@/lib/watched-flag";
 import { useInWatchlist } from "@/lib/watchlist";
 import { useBpT } from "./bp-i18n";
 import { BpScoreRow } from "./bp-score-chips";
@@ -20,7 +20,7 @@ export type BpCardZones = {
 
 export type BpCardState = {
   inWatchlist: boolean;
-  watched: boolean;
+  watchBadge: MetaWatchBadge;
   inLocal: boolean;
   top10: boolean;
 };
@@ -37,8 +37,7 @@ export type BpCardLift = "none" | "focus" | "always";
 // more: a ranked cell draws the numeral OUTSIDE the poster, so it cannot collide
 // with anything in the corners and the placement setting is free again.
 export function bpCardZones(settings: Settings): BpCardZones {
-  const scores: BpCardZones["scores"] =
-    settings.badgePlacement === "top" ? "topEnd" : "bottomEnd";
+  const scores: BpCardZones["scores"] = settings.badgePlacement === "top" ? "topEnd" : "bottomEnd";
   return {
     scores,
     watchlist: settings.watchlistBadge,
@@ -59,15 +58,12 @@ export function useBpCardState(
   // asking twice would put two entries per tile in the watchlist listener set.
   const owned = zones.watchlist !== "off" && zones.watchlist !== "topStart";
   const inWatchlist = useInWatchlist(owned ? meta.id : undefined, altIds);
-  const watched = useMetaWatched(
+  const watchBadge = useMetaWatchBadge(
     settings.showWatchedBadge ? meta.id : undefined,
     meta.type,
     imdbId,
   );
-  const inLocal = useInLocalLibrary(
-    settings.showLocalLibraryBadge ? meta.id : undefined,
-    altIds,
-  );
+  const inLocal = useInLocalLibrary(settings.showLocalLibraryBadge ? meta.id : undefined, altIds);
   useTop10Version();
   // On a television the ribbon is not a preference, it is the mark. The only
   // control that writes settings.top10Ribbon is desktop Settings then Library,
@@ -77,7 +73,7 @@ export function useBpCardState(
   // file is shared, and flipping it there would turn the ribbon on for every
   // desktop user who has never asked for it.
   const top10 = (isAndroidTv() || settings.top10Ribbon) && isTop10(meta.id, meta.name);
-  return { inWatchlist, watched, inLocal, top10 };
+  return { inWatchlist, watchBadge, inLocal, top10 };
 }
 
 const CIRCLE =
@@ -169,13 +165,61 @@ export function BpCardStateMarks({
     />
   ) : null;
   const bookmark = state.inWatchlist ? <BpWatchlistMark /> : null;
-  // A watched check is neither actionable nor live, so it does not get
-  // --bp-live. The ring and the glyph carry it.
-  const watched = state.watched ? (
-    <BpStateCircle label={t("Watched")}>
-      <Check className={GLYPH} strokeWidth={3} />
-    </BpStateCircle>
-  ) : null;
+  // Three-state progress badge: solid emerald = completed, dark frosted emerald = caught up,
+  // amber = watching with remaining unwatched aired count (or play icon when count unknown).
+  const watched = (() => {
+    const b = state.watchBadge;
+    if (b.kind === "none") return null;
+    if (b.kind === "completed") {
+      return (
+        <span
+          className="flex h-[1em] w-[1em] shrink-0 items-center justify-center rounded-full bg-emerald-500 text-[clamp(21px,2.7vh,34px)] text-white ring-1 ring-emerald-300/40"
+          title={t("Watched")}
+          aria-label={t("Watched")}
+        >
+          <Check className={GLYPH} strokeWidth={3} />
+        </span>
+      );
+    }
+    if (b.kind === "caught_up") {
+      return (
+        <span
+          className="flex h-[1em] w-[1em] shrink-0 items-center justify-center rounded-full bg-[var(--bp-void)]/92 text-[clamp(21px,2.7vh,34px)] text-emerald-400 ring-1 ring-emerald-400/50"
+          title={t("Caught up")}
+          aria-label={t("Caught up")}
+        >
+          <Check className={GLYPH} strokeWidth={3} />
+        </span>
+      );
+    }
+    const label =
+      b.remaining != null
+        ? b.remaining === 1
+          ? t("1 unwatched episode")
+          : t("{n} unwatched episodes", { n: b.remaining })
+        : t("Watching");
+    return (
+      <span
+        className="flex h-[1em] w-[1em] shrink-0 items-center justify-center rounded-full bg-amber-500 text-[clamp(21px,2.7vh,34px)] text-slate-950 ring-1 ring-amber-300/50"
+        title={label}
+        aria-label={label}
+      >
+        {b.remaining != null ? (
+          <span
+            className={`${b.remaining > 99 ? "text-[0.37em]" : "text-[0.44em]"} font-extrabold leading-none tabular-nums`}
+          >
+            {b.remaining > 99 ? "99+" : b.remaining}
+          </span>
+        ) : (
+          <Play
+            className="h-[0.44em] w-[0.44em] translate-x-[0.04em]"
+            strokeWidth={2.6}
+            fill="currentColor"
+          />
+        )}
+      </span>
+    );
+  })();
   const local = state.inLocal ? (
     <BpStateCircle label={t("In your local library")}>
       <HardDrive className={GLYPH} strokeWidth={2.6} />

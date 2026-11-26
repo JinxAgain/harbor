@@ -171,4 +171,20 @@ export async function unmarkMetaWatched(meta: Meta, imdbId?: string | null): Pro
   const eps = await releasedEpisodes(meta, resolvedImdb);
   if (eps.length > 0) setManualWatchedMany(meta.id, eps, false);
   void syncSeriesWatchedToStremio(meta, resolvedImdb);
+  const rawTmdb = meta.id.startsWith("tmdb:tv:") ? Number(meta.id.split(":")[2]) : undefined;
+  const tmdb = typeof rawTmdb === "number" && Number.isFinite(rawTmdb) ? rawTmdb : undefined;
+  if (simklConnected()) {
+    const simklTarget = resolvedImdb
+      ? ({ kind: "show", ids: { imdb: resolvedImdb } } as const)
+      : tmdb
+        ? ({ kind: "show", ids: { tmdb } } as const)
+        : (() => {
+            const r = stremioIdToSimklTarget(meta.id);
+            return r.ok ? r.target : null;
+          })();
+    if (simklTarget) {
+      updateCachedStatusByTarget(simklTarget, null);
+      await clearSimklStatus(simklTarget).catch(() => {});
+    }
+  }
 }

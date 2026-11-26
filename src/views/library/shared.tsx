@@ -11,6 +11,7 @@ export { hydrateLibraryMeta, loadLocalIds } from "./hydrate-meta";
 
 export type Tab =
   | "library"
+  | "watching"
   | "watchlist"
   | "history"
   | "local"

@@ -30,6 +30,7 @@ const PAGE = 40;
 
 const NETWORK_TABS = new Set<BpLibTab>([
   "library",
+  "watching",
   "watchlist",
   "history",
   "trakt",
@@ -119,6 +120,7 @@ function emptyCopy(params: {
       ? t("Nothing saved yet. Add a title from any details page.")
       : t("Sign in to Stremio or connect Trakt in Settings to see your library here.");
   }
+  if (tab === "watching") return t("Nothing in progress yet.");
   if (tab === "watchlist") return t("Your watchlist is empty.");
   if (tab === "history") {
     return signedIn
@@ -220,11 +222,26 @@ export function BpLibrary({ onSelect }: { onSelect: (m: Meta) => void }) {
   const dated = useMemo(() => visible.some((e) => e.date != null), [visible]);
   const years = useMemo(() => visible.some((e) => e.meta.releaseInfo), [visible]);
   const ownedTab = tab === "local" || tab === "media-servers";
-  const sections = useMemo(
-    () =>
-      ownedTab ? sortOwned(visible, ownedSort, sortDir) : buildBpSections(visible, sort, flat),
-    [visible, ownedTab, ownedSort, sortDir, sort, flat],
-  );
+  const sections = useMemo(() => {
+    if (ownedTab) return sortOwned(visible, ownedSort, sortDir);
+    if (tab === "watching") {
+      const sortBucket = (entries: BpLibEntry[]) => {
+        if (sort === "recent") return entries;
+        return buildBpSections(entries, sort, true).flatMap((s) => s.items);
+      };
+      const out: BpLibSection[] = [];
+      const unwatched = sortBucket(visible.filter((e) => e.group === "unwatched"));
+      const caughtUp = sortBucket(visible.filter((e) => e.group === "caught-up"));
+      if (unwatched.length > 0) {
+        out.push({ label: "New episodes", items: unwatched, total: unwatched.length });
+      }
+      if (caughtUp.length > 0) {
+        out.push({ label: "Caught up", items: caughtUp, total: caughtUp.length });
+      }
+      return out;
+    }
+    return buildBpSections(visible, sort, flat);
+  }, [visible, ownedTab, tab, ownedSort, sortDir, sort, flat]);
   const paged = useMemo(() => capBpSections(sections, limit), [sections, limit]);
 
   const groupCount = useMemo(() => {
@@ -287,13 +304,15 @@ export function BpLibrary({ onSelect }: { onSelect: (m: Meta) => void }) {
       ],
     });
   }
-  filterGroups.push({
-    key: "type",
-    heading: t("Type"),
-    active: type,
-    onPick: (id) => setType(id as TypeKey),
-    options: TYPES.map((item) => ({ id: item.id, label: t(item.label), count: counts[item.id] })),
-  });
+  if (tab !== "watching") {
+    filterGroups.push({
+      key: "type",
+      heading: t("Type"),
+      active: type,
+      onPick: (id) => setType(id as TypeKey),
+      options: TYPES.map((item) => ({ id: item.id, label: t(item.label), count: counts[item.id] })),
+    });
+  }
   if (ownedTab && genreOptions.length > 0) {
     filterGroups.push({
       key: "genre",
@@ -339,7 +358,7 @@ export function BpLibrary({ onSelect }: { onSelect: (m: Meta) => void }) {
       ],
     });
   }
-  if (!ownedTab && sort === "recent" && dated) {
+  if (!ownedTab && tab !== "watching" && sort === "recent" && dated) {
     filterGroups.push({
       key: "grouping",
       heading: t("View"),
@@ -370,7 +389,7 @@ export function BpLibrary({ onSelect }: { onSelect: (m: Meta) => void }) {
   const summary = [
     group ? (feed.groups.find((g) => g.id === group)?.label ?? "") : "",
     library ? (feed.libraries?.find((item) => item.id === library)?.label ?? "") : "",
-    TYPES.find((x) => x.id === type)?.label ?? "",
+    tab !== "watching" ? (TYPES.find((x) => x.id === type)?.label ?? "") : "",
     ownedTab
       ? (OWNED_SORTS.find((x) => x.id === ownedSort)?.label ?? "")
       : (sorts.find((x) => x.id === sort)?.label ?? ""),

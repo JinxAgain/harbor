@@ -1,9 +1,12 @@
 import { Bookmark, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Poster, usePosterChain } from "@/components/poster";
+import { WatchStateBadge } from "@/components/watch-state-badge";
 import { hasEmbeddedStreams, narrowMediaType, type Meta } from "@/lib/cinemeta";
+import { useTmdbImdbId } from "@/lib/providers/tmdb";
 import { useSettings } from "@/lib/settings";
 import { useView } from "@/lib/view";
+import { useMetaWatchBadge } from "@/lib/watched-flag";
 import { useInWatchlist } from "@/lib/watchlist";
 import { useT } from "@/lib/i18n";
 import { hydrateLibraryMeta } from "./hydrate-meta";
@@ -13,6 +16,12 @@ export function WatchlistCard({ meta, onRemove }: { meta: Meta; onRemove?: () =>
   const { openMeta } = useView();
   const { settings } = useSettings();
   const inList = useInWatchlist(meta.id);
+  const resolvedImdb = useTmdbImdbId(settings.showWatchedBadge ? meta.id : undefined);
+  const watchBadge = useMetaWatchBadge(
+    settings.showWatchedBadge ? meta.id : undefined,
+    meta.type,
+    resolvedImdb,
+  );
   const cardRef = useRef<HTMLDivElement>(null);
   const [hydrated, setHydrated] = useState<Meta | null>(null);
   const [posterFailed, setPosterFailed] = useState(false);
@@ -122,6 +131,12 @@ export function WatchlistCard({ meta, onRemove }: { meta: Meta; onRemove?: () =>
           <span className="absolute start-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-ink/80 text-canvas backdrop-blur-sm">
             <Bookmark size={12} strokeWidth={2.6} fill="currentColor" />
           </span>
+        )}
+        {settings.showWatchedBadge && (
+          <WatchStateBadge
+            badge={watchBadge}
+            className={`end-2 top-2 transition-opacity duration-200 ${onRemove ? "group-hover:opacity-0" : ""}`}
+          />
         )}
         {onRemove && (
           <button

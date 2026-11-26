@@ -706,3 +706,474 @@ test("regression: profile stats filter completed only, mergeHistory keeps in-pro
   });
   assert.equal(collected.events.length, 1);
 });
+
+test("series 3-state badges, optimistic episode transitions, 6h watching refresh, and buildWatchingBuckets", async () => {
+  const ls = new Map<string, string>();
+  const store = compile(
+    "src/lib/simkl/activities/store.ts",
+    {
+      "@/lib/active-profile-id": { activeProfileId: () => "u1" },
+      "@/lib/storage-recovery": { setItemWithRecovery: () => true },
+      "@/lib/idb-cache": {
+        idbCacheGet: async () => null,
+        idbCacheSet: async () => {},
+        idbCacheDelete: async () => {},
+      },
+    },
+    {
+      localStorage: {
+        getItem: (k: string) => ls.get(k) ?? null,
+        setItem: (k: string, v: string) => ls.set(k, v),
+        removeItem: (k: string) => ls.delete(k),
+      },
+    },
+  );
+  const gateMod = {
+    registerSimklUnifiedBridge: () => {},
+    subscribeActivitiesMutation: () => () => {},
+    getSimklUnifiedBridge: () => null,
+  };
+  const targets = compile("src/lib/simkl/activities/targets.ts", {
+    "./store": store,
+    "./gate": gateMod,
+  });
+
+  const c = store.emptyCache();
+  // 1) Completed show -> { kind: "completed" }
+  c.items["101"] = {
+    simklId: 101,
+    type: "show",
+    title: "Ended Show",
+    year: 2020,
+    status: "completed",
+    userRating: null,
+    watchedAt: "2026-10-01T00:00:00Z",
+    ids: { simkl: 101, imdb: "tt0101" },
+  };
+  // 2) Caught up ongoing show -> { kind: "caught_up" }
+  c.items["102"] = {
+    simklId: 102,
+    type: "show",
+    title: "Caught Up Show",
+    year: 2024,
+    status: "watching",
+    userRating: null,
+    watchedAt: "2026-10-05T00:00:00Z",
+    lastWatchedAt: "2026-10-05T00:00:00Z",
+    nextToWatch: null,
+    totalEpisodesCount: 12,
+    notAiredEpisodesCount: 2,
+    watchedEpisodesCount: 10,
+    watchedEpisodes: ["1:1"],
+    ids: { simkl: 102, imdb: "tt0102" },
+  };
+  // 3) Watching with unwatched aired episodes -> { kind: "watching", remaining: 3 }
+  c.items["103"] = {
+    simklId: 103,
+    type: "show",
+    title: "Ongoing Unwatched Show",
+    year: 2024,
+    status: "watching",
+    userRating: null,
+    watchedAt: "2026-10-06T00:00:00Z",
+    lastWatchedAt: "2026-10-06T00:00:00Z",
+    nextToWatch: "S02E03",
+    totalEpisodesCount: 20,
+    notAiredEpisodesCount: 2,
+    watchedEpisodesCount: 15,
+    watchedEpisodes: ["1:1", "1:2"],
+    ids: { simkl: 103, imdb: "tt0103" },
+  };
+  // 4) Hold & dropped -> null
+  c.items["104"] = {
+    simklId: 104,
+    type: "show",
+    title: "On Hold Show",
+    year: 2023,
+    status: "hold",
+    userRating: null,
+    watchedAt: "2026-09-01T00:00:00Z",
+    ids: { simkl: 104, imdb: "tt0104" },
+  };
+  // 5) Anime franchise: S1 completed + S2 watching -> franchise imdb favors watching, kitsu:1 favors completed
+  c.items["105"] = {
+    simklId: 105,
+    type: "anime",
+    animeType: "tv",
+    title: "Anime S1",
+    year: 2022,
+    status: "completed",
+    userRating: null,
+    watchedAt: "2025-01-01T00:00:00Z",
+    ids: { simkl: 105, imdb: "tt0105", kitsu: 5001 },
+  };
+  c.items["106"] = {
+    simklId: 106,
+    type: "anime",
+    animeType: "tv",
+    title: "Anime S2",
+    year: 2025,
+    status: "watching",
+    userRating: null,
+    watchedAt: "2026-10-07T00:00:00Z",
+    nextToWatch: "S02E02",
+    totalEpisodesCount: 12,
+    notAiredEpisodesCount: 0,
+    watchedEpisodesCount: 1,
+    ids: { simkl: 106, imdb: "tt0105", kitsu: 5002 },
+  };
+  c.lastSync = "2026-10-07T00:00:00Z";
+  c.lastWatchingRefresh = "2020-01-01T00:00:00Z";
+  for (const item of Object.values(c.items) as any[]) {
+    store.indexItem(c, item, item.ids);
+  }
+  store.saveLocalCache(c);
+
+  assert.deepEqual(store.getSimklSeriesBadge("tt0101"), { kind: "completed" });
+  assert.deepEqual(store.getSimklSeriesBadge("tt0102"), { kind: "caught_up" });
+  assert.deepEqual(store.getSimklSeriesBadge("tt0103"), { kind: "watching", remaining: 3 });
+  assert.equal(store.getSimklSeriesBadge("tt0104"), null);
+  assert.deepEqual(store.getSimklSeriesBadge("kitsu:5001"), { kind: "completed" });
+  assert.deepEqual(store.getSimklSeriesBadge("kitsu:5002"), { kind: "watching", remaining: 11 });
+  assert.deepEqual(store.getSimklSeriesBadge("tt0105"), { kind: "watching", remaining: 11 });
+
+  // Optimistic local episode mark/unmark transitions watching <-> caught_up
+  targets.addCachedEpisodesByTarget({ imdb: "tt0103" }, 2, [3, 4, 5], 3000);
+  assert.deepEqual(store.getSimklSeriesBadge("tt0103"), { kind: "caught_up" });
+  targets.removeCachedEpisodesByTarget({ imdb: "tt0103" }, 2, [5]);
+  assert.deepEqual(store.getSimklSeriesBadge("tt0103"), { kind: "watching", remaining: 1 });
+
+  // 6h lightweight watching refresh updates caught_up -> watching even when activities.all matches
+  const requests: string[] = [];
+  const sessionObj = { accessToken: "tok", username: "u1" };
+  const sync = compile("src/lib/simkl/activities/sync.ts", {
+    "../session": { getSession: () => sessionObj },
+    "@/lib/active-profile-id": { activeProfileId: () => "u1" },
+    "./gate": gateMod,
+    "./targets": targets,
+    "./store": store,
+    "../client": {
+      simklRequest: async (path: string) => {
+        requests.push(path);
+        if (path === "/sync/activities") return { all: "2026-10-07T00:00:00Z" };
+        if (path.startsWith("/sync/all-items/shows/watching")) {
+          return {
+            shows: [
+              {
+                status: "watching",
+                next_to_watch: "S01E11",
+                total_episodes_count: 12,
+                not_aired_episodes_count: 1,
+                watched_episodes_count: 10,
+                show: { title: "Caught Up Show", year: 2024, ids: { simkl: 102, imdb: "tt0102" } },
+              },
+            ],
+          };
+        }
+        return { anime: [] };
+      },
+    },
+  });
+  await sync.syncWatchlistCache();
+  assert.ok(requests.some((p) => p.includes("/sync/all-items/shows/watching")));
+  assert.ok(!requests.some((p) => p.includes("/sync/all-items/movies/")));
+  assert.deepEqual(store.getSimklSeriesBadge("tt0102"), { kind: "watching", remaining: 1 });
+
+  // Fresh lastWatchingRefresh (< 6h) sends zero watching list requests
+  requests.length = 0;
+  await sync.syncWatchlistCache();
+  assert.deepEqual(requests, ["/sync/activities"]);
+
+  // Add a caught-up show to verify both buckets in buildWatchingBuckets
+  const withCaughtUp = structuredClone(store.getLocalCache());
+  withCaughtUp.items["107"] = {
+    simklId: 107,
+    type: "show",
+    title: "Caught Up Show 2",
+    year: 2025,
+    status: "watching",
+    userRating: null,
+    watchedAt: "2026-10-09T00:00:00Z",
+    nextToWatch: null,
+    totalEpisodesCount: 8,
+    notAiredEpisodesCount: 2,
+    watchedEpisodesCount: 6,
+    ids: { simkl: 107, imdb: "tt0107" },
+  };
+  store.saveLocalCache(withCaughtUp);
+
+  // buildWatchingBuckets splits unwatched vs caughtUp, excludes hold/completed, and appends local CW
+  const watchingMerge = compile("src/views/library/watching-merge.ts", {
+    "@/lib/simkl/activities": store,
+    "@/lib/stremio": { isCwMember: (i: any) => Boolean(i.state?.timeOffset) },
+    "@/lib/watched-flag": { isWatchedFlagged: (id: string) => id === "tt9998" },
+    "./shared": { parseTs: (s: string | null | undefined) => (s ? Date.parse(s) : null) },
+  });
+  const buckets = watchingMerge.buildWatchingBuckets(
+    store.getLocalCache(),
+    [
+      {
+        _id: "tt8888",
+        type: "series",
+        name: "Local Stremio Series",
+        removed: false,
+        state: { timeOffset: 100, lastWatched: "2026-10-08T00:00:00Z" },
+      },
+      {
+        _id: "tt8889",
+        type: "series",
+        name: "Unbookmarked Stremio CW Series",
+        removed: true,
+        temp: true,
+        state: { timeOffset: 120, lastWatched: "2026-10-08T01:00:00Z" },
+      },
+      {
+        _id: "tt0104",
+        type: "series",
+        name: "On Hold Duplicate",
+        removed: false,
+        state: { timeOffset: 100, lastWatched: "2026-10-08T00:00:00Z" },
+      },
+      {
+        _id: "tt9998",
+        type: "series",
+        name: "Flagged Complete Locally",
+        removed: false,
+        state: { timeOffset: 100, lastWatched: "2026-10-08T00:00:00Z" },
+      },
+    ],
+    [
+      {
+        id: "tt7777",
+        type: "series",
+        name: "Local CW Show",
+        positionMs: 50,
+        durationMs: 200,
+        t: 5000,
+      },
+    ],
+    [],
+  );
+  const unwatchedIds = buckets.unwatched.map((e: any) => e.meta.id);
+  assert.ok(unwatchedIds.includes("tt0102"));
+  assert.ok(unwatchedIds.includes("tt0103"));
+  assert.ok(unwatchedIds.includes("kitsu:5002"));
+  assert.ok(unwatchedIds.includes("tt8888"));
+  assert.ok(unwatchedIds.includes("tt8889"));
+  assert.ok(unwatchedIds.includes("tt7777"));
+  assert.ok(!unwatchedIds.includes("tt0104"));
+  assert.ok(!unwatchedIds.includes("tt9998"));
+  assert.ok(!unwatchedIds.includes("tt0107"));
+  assert.deepEqual(
+    buckets.caughtUp.map((e: any) => e.meta.id),
+    ["tt0107"],
+  );
+});
+
+test("regression: audit fixes for unmarkMetaWatched, O(1) manual episodes, updateCachedStatus, specials, not_aired null, and anime franchise summing", async () => {
+  const ls = new Map<string, string>();
+  const store = compile(
+    "src/lib/simkl/activities/store.ts",
+    {
+      "@/lib/active-profile-id": { activeProfileId: () => "u1" },
+      "@/lib/storage-recovery": { setItemWithRecovery: () => true },
+      "@/lib/idb-cache": {
+        idbCacheGet: async () => null,
+        idbCacheSet: async () => {},
+        idbCacheDelete: async () => {},
+      },
+    },
+    {
+      localStorage: {
+        getItem: (k: string) => ls.get(k) ?? null,
+        setItem: (k: string, v: string) => ls.set(k, v),
+        removeItem: (k: string) => ls.delete(k),
+      },
+    },
+  );
+  const gateMod = {
+    registerSimklUnifiedBridge: () => {},
+    subscribeActivitiesMutation: () => () => {},
+    getSimklUnifiedBridge: () => null,
+  };
+  const targets = compile("src/lib/simkl/activities/targets.ts", {
+    "./store": store,
+    "./gate": gateMod,
+  });
+
+  // I6: Franchise key sums remaining counts when two anime seasons are both watching.
+  const c = store.emptyCache();
+  c.items["301"] = {
+    simklId: 301,
+    type: "anime",
+    animeType: "tv",
+    title: "Cour 1",
+    year: 2024,
+    status: "watching",
+    userRating: null,
+    watchedAt: "2026-10-01T00:00:00Z",
+    nextToWatch: "S01E11",
+    totalEpisodesCount: 12,
+    notAiredEpisodesCount: 0,
+    watchedEpisodesCount: 10,
+    ids: { simkl: 301, imdb: "tt0300", kitsu: 3001 },
+  };
+  c.items["302"] = {
+    simklId: 302,
+    type: "anime",
+    animeType: "tv",
+    title: "Cour 2",
+    year: 2025,
+    status: "watching",
+    userRating: null,
+    watchedAt: "2026-10-05T00:00:00Z",
+    nextToWatch: "S01E02",
+    totalEpisodesCount: 12,
+    notAiredEpisodesCount: 0,
+    watchedEpisodesCount: 1,
+    ids: { simkl: 302, imdb: "tt0300", kitsu: 3002 },
+  };
+  // C3 + C4: completed show with 10 regular episodes and 10 watched
+  c.items["303"] = {
+    simklId: 303,
+    type: "show",
+    title: "Completed Show",
+    year: 2020,
+    status: "completed",
+    userRating: 9,
+    watchedAt: "2026-09-01T00:00:00Z",
+    nextToWatch: null,
+    totalEpisodesCount: 10,
+    notAiredEpisodesCount: 0,
+    watchedEpisodesCount: 10,
+    watchedEpisodes: Array.from({ length: 10 }, (_, idx) => `1:${idx + 1}`),
+    ids: { simkl: 303, imdb: "tt0303" },
+  };
+  for (const item of Object.values(c.items) as any[]) {
+    store.indexItem(c, item, item.ids);
+  }
+  store.saveLocalCache(c);
+
+  assert.deepEqual(store.getSimklSeriesBadge("tt0300"), { kind: "watching", remaining: 13 });
+
+  // C3: updateCachedStatus preserves count fields when moving to hold, clears on plantowatch.
+  targets.updateCachedStatusByTarget({ kind: "anime", ids: { simkl: 301 } }, "hold");
+  assert.equal(store.getLocalCache().items["301"].totalEpisodesCount, 12);
+  assert.equal(store.getLocalCache().items["301"].watchedEpisodesCount, 10);
+  targets.updateCachedStatusByTarget({ kind: "anime", ids: { simkl: 301 } }, "watching");
+  assert.deepEqual(store.getSimklSeriesBadge("kitsu:3001"), { kind: "watching", remaining: 2 });
+  targets.updateCachedStatusByTarget({ kind: "anime", ids: { simkl: 301 } }, "plantowatch");
+  assert.equal(store.getLocalCache().items["301"].nextToWatch, undefined);
+  assert.equal(store.getLocalCache().items["301"].watchedEpisodesCount, undefined);
+
+  // C4: Season 0 specials do not change regular episode counts or completed status, whereas
+  // unmarking 1 regular episode on a completed show downgrades it to watching with remaining: 1.
+  targets.addCachedEpisodesByTarget({ imdb: "tt0303" }, 0, [1], 4000);
+  assert.equal(store.getLocalCache().items["303"].status, "completed");
+  assert.equal(store.getLocalCache().items["303"].watchedEpisodesCount, 10);
+  targets.removeCachedEpisodesByTarget({ imdb: "tt0303" }, 0, [1]);
+  assert.equal(store.getLocalCache().items["303"].status, "completed");
+  targets.removeCachedEpisodesByTarget({ imdb: "tt0303" }, 1, [10]);
+  assert.equal(store.getLocalCache().items["303"].status, "watching");
+  assert.equal(store.getLocalCache().items["303"].nextToWatch, "S01E10");
+  assert.deepEqual(store.getSimklSeriesBadge("tt0303"), { kind: "watching", remaining: 1 });
+
+  // I5: not_aired_episodes_count: null resets stale notAiredEpisodesCount to 0.
+  const sessionObj = { accessToken: "tok", username: "u1" };
+  const sync = compile("src/lib/simkl/activities/sync.ts", {
+    "../session": { getSession: () => sessionObj },
+    "@/lib/active-profile-id": { activeProfileId: () => "u1" },
+    "./gate": gateMod,
+    "./targets": targets,
+    "./store": store,
+    "../client": {
+      simklRequest: async (path: string) => {
+        if (path === "/sync/activities") return { all: "2026-10-08T00:00:00Z" };
+        if (path.includes("date_from=")) {
+          return {
+            shows: [
+              {
+                status: "watching",
+                next_to_watch: "S01E10",
+                total_episodes_count: 10,
+                not_aired_episodes_count: null,
+                watched_episodes_count: 9,
+                show: { title: "Completed Show", ids: { simkl: 303, imdb: "tt0303" } },
+              },
+            ],
+          };
+        }
+        return {};
+      },
+    },
+  });
+  const seedForDelta = structuredClone(store.getLocalCache());
+  seedForDelta.lastSync = "2026-10-01T00:00:00Z";
+  seedForDelta.lastWatchingRefresh = new Date().toISOString();
+  seedForDelta.items["303"].notAiredEpisodesCount = 2;
+  store.saveLocalCache(seedForDelta);
+  await sync.syncWatchlistCache();
+  assert.equal(store.getLocalCache().items["303"].notAiredEpisodesCount, 0);
+
+  // C2: hasManualWatchedEpisodes reflects setManualWatched in O(1) lookup.
+  const mwLs = new Map<string, string>();
+  const manualWatched = compile(
+    "src/lib/manual-watched.ts",
+    {
+      "@/lib/stremio": {},
+      "@/lib/storage-recovery": { persistCritical: (k: string, v: string) => mwLs.set(k, v) },
+    },
+    {
+      localStorage: {
+        getItem: (k: string) => mwLs.get(k) ?? null,
+        setItem: (k: string, v: string) => mwLs.set(k, v),
+        removeItem: (k: string) => mwLs.delete(k),
+      },
+    },
+  );
+  assert.equal(manualWatched.hasManualWatchedEpisodes("tt1234"), false);
+  manualWatched.setManualWatched("tt1234", 1, 2, true);
+  assert.equal(manualWatched.hasManualWatchedEpisodes("tt1234"), true);
+  manualWatched.setManualWatched("tt1234", 1, 2, false);
+  assert.equal(manualWatched.hasManualWatchedEpisodes("tt1234"), false);
+
+  // C1: unmarkMetaWatched clears Simkl status + local cache for Simkl-completed series.
+  const simklCalls: string[] = [];
+  const markWatched = compile("src/lib/mark-watched.ts", {
+    "@/lib/cinemeta": { meta: async () => null, narrowMediaType: (t: string) => t },
+    "@/lib/playback-history": { savePlayback: () => {} },
+    "@/lib/trakt/history": { pushWatched: async () => true },
+    "@/lib/trakt/resolve": { markEpisodeWatched: async () => true },
+    "@/lib/trakt/ids": { stremioIdToTraktTarget: () => ({ ok: false }) },
+    "@/lib/trakt/session": { getSession: () => null },
+    "@/lib/active-profile-id": { activeProfileId: () => "u1" },
+    "@/lib/simkl/history": { addToHistory: async () => true },
+    "@/lib/simkl/ids": { stremioIdToSimklTarget: () => ({ ok: false }) },
+    "@/lib/simkl/list-status": {
+      clearSimklStatus: async (t: any) => {
+        simklCalls.push(`clear:${t.kind}:${t.ids.imdb}`);
+      },
+    },
+    "@/lib/simkl/session": { isAuthenticated: () => true },
+    "@/lib/simkl/activities/targets": {
+      updateCachedStatusByTarget: (t: any, status: unknown) => {
+        simklCalls.push(`cache:${t.kind}:${t.ids.imdb}:${String(status)}`);
+      },
+    },
+    "@/lib/movie-watched": { setMovieWatchedLocal: () => {} },
+    "@/lib/manual-watched": { recordManualWatchedMeta: () => {}, setManualWatchedMany: () => {} },
+    "@/lib/watched-flag": { setWatchedFlag: () => {} },
+    "@/lib/watch-events": { recordWatchEvent: () => {} },
+    "@/lib/auth": { readActiveStremioAuthKey: () => null },
+    "@/lib/stremio": { cloudWriteId: () => null },
+    "@/lib/stremio-watched-sync": { markMovieWatchedStremio: async () => {} },
+    "@/lib/stremio-episode-watched": { syncSeriesWatchedToStremio: async () => {} },
+    "@/lib/providers/tmdb/tmdb-imdb-resolve": { tmdbImdbCached: () => null },
+    "@/lib/aired": { airedOnly: (arr: unknown[]) => arr },
+  });
+  await markWatched.unmarkMetaWatched(
+    { id: "tt0303", type: "series", name: "Completed Show", videos: [] },
+    "tt0303",
+  );
+  assert.deepEqual(simklCalls, ["cache:show:tt0303:null", "clear:show:tt0303"]);
+});

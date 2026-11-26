@@ -3,6 +3,7 @@ import type { LibraryItem } from "@/lib/stremio";
 
 export type BpLibTab =
   | "library"
+  | "watching"
   | "watchlist"
   | "history"
   | "local"

@@ -5,7 +5,7 @@ import { updateCachedStatusByTarget } from "./activities/targets";
 import { getSession, subscribeSession } from "./session";
 import type { SimklTarget } from "./types";
 
-export type { SimklCacheItem, SimklCache } from "./activities/store";
+export type { SimklCacheItem, SimklCache, SimklSeriesBadgeState } from "./activities/store";
 export {
   getLocalCache,
   hydrateLocalCache,
@@ -17,6 +17,8 @@ export {
   simklItemAliasKeys,
   simklItemIsMovie,
   isSimklMovieCompleted,
+  computeSimklItemBadge,
+  getSimklSeriesBadge,
   getSimklAllWatchedIds,
   getSimklCacheCounts,
 } from "./activities/store";

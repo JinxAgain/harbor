@@ -37,6 +37,7 @@ let metaCache: Record<string, ManualWatchedMeta> | null = null;
 let dismissedCache: Set<string> | null = null;
 let unwatchedAtCache: Record<string, number> | null = null;
 let remoteCache: Set<string> | null = null;
+let watchedMetaIdsCache: { version: number; ids: Set<string> } | null = null;
 
 function activeProfileId(): string {
   try {
@@ -226,6 +227,19 @@ export function manualWatchedState(
   if (watchedSet().has(k)) return true;
   if (unwatchedSet().has(k)) return false;
   return undefined;
+}
+
+export function hasManualWatchedEpisodes(metaId: string): boolean {
+  const src = watchedSet();
+  if (!watchedMetaIdsCache || watchedMetaIdsCache.version !== version) {
+    const ids = new Set<string>();
+    for (const k of src) {
+      const sep = k.indexOf("|");
+      if (sep > 0) ids.add(k.slice(0, sep));
+    }
+    watchedMetaIdsCache = { version, ids };
+  }
+  return watchedMetaIdsCache.ids.has(metaId);
 }
 
 export function manualEpisodeKeys(metaId: string): {
@@ -471,6 +485,7 @@ if (typeof window !== "undefined") {
     dismissedCache = null;
     unwatchedAtCache = null;
     remoteCache = null;
+    watchedMetaIdsCache = null;
     version += 1;
     for (const fn of subs) fn();
   };

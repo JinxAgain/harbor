@@ -75,6 +75,10 @@ export function updateCachedStatus(
       episodeWatchedAt: existing?.episodeWatchedAt,
       tvdbEpisodes: existing?.tvdbEpisodes,
       tvdbEpisodeWatchedAt: existing?.tvdbEpisodeWatchedAt,
+      nextToWatch: status === "plantowatch" ? undefined : existing?.nextToWatch,
+      totalEpisodesCount: existing?.totalEpisodesCount,
+      notAiredEpisodesCount: existing?.notAiredEpisodesCount,
+      watchedEpisodesCount: status === "plantowatch" ? undefined : existing?.watchedEpisodesCount,
       poster: existing?.poster ?? null,
       ids: existing?.ids,
     };
@@ -134,11 +138,30 @@ export function addCachedEpisodesByTarget(
   }
 
   const set = new Set(existing.watchedEpisodes ?? []);
+  const prevSize = set.size;
   const times = { ...existing.episodeWatchedAt };
   for (const ep of episodes) {
     const key = `${season}:${ep}`;
     set.add(key);
     times[key] = watchedAtMs;
+  }
+  const addedCount = set.size - prevSize;
+  const nextWatchedCount =
+    season > 0 && addedCount > 0 && typeof existing.watchedEpisodesCount === "number"
+      ? existing.watchedEpisodesCount + addedCount
+      : undefined;
+  let nextToWatch = existing.nextToWatch;
+  if (
+    season > 0 &&
+    addedCount > 0 &&
+    nextWatchedCount != null &&
+    typeof existing.totalEpisodesCount === "number" &&
+    typeof existing.notAiredEpisodesCount === "number"
+  ) {
+    const aired = Math.max(0, existing.totalEpisodesCount - existing.notAiredEpisodesCount);
+    if (aired > 0 && nextWatchedCount >= aired) {
+      nextToWatch = null;
+    }
   }
   const iso = new Date(watchedAtMs).toISOString();
   cache.items[String(simklId)] = {
@@ -148,6 +171,8 @@ export function addCachedEpisodesByTarget(
     lastWatchedAt: iso,
     watchedEpisodes: [...set],
     episodeWatchedAt: times,
+    watchedEpisodesCount: nextWatchedCount ?? existing.watchedEpisodesCount,
+    nextToWatch,
   };
   saveLocalCache(cache);
 }
@@ -169,6 +194,14 @@ export function removeCachedEpisodesByTarget(ids: RawIds, season: number, episod
   if (!existing.watchedEpisodes && !existing.tvdbEpisodes) return;
 
   const removeKeys = new Set(episodes.map((ep) => `${season}:${ep}`));
+  const actuallyRemoved = new Set<number>();
+  for (const ep of episodes) {
+    const k = `${season}:${ep}`;
+    if (existing.watchedEpisodes?.includes(k) || existing.tvdbEpisodes?.includes(k)) {
+      actuallyRemoved.add(ep);
+    }
+  }
+  const removedCount = actuallyRemoved.size;
   const nextEpisodes = existing.watchedEpisodes
     ? existing.watchedEpisodes.filter((k) => !removeKeys.has(k))
     : undefined;
@@ -185,12 +218,21 @@ export function removeCachedEpisodesByTarget(ids: RawIds, season: number, episod
   if (nextTvdbTimes) {
     for (const k of removeKeys) delete nextTvdbTimes[k];
   }
-  // Downgrade completed shows to watching when all tracked episodes are removed so
-  // the empty-list completed fallback does not immediately re-mark all aired episodes.
+  const regularUpdate = season > 0 && removedCount > 0;
+  // Downgrade completed shows to watching when any regular episode is unmarked so the
+  // card immediately leaves completed/caught_up instead of staying green.
   const nextStatus =
-    existing.status === "completed" && (nextEpisodes?.length ?? 0) === 0
-      ? "watching"
-      : existing.status;
+    existing.status === "completed" && regularUpdate ? "watching" : existing.status;
+  const nextWatchedCount =
+    regularUpdate && typeof existing.watchedEpisodesCount === "number"
+      ? Math.max(0, existing.watchedEpisodesCount - removedCount)
+      : existing.watchedEpisodesCount;
+  const minRemovedEp =
+    actuallyRemoved.size > 0 ? Math.min(...actuallyRemoved) : Math.min(...episodes);
+  const nextToWatch =
+    regularUpdate && (existing.nextToWatch === null || existing.status === "completed")
+      ? `S${String(season).padStart(2, "0")}E${String(minRemovedEp).padStart(2, "0")}`
+      : existing.nextToWatch;
 
   cache.items[String(simklId)] = {
     ...existing,
@@ -199,6 +241,8 @@ export function removeCachedEpisodesByTarget(ids: RawIds, season: number, episod
     episodeWatchedAt: nextTimes,
     tvdbEpisodes: nextTvdbEpisodes,
     tvdbEpisodeWatchedAt: nextTvdbTimes,
+    watchedEpisodesCount: nextWatchedCount,
+    nextToWatch,
   };
   saveLocalCache(cache);
 }

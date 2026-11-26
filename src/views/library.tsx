@@ -6,6 +6,7 @@ import {
   EyeOff,
   HardDrive,
   Library,
+  Play,
   Server,
   Star,
 } from "lucide-react";
@@ -35,6 +36,7 @@ import { FavoritesTab } from "./library/favorites-tab";
 import { TabBtn, type Tab } from "./library/shared";
 import { SimklTab } from "./library/simkl-tab";
 import { TraktTab } from "./library/trakt-tab";
+import { WatchingTab } from "./library/watching-tab";
 import { WatchlistTab } from "./library/watchlist-tab";
 import { LetterboxdTab } from "./library/letterboxd-tab";
 import { MediaServersTab } from "./library/media-servers-tab";
@@ -58,6 +60,7 @@ function readSavedTab(): Tab {
     }
     if (
       v === "library" ||
+      v === "watching" ||
       v === "watchlist" ||
       v === "history" ||
       v === "local" ||
@@ -116,21 +119,23 @@ export function LibraryView({ active }: { active: boolean }) {
   useEffect(() => {
     if (!active) return;
     const label =
-      tab === "watchlist"
-        ? "Browsing their watchlist"
-        : tab === "history"
-          ? "Browsing their watch history"
-          : tab === "lists"
-            ? "Browsing their lists"
-            : tab === "trakt"
-              ? "Browsing their Trakt library"
-              : tab === "simkl"
-                ? "Browsing their Simkl library"
-                : tab === "letterboxd"
-                  ? "Browsing their Letterboxd library"
-                  : tab === "mal"
-                    ? "Browsing their MyAnimeList library"
-                    : "Browsing their Stremio library";
+      tab === "watching"
+        ? "Browsing shows they're watching"
+        : tab === "watchlist"
+          ? "Browsing their watchlist"
+          : tab === "history"
+            ? "Browsing their watch history"
+            : tab === "lists"
+              ? "Browsing their lists"
+              : tab === "trakt"
+                ? "Browsing their Trakt library"
+                : tab === "simkl"
+                  ? "Browsing their Simkl library"
+                  : tab === "letterboxd"
+                    ? "Browsing their Letterboxd library"
+                    : tab === "mal"
+                      ? "Browsing their MyAnimeList library"
+                      : "Browsing their Stremio library";
     return pushActivityHint({ details: label, state: "Library" });
   }, [active, tab]);
 
@@ -152,6 +157,7 @@ export function LibraryView({ active }: { active: boolean }) {
             lbConnected={lb.isActive}
           />
           {tab === "library" && <WatchlistTab mode="library" scrollRef={scrollRef} />}
+          {tab === "watching" && <WatchingTab scrollRef={scrollRef} />}
           {tab === "watchlist" && <WatchlistTab mode="watchlist" scrollRef={scrollRef} />}
           {tab === "history" && <HistoryTab scrollRef={scrollRef} />}
           {tab === "local" && <LocalTab scrollRef={scrollRef} />}
@@ -252,6 +258,10 @@ function Header({
         <TabBtn active={tab === "library"} onClick={() => onTab("library")}>
           <Library size={14} strokeWidth={2.2} />
           {t("Library")}
+        </TabBtn>
+        <TabBtn active={tab === "watching"} onClick={() => onTab("watching")}>
+          <Play size={14} strokeWidth={2.2} />
+          {t("Watching")}
         </TabBtn>
         <TabBtn active={tab === "watchlist"} onClick={() => onTab("watchlist")}>
           <Bookmark size={14} strokeWidth={2.2} />
