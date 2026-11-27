@@ -31,7 +31,9 @@ export function compileMpvOptions(s: Settings): string {
   const lines: string[] = [...(QUALITY_LINES[s.mpvQuality] ?? [])];
   if (s.mpvHwdec === "on") lines.push("hwdec=yes");
   else if (s.mpvHwdec === "off") lines.push("hwdec=no");
-  lines.push(...bufferMpvLines(bufferSizeFor(s)));
+  if (!s.torrentFullDownload) {
+    lines.push(...bufferMpvLines(bufferSizeFor(s)));
+  }
   if (s.mpvDownmixStereo) lines.push("audio-channels=stereo");
   if (s.audioDevice && s.audioDevice !== "auto") lines.push(`audio-device=${s.audioDevice}`);
   if (s.playerDisplayPanel === "oled" && s.playerHdrToSdr) lines.push("target-contrast=inf");
@@ -56,7 +58,8 @@ export function mergeMpvOptions(s: Settings, svpActive: boolean): string | undef
   return merged.trim() ? merged : undefined;
 }
 
-const RISKY = /^(scripts?|load-script|input-ipc-server|input-conf|input-cmdlist|ytdl-raw-options)$/i;
+const RISKY =
+  /^(scripts?|load-script|input-ipc-server|input-conf|input-cmdlist|ytdl-raw-options)$/i;
 
 export type MpvLineCheck = { valid: number; skipped: number; risky: string[] };
 

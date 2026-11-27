@@ -690,11 +690,72 @@ fn is_local_network_url(url: &str) -> bool {
     }
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim_start_matches('[').trim_end_matches(']');
+    trimmed.eq_ignore_ascii_case("localhost") || trimmed == "127.0.0.1" || trimmed == "::1"
+}
+
+fn is_p2p_engine_stream_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/stream/") else {
+        return false;
+    };
+    let mut parts = rest.split('/');
+    let Some(hash) = parts.next() else {
+        return false;
+    };
+    let Some(file_idx) = parts.next() else {
+        return false;
+    };
+    hash.len() == 40
+        && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        && !file_idx.is_empty()
+        && file_idx.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_local_transcode_proxy_path(path: &str) -> bool {
+    path.strip_prefix("/s/")
+        .is_some_and(|rest| rest.len() > 3 && rest.ends_with(".ts") && !rest.contains('/'))
+}
+
+fn needs_extended_local_timeout(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    if !is_loopback_host(host) {
+        return false;
+    }
+    if parsed.port() == Some(11470) {
+        return true;
+    }
+    let path = parsed.path();
+    is_p2p_engine_stream_path(path) || is_local_transcode_proxy_path(path)
+}
+
 fn network_timeout_for(url: &str) -> &'static str {
-    if is_local_network_url(url) {
+    // Only local P2P/transcoding servers legitimately pause long enough between
+    // piece or segment reads to warrant a 10-minute socket timeout. Third-party
+    // local HTTP proxies (e.g. debrid/cloud-drive bridges) should time out in
+    // 60s so stalled upstream connections fail and recover instead of hanging.
+    if needs_extended_local_timeout(url) {
         "600"
     } else {
         "60"
+    }
+}
+
+fn set_curl_max_retries(mpv: &Mpv) {
+    // Bundled mpv 0.41+ uses libcurl (`stream_curl`) instead of lavf for HTTP(S),
+    // so stream-lavf-o reconnect options do not apply there. Best-effort in case
+    // a platform build lacks libcurl support.
+    match mpv.set_property("curl-max-retries", "15") {
+        Ok(()) => eprintln!("[harbor::mpv] curl-max-retries set 15"),
+        Err(e) => eprintln!("[harbor::mpv] curl-max-retries rejected: {:?}", e),
     }
 }
 
@@ -1034,6 +1095,7 @@ pub async fn mpv_start(
             "stream-lavf-o",
             "reconnect=1,reconnect_delay_max=5,reconnect_on_network_error=1",
         );
+        set_curl_max_retries(&mpv);
         let _ = mpv.set_property("demuxer-lavf-o", "http_seekable=0,http_persistent=0");
         let _ = mpv.set_property("stream-buffer-size", "16MiB");
     } else {
@@ -1108,6 +1170,7 @@ pub async fn mpv_start(
             Ok(()) => eprintln!("[harbor::mpv] stream-lavf-o set {}", reconnect_opts),
             Err(e) => eprintln!("[harbor::mpv] stream-lavf-o rejected: {:?}", e),
         }
+        set_curl_max_retries(&mpv);
         let _ = mpv.set_property(
             "stream-buffer-size",
             if high_bitrate { "32MiB" } else { "16MiB" },
@@ -3675,6 +3738,49 @@ mod script_pre_init_tests {
         assert_eq!(
             join_init_only_pairs(&init_only),
             vec![("load-scripts".to_string(), "no".to_string())]
+        );
+    }
+}
+
+#[cfg(test)]
+mod network_timeout_tests {
+    use super::network_timeout_for;
+
+    #[test]
+    fn extends_timeout_for_p2p_stremio_and_transcode_proxies() {
+        assert_eq!(network_timeout_for("http://127.0.0.1:11470/stream"), "600");
+        assert_eq!(network_timeout_for("http://localhost:11470/hash/0"), "600");
+        assert_eq!(
+            network_timeout_for(
+                "http://127.0.0.1:54321/stream/670c8f21f13d1e44393c9fe10273b19494a56fe1/0"
+            ),
+            "600"
+        );
+        assert_eq!(
+            network_timeout_for("http://127.0.0.1:54321/s/abc-123.ts"),
+            "600"
+        );
+    }
+
+    #[test]
+    fn uses_standard_timeout_for_other_local_proxies_lan_and_public_streams() {
+        assert_eq!(
+            network_timeout_for(
+                "http://127.0.0.1:7000/play/670c8f21f13d1e44393c9fe10273b19494a56fe1?fileIdx=0"
+            ),
+            "60"
+        );
+        assert_eq!(
+            network_timeout_for("http://127.0.0.1:54321/s/abc-123"),
+            "60"
+        );
+        assert_eq!(
+            network_timeout_for("http://192.168.1.20:8096/Videos/1/stream"),
+            "60"
+        );
+        assert_eq!(
+            network_timeout_for("https://cdn.example.com/movie.mkv"),
+            "60"
         );
     }
 }

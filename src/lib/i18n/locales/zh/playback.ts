@@ -1070,6 +1070,8 @@ const playback: Record<string, string> = {
   "The streaming server didn't come back up.": "流媒体服务器未能恢复运行。",
   "Streaming server restarted.": "流媒体服务器已重启。",
   "Buffer size": "缓冲区大小",
+  "Download the whole file while streaming is on, so this buffer cap is ignored until you turn it off.":
+    "已开启“流式播放时下载整个文件”，在关闭该选项前将忽略此缓冲区上限设置。",
   Small: "小",
   Medium: "中",
   Adaptive: "自适应",

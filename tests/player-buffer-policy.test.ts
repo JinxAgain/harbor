@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 // @ts-expect-error Node test types are intentionally outside the browser-only tsconfig.
 import test from "node:test";
 import type { Settings } from "../src/lib/settings/types.ts";
-import { compileMpvOptions, svpMpvLines } from "../src/lib/player/mpv-tuning.ts";
+import { compileMpvOptions, mergeMpvOptions, svpMpvLines } from "../src/lib/player/mpv-tuning.ts";
 import { resolvePlaybackDownloadedFraction } from "../src/lib/player/playback-clock.ts";
 import { playbackStartupProfile } from "../src/lib/player/startup-profile.ts";
 
@@ -106,4 +106,43 @@ test("high-bitrate releases receive a distinct startup profile", () => {
   assert.equal(standard, "standard");
   assert.equal(highResolution, "high-bitrate");
   assert.equal(largeRemux, "high-bitrate");
+});
+
+test("torrentFullDownload suppresses mpvBufferSize overrides while preserving manual mpv.conf", () => {
+  const baseSettings = {
+    mpvQuality: "balanced",
+    mpvHwdec: "auto",
+    mpvBufferSize: "medium",
+    mpvBufferBoost: true,
+    mpvDownmixStereo: false,
+    audioDevice: "auto",
+    playerDisplayPanel: "standard",
+    playerHdrToSdr: true,
+    torrentFullDownload: true,
+    mpvTweaks: {},
+    mpvExtraOptions: "",
+  } as unknown as Settings;
+
+  const compiled = compileMpvOptions(baseSettings).split("\n").filter(Boolean);
+  for (const forbiddenPrefix of [
+    "cache=",
+    "cache-secs=",
+    "demuxer-max-bytes=",
+    "demuxer-max-back-bytes=",
+    "demuxer-readahead-secs=",
+    "cache-pause-initial=",
+    "cache-pause-wait=",
+  ]) {
+    assert.ok(
+      !compiled.some((line) => line.startsWith(forbiddenPrefix)),
+      `unexpected buffer cap option ${forbiddenPrefix} when torrentFullDownload is enabled`,
+    );
+  }
+
+  const withManualOverride = {
+    ...baseSettings,
+    mpvExtraOptions: "demuxer-max-bytes=2GiB\n",
+  } as unknown as Settings;
+  const merged = mergeMpvOptions(withManualOverride, false) ?? "";
+  assert.ok(merged.split("\n").includes("demuxer-max-bytes=2GiB"));
 });
