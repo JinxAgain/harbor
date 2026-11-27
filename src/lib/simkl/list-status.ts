@@ -180,6 +180,14 @@ export function buildSimklProgressFromCache(cacheObj: SimklCache | null): SimklP
   const watchedAt = new Map<string, Map<string, number>>();
   const completedSeries: LibraryItem[] = [];
 
+  const PROGRESS_STATUS_PRIORITY: Record<WatchlistStatus, number> = {
+    watching: 5,
+    hold: 4,
+    dropped: 3,
+    completed: 2,
+    plantowatch: 1,
+  };
+
   for (const item of Object.values(cacheObj.items)) {
     const isMovie = item.type === "movie" || (item.type === "anime" && item.animeType === "movie");
     const isAnime = item.type === "anime";
@@ -187,7 +195,17 @@ export function buildSimklProgressFromCache(cacheObj: SimklCache | null): SimklP
     const keys = item.ids ? idKeys(item.ids, kind) : legacyCacheKeysForItem(cacheObj, item);
     if (keys.length === 0) continue;
 
-    for (const k of keys) statuses.set(k, item.status);
+    for (const k of keys) {
+      const isNative = /^(mal|kitsu|anilist|anidb|simkl):/.test(k);
+      if (!isAnime || isNative) {
+        statuses.set(k, item.status);
+      } else {
+        const prev = statuses.get(k);
+        if (!prev || PROGRESS_STATUS_PRIORITY[item.status] > PROGRESS_STATUS_PRIORITY[prev]) {
+          statuses.set(k, item.status);
+        }
+      }
+    }
 
     if (!isMovie && item.status !== "plantowatch") {
       const eps = new Set(item.watchedEpisodes ?? []);
@@ -536,24 +554,21 @@ export async function setSimklStatus(
 export async function clearSimklStatus(target: SimklTarget): Promise<void> {
   const ids = simklTargetIds(target);
   const bucket = target.kind === "movie" ? "movies" : "shows";
-  resetActivitiesGate?.({
-    kind: "remove-target",
-    ids: (ids ?? target) as Record<string, unknown>,
-    targetKind: target.kind,
-  });
   await simklRequest("/sync/history/remove", { method: "POST", body: { [bucket]: [{ ids }] } });
   resetActivitiesGate?.({
     kind: "remove-target",
     ids: (ids ?? target) as Record<string, unknown>,
     targetKind: target.kind,
   });
-  const data = await loadData().catch(() => null);
-  if (data) {
-    for (const k of targetKeys(target)) {
-      data.statuses.delete(k);
-      data.watched.delete(k);
-      data.watchedAt.delete(k);
+  if (!getSimklUnifiedBridge?.()) {
+    const data = await loadData().catch(() => null);
+    if (data) {
+      for (const k of targetKeys(target)) {
+        data.statuses.delete(k);
+        data.watched.delete(k);
+        data.watchedAt.delete(k);
+      }
+      rememberSimklWatched(data.watched);
     }
-    if (!getSimklUnifiedBridge?.()) rememberSimklWatched(data.watched);
   }
 }

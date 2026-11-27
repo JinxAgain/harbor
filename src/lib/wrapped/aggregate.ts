@@ -26,7 +26,15 @@ export function aggregateWrapped(
   for (const e of sorted) {
     const t = byId.get(e.id);
     if (t) t.count += 1;
-    else byId.set(e.id, { title: e.title, count: 1, imdb: e.imdb, id: e.id, type: e.type });
+    else
+      byId.set(e.id, {
+        title: e.title,
+        count: 1,
+        imdb: e.imdb,
+        id: e.id,
+        type: e.type,
+        ...(e.isMovie ? { isMovie: true } : {}),
+      });
     const dk = dayKey(e.watchedAt);
     byDay.set(dk, (byDay.get(dk) ?? 0) + 1);
     if (e.type === "movie") {

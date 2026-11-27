@@ -41,10 +41,12 @@ function fixture() {
         phase: "idle",
         syncing: false,
         lastSync: null,
+        lastSyncedAt: null,
         counts: { movies: 0, shows: 0, anime: 0, total: 0 },
         error: null,
       }),
       hydrateLocalCache: async () => null,
+      resetSyncState: () => {},
       subscribeSimklSyncState: () => () => {},
       syncWatchlistCache: async () => null,
     },
@@ -54,7 +56,10 @@ function fixture() {
         subscribers.add(fn);
         return () => subscribers.delete(fn);
       },
-      setSession: () => {},
+      setSession: (next: object | null) => {
+        session = next;
+        for (const fn of subscribers) fn();
+      },
     },
     "./device-auth": {},
     "./ids": {},
@@ -114,6 +119,18 @@ test("a disconnect before subscription cannot retain a stale connected session",
   assert.equal(f.render().isConnected, true);
   f.change(null);
   f.mount();
+  assert.equal(f.render().isConnected, false);
+  f.unmount();
+});
+
+test("disconnect clears active session via setSession(null)", () => {
+  const f = fixture();
+  assert.equal(f.render().isConnected, false);
+  f.mount();
+  f.change({ username: "fixture" });
+  const ctx = f.render();
+  assert.equal(ctx.isConnected, true);
+  ctx.disconnect();
   assert.equal(f.render().isConnected, false);
   f.unmount();
 });

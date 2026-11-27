@@ -44,21 +44,51 @@ test("computeSimklAnimeWatched expands status === 'completed' to all aired episo
 });
 
 test("resolveSimklAnimeShowIds resolves kitsu and mal IDs for anime", async () => {
-  const ids = await resolveSimklAnimeShowIds("kitsu:47640");
-  assert.ok(ids);
-  assert.equal(ids.kitsu, 47640);
-  assert.equal(ids.mal, 51191);
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL) => {
+    const href = String(url);
+    if (href.includes("relations.yuna.moe")) {
+      return new Response(
+        JSON.stringify({ kitsu: 47640, mal: 51191, anilist: 147103, anidb: 17309 }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+  try {
+    const ids = await resolveSimklAnimeShowIds("kitsu:47640");
+    assert.ok(ids);
+    assert.equal(ids.kitsu, 47640);
+    assert.equal(ids.mal, 51191);
 
-  const nonAnime = await resolveSimklAnimeShowIds("tt0903747");
-  assert.ok(nonAnime);
-  assert.equal(nonAnime.imdb, "tt0903747");
+    const nonAnime = await resolveSimklAnimeShowIds("tt0903747");
+    assert.ok(nonAnime);
+    assert.equal(nonAnime.imdb, "tt0903747");
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
 });
 
 test("resolveAnimeAliasKeys collects cross-provider candidate keys", async () => {
-  const keys = await resolveAnimeAliasKeys("kitsu:47640", "tt0388629");
-  assert.ok(keys.includes("kitsu:47640"));
-  assert.ok(keys.includes("mal:51191"));
-  assert.ok(keys.includes("tt0388629"));
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL) => {
+    const href = String(url);
+    if (href.includes("relations.yuna.moe")) {
+      return new Response(
+        JSON.stringify({ kitsu: 47640, mal: 51191, anilist: 147103, anidb: 17309 }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+  try {
+    const keys = await resolveAnimeAliasKeys("kitsu:47640", "tt0388629");
+    assert.ok(keys.includes("kitsu:47640"));
+    assert.ok(keys.includes("mal:51191"));
+    assert.ok(keys.includes("tt0388629"));
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
 });
 
 test("syncSimklWatchedMany groups episodes by season and calls Simkl history dispatchers", async () => {

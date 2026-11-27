@@ -114,8 +114,7 @@ import {
 import { getLocalCache, subscribeSimklCache } from "@/lib/simkl/activities";
 import {
   buildSimklProgressFromCache,
-  loadSimklWatchedMap,
-  loadSimklStatusMap,
+  loadSimklProgress,
   simklWatchedForId,
   statusForId,
   type WatchlistStatus,
@@ -581,14 +580,12 @@ export function AnimeView({ active = true }: { active?: boolean }) {
       setSimklWatchedMap(progress.watched);
       setSimklStatusMap(progress.statuses);
     }
-    loadSimklWatchedMap()
-      .then((m) => {
-        if (!cancelled) setSimklWatchedMap(m);
-      })
-      .catch(() => {});
-    loadSimklStatusMap()
-      .then((m) => {
-        if (!cancelled) setSimklStatusMap(m);
+    loadSimklProgress()
+      .then((progress) => {
+        if (!cancelled) {
+          setSimklWatchedMap(progress.watched);
+          setSimklStatusMap(progress.statuses);
+        }
       })
       .catch(() => {});
     const unsub = subscribeSimklCache(() => {

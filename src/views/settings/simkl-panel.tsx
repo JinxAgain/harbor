@@ -15,7 +15,7 @@ import {
   type SimklSyncPhase,
 } from "@/lib/simkl/activities";
 import { fetchSimklAvatar } from "@/lib/simkl/profile";
-import { useSimkl } from "@/lib/simkl/provider";
+import { useSimkl, useSimklSyncState } from "@/lib/simkl/provider";
 import { useT } from "@/lib/i18n";
 import { Section, ToggleRow } from "./shared";
 import { ModalButton, ROW_DESC, SettingGroup, SettingRow, SettingsModal } from "./kit";
@@ -51,19 +51,42 @@ function syncPhaseLabel(
   }
 }
 
+function formatSyncError(
+  t: (k: string, vars?: Record<string, string | number>) => string,
+  raw: string,
+): string {
+  if (/401/.test(raw)) return t("Simkl session expired. Reconnect your account.");
+  if (/412|429/.test(raw)) return t("Simkl rate limit reached. Please try again shortly.");
+  if (/5\d\d/.test(raw)) return t("Simkl service is temporarily unavailable.");
+  return t("Could not sync with Simkl. Check your connection and try again.");
+}
+
 export function SimklPanel() {
   const t = useT();
-  const { isConnected, username, disconnect, syncState, syncNow, forceFullResync } = useSimkl();
+  const { isConnected, username, disconnect, syncNow, forceFullResync } = useSimkl();
+  const syncState = useSimklSyncState();
   const { settings, update } = useSettings();
   const { activeProfile, updateProfile } = useProfiles();
   const [modalOpen, setModalOpen] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [simklAvatar, setSimklAvatar] = useState<string | null>(null);
+  const [activeAction, setActiveAction] = useState<"sync" | "full" | null>(null);
   useSyncExternalStore(subscribeSimklCache, getSimklCacheVersion, getSimklCacheVersion);
+  useEffect(() => {
+    if (!syncState.syncing) setActiveAction(null);
+  }, [syncState.syncing]);
   const cached = getLocalCache();
   const counts = cached ? getSimklCacheCounts(cached) : syncState.counts;
-  const lastSyncIso = cached?.lastSync ?? syncState.lastSync ?? null;
-  const lastSyncLabel = lastSyncIso ? new Date(lastSyncIso).toLocaleString() : t("Never");
+  const lastSyncIso =
+    syncState.lastSyncedAt ??
+    cached?.lastSyncedAt ??
+    cached?.lastSync ??
+    syncState.lastSync ??
+    null;
+  const parsedSyncMs = lastSyncIso ? Date.parse(lastSyncIso) : NaN;
+  const lastSyncLabel = Number.isFinite(parsedSyncMs)
+    ? new Date(parsedSyncMs).toLocaleString()
+    : t("Never");
 
   useEffect(() => {
     if (!isConnected) {
@@ -200,45 +223,65 @@ export function SimklPanel() {
             </SettingRow>
 
             <SettingRow
-              icon={<RefreshCw size={20} strokeWidth={2.1} />}
+              icon={<RefreshCw size={20} strokeWidth={2.1} aria-hidden="true" />}
               label={t("Library Sync")}
               desc={
-                syncState.syncing
-                  ? syncPhaseLabel(t, syncState.phase)
-                  : t(
-                      "{total} items ({movies} movies · {shows} shows · {anime} anime) · Last sync: {time}",
-                      {
-                        total: counts.total,
-                        movies: counts.movies,
-                        shows: counts.shows,
-                        anime: counts.anime,
-                        time: lastSyncLabel,
-                      },
-                    )
+                <span aria-live="polite">
+                  {syncState.syncing
+                    ? syncPhaseLabel(t, syncState.phase)
+                    : t(
+                        "{total} items ({movies} movies · {shows} shows · {anime} anime) · Last sync: {time}",
+                        {
+                          total: counts.total,
+                          movies: counts.movies,
+                          shows: counts.shows,
+                          anime: counts.anime,
+                          time: lastSyncLabel,
+                        },
+                      )}
+                </span>
               }
               warn={
-                syncState.error ? t("Last sync error: {err}", { err: syncState.error }) : undefined
+                syncState.error
+                  ? t("Last sync error: {err}", { err: formatSyncError(t, syncState.error) })
+                  : undefined
               }
             >
               <div className="flex flex-wrap items-center gap-2">
                 <SButton
                   variant="secondary"
-                  disabled={syncState.syncing}
-                  onClick={() => void syncNow().catch(() => {})}
+                  aria-disabled={syncState.syncing}
+                  className={syncState.syncing ? "cursor-not-allowed opacity-60" : undefined}
+                  onClick={() => {
+                    if (syncState.syncing) return;
+                    setActiveAction("sync");
+                    void syncNow().catch(() => {});
+                  }}
                 >
                   <RefreshCw
                     size={15}
                     strokeWidth={2.2}
-                    className={syncState.syncing ? "animate-spin" : ""}
+                    aria-hidden="true"
+                    className={syncState.syncing && activeAction !== "full" ? "animate-spin" : ""}
                   />
                   {t("Sync now")}
                 </SButton>
                 <SButton
                   variant="secondary"
-                  disabled={syncState.syncing}
-                  onClick={() => void forceFullResync().catch(() => {})}
+                  aria-disabled={syncState.syncing}
+                  className={syncState.syncing ? "cursor-not-allowed opacity-60" : undefined}
+                  onClick={() => {
+                    if (syncState.syncing) return;
+                    setActiveAction("full");
+                    void forceFullResync().catch(() => {});
+                  }}
                 >
-                  <RotateCw size={15} strokeWidth={2.2} />
+                  <RotateCw
+                    size={15}
+                    strokeWidth={2.2}
+                    aria-hidden="true"
+                    className={syncState.syncing && activeAction === "full" ? "animate-spin" : ""}
+                  />
                   {t("Full resync")}
                 </SButton>
               </div>

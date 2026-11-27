@@ -21,14 +21,15 @@ export async function buildSimklHomeRows(settings: Settings): Promise<HomeRow[]>
 
   const tmdbKey = settings.tmdbKey;
   await hydrateLocalCache().catch(() => null);
-  const cache = getLocalCache();
-  const upcomingShows = cache ? await computeUpNextShows(cache) : [];
 
   const [plan, watching, trendingItems] = await Promise.all([
     fetchWatchlist().catch(() => []),
     fetchWatchingItems().catch(() => []),
     fetchSimklTrending().catch(() => []),
   ]);
+
+  const cache = getLocalCache();
+  const upcomingShows = cache ? await computeUpNextShows(cache) : [];
 
   const isAnimeType = (it: SimklItem) =>
     it.ids.mal != null || it.ids.anidb != null || it.ids.kitsu != null;

@@ -20,11 +20,11 @@ export function TrackerProfileBridge() {
       return;
     }
     resetTrakt();
-    resetSimkl();
     resetAnilist();
     resetMal();
     resetSimklSyncState();
     resetSimklCache();
+    resetSimkl();
     resetAnilistSync();
     resetAnilistLists();
     resetMalSync();

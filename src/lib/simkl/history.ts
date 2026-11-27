@@ -180,10 +180,14 @@ export function buildSimklHistoryFromCache(cache: SimklCache | null): SimklHisto
   }
 
   out.sort((a, b) => {
-    if (!a.watchedAt && !b.watchedAt) return 0;
-    if (!a.watchedAt) return 1;
-    if (!b.watchedAt) return -1;
-    return b.watchedAt.localeCompare(a.watchedAt);
+    const aMs = a.watchedAt ? Date.parse(a.watchedAt) : NaN;
+    const bMs = b.watchedAt ? Date.parse(b.watchedAt) : NaN;
+    const aValid = Number.isFinite(aMs);
+    const bValid = Number.isFinite(bMs);
+    if (!aValid && !bValid) return 0;
+    if (!aValid) return 1;
+    if (!bValid) return -1;
+    return bMs - aMs;
   });
   return out;
 }
@@ -321,13 +325,14 @@ async function postHistory(target: SimklTarget): Promise<boolean> {
       }
       return ok;
     }
-    if (target.kind === "episode") {
+    if (target.kind === "episode" || target.kind === "anime-episode") {
+      const showIds = target.kind === "episode" ? target.show.ids : target.anime.ids;
       const r = await simklRequest<HistoryWriteResult>("/sync/history", {
         method: "POST",
         body: {
           shows: [
             {
-              ids: target.show.ids,
+              ids: showIds,
               seasons: [
                 {
                   number: target.season,
@@ -341,7 +346,7 @@ async function postHistory(target: SimklTarget): Promise<boolean> {
       const ok = isConfirmedEpisodes(r, 1);
       if (ok) {
         getSimklUnifiedBridge?.()?.onAddEpisodes?.(
-          target.show.ids as Record<string, unknown>,
+          showIds as Record<string, unknown>,
           target.season,
           [target.number],
         );
@@ -359,7 +364,7 @@ async function postHistory(target: SimklTarget): Promise<boolean> {
     if (ok) {
       resetActivitiesGate?.({
         kind: "set-status",
-        targetKind: target.kind === "anime" || target.kind === "anime-episode" ? "anime" : "show",
+        targetKind: target.kind === "anime" ? "anime" : "show",
         ids: showIds as Record<string, unknown>,
         status: "completed",
       });
@@ -438,13 +443,6 @@ export async function unmarkEpisodesWatched(
 ): Promise<boolean> {
   if (episodes.length === 0) return false;
   try {
-    invalidateHistoryCache();
-    resetActivitiesGate?.({
-      kind: "remove-episodes",
-      ids: show as Record<string, unknown>,
-      season,
-      episodes,
-    });
     await simklRequest("/sync/history/remove", {
       method: "POST",
       body: {
@@ -455,6 +453,13 @@ export async function unmarkEpisodesWatched(
           },
         ],
       },
+    });
+    invalidateHistoryCache();
+    resetActivitiesGate?.({
+      kind: "remove-episodes",
+      ids: show as Record<string, unknown>,
+      season,
+      episodes,
     });
     return true;
   } catch {

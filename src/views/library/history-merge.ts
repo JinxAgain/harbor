@@ -162,6 +162,8 @@ export function mergeHistory(
         const nextEpisode = simklNewer
           ? (h.number ?? existing.episode)
           : (existing.episode ?? h.number);
+        const sameEpisode = nextSeason === existing.season && nextEpisode === existing.episode;
+        const resetProgress = simklNewer && !keepInProgress;
         out.set(matchedSlot, {
           ...existing,
           meta: {
@@ -171,6 +173,10 @@ export function mergeHistory(
           },
           season: nextSeason,
           episode: nextEpisode,
+          progress: resetProgress ? 0 : existing.progress,
+          durationMs: resetProgress ? 0 : existing.durationMs,
+          timeOffsetMs: resetProgress ? 0 : existing.timeOffsetMs,
+          item: resetProgress && !sameEpisode ? undefined : existing.item,
           watched: keepInProgress ? false : true,
           watchedAt: bestWatchedAt,
           date: bestDate,

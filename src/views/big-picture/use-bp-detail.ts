@@ -9,6 +9,7 @@ import { tmdbCollection } from "@/lib/providers/tmdb/tmdb-collection";
 import { tmdbWatchProviders, type WatchProvider } from "@/lib/providers/tmdb/tmdb-watch";
 import { readBpMeta } from "./bp-focus-meta";
 import { parseBpMetaId as parseId } from "./bp-logic";
+import { resolveSimklDetailId } from "@/lib/simkl/resolve-detail-id";
 
 export { parseBpMetaId } from "./bp-logic";
 
@@ -49,10 +50,19 @@ export function useBpDetail(metaId: string): BpDetailData {
     if (base?.id === id) setMeta(base);
 
     (async () => {
-      const fullP = resolveMeta(authKey, type, id).catch(() => null);
-      const richP = tmdbDetails(settings.tmdbKey, start).catch(() => null);
+      const effectiveId = id.startsWith("simkl:")
+        ? ((await resolveSimklDetailId(id, type).catch(() => null)) ?? id)
+        : id;
+      if (!alive) return;
+      const effectiveStart: Meta =
+        effectiveId !== id ? { ...start, id: effectiveId } : start;
+      if (effectiveId !== id) {
+        setMeta((prev) => ({ ...(prev ?? effectiveStart), id: effectiveId }));
+      }
+      const fullP = resolveMeta(authKey, type, effectiveId).catch(() => null);
+      const richP = tmdbDetails(settings.tmdbKey, effectiveStart).catch(() => null);
       void fullP.then((m) => {
-        if (alive && m) setMeta((prev) => ({ ...(prev ?? start), ...m }));
+        if (alive && m) setMeta((prev) => ({ ...(prev ?? effectiveStart), ...m }));
       });
       void richP.then((d) => {
         if (alive && d) setDetail(d);
@@ -74,11 +84,11 @@ export function useBpDetail(metaId: string): BpDetailData {
 
       const needsEpisodes = type === "series" && (full?.videos?.length ?? 0) === 0;
       const imdbId = rich?.imdbId;
-      if (needsEpisodes && imdbId && imdbId !== id) {
+      if (needsEpisodes && imdbId && imdbId !== effectiveId) {
         const viaImdb = await resolveMeta(authKey, type, imdbId).catch(() => null);
         if (!alive) return;
         if (viaImdb?.videos?.length) {
-          setMeta((prev) => ({ ...(prev ?? start), videos: viaImdb.videos }));
+          setMeta((prev) => ({ ...(prev ?? effectiveStart), videos: viaImdb.videos }));
         }
       }
 

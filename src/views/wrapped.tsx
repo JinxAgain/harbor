@@ -34,7 +34,7 @@ export function WrappedView({ active }: { active: boolean }) {
   const loadedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const loadKey = `${profileId}:${traktConnected}:${simklConnected}`;
+    const loadKey = `${profileId}:${traktConnected}:${simklConnected}:${settings.tmdbKey}`;
     if (!active || loadedKeyRef.current === loadKey) return;
     let cancelled = false;
     setLoading(true);
@@ -48,7 +48,9 @@ export function WrappedView({ active }: { active: boolean }) {
             ? aggregateWrapped(events, source, null)
             : yearStats;
         if (cancelled) return;
-        loadedKeyRef.current = loadKey;
+        if (resolved.source !== "empty") {
+          loadedKeyRef.current = loadKey;
+        }
         setStats(resolved);
         if (resolved.source !== "empty" && resolved.topTitles.length > 0) {
           void enrichTopTitles(resolved.topTitles, settings.tmdbKey).then(
@@ -76,11 +78,16 @@ export function WrappedView({ active }: { active: boolean }) {
     return () => {
       cancelled = true;
     };
-  }, [active, profileId, traktConnected, simklConnected]);
+  }, [active, profileId, traktConnected, simklConnected, settings.tmdbKey]);
 
   const back = () => (canGoBack ? goBack() : setView("library"));
   const openTitle = (tt: TopTitle) =>
-    openMeta({ id: tt.id, type: tt.type, name: tt.title, poster: stats?.posters[tt.id] });
+    openMeta({
+      id: tt.id,
+      type: tt.isMovie ? "movie" : tt.type,
+      name: tt.title,
+      poster: stats?.posters[tt.id],
+    });
 
   return (
     <main className="h-full w-full overflow-y-auto bg-canvas px-5 pb-28 pt-24 sm:px-8 lg:px-12 lg:pt-28">

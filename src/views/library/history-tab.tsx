@@ -9,7 +9,7 @@ import {
   fetchWatchedHistory as fetchSimklHistory,
   type SimklHistoryItem,
 } from "@/lib/simkl/history";
-import { useSimkl } from "@/lib/simkl/provider";
+import { useSimkl, useSimklSyncState } from "@/lib/simkl/provider";
 import { fetchWatchedHistory, type HistoryItem } from "@/lib/trakt/history";
 import { useTrakt } from "@/lib/trakt/provider";
 import { useSettings } from "@/lib/settings";
@@ -37,11 +37,8 @@ export function HistoryTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | 
   const { authKey } = useAuth();
   const { settings } = useSettings();
   const { isConnected: traktConnected } = useTrakt();
-  const {
-    isConnected: simklConnected,
-    syncState: simklSyncState,
-    syncNow: syncSimklNow,
-  } = useSimkl();
+  const { isConnected: simklConnected, syncNow: syncSimklNow } = useSimkl();
+  const simklSyncState = useSimklSyncState();
   const [stremio, setStremio] = useState<LibraryItem[]>([]);
   const [trakt, setTrakt] = useState<HistoryItem[]>([]);
   const [simkl, setSimkl] = useState<SimklHistoryItem[]>([]);
@@ -129,28 +126,31 @@ export function HistoryTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | 
       return true;
     };
 
-    if (!syncFromMemory()) {
+    const hydrated = syncFromMemory();
+    if (!hydrated) {
       setSimklStatus("loading");
       void hydrateLocalCache()
-        .then((hydrated) => {
-          if (cancelled || !hydrated) return;
-          setSimkl(buildSimklHistoryFromCache(hydrated));
+        .then((next) => {
+          if (cancelled || !next) return;
+          setSimkl(buildSimklHistoryFromCache(next));
           setSimklStatus("ready");
         })
         .catch(() => {});
     }
 
-    // Pull once on mount or explicit refresh; cache subscriber reads purely from memory.
-    fetchSimklHistory()
-      .then((items) => {
-        if (!cancelled) {
-          setSimkl(items);
-          setSimklStatus("ready");
-        }
-      })
-      .catch(() => {
-        if (!cancelled && !getLocalCache()) setSimklStatus("idle");
-      });
+    const cachedAtMount = getLocalCache();
+    if (!cachedAtMount?.lastSync || reloadKey > 0) {
+      fetchSimklHistory()
+        .then((items) => {
+          if (!cancelled) {
+            setSimkl(items);
+            setSimklStatus("ready");
+          }
+        })
+        .catch(() => {
+          if (!cancelled && !getLocalCache()) setSimklStatus("error");
+        });
+    }
 
     const unsub = subscribeSimklCache(() => {
       if (cancelled) return;
@@ -179,12 +179,16 @@ export function HistoryTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | 
   const [view, setView] = useState<HistoryView>(() =>
     localStorage.getItem("harbor.history.view") === "episodes" ? "episodes" : "posters",
   );
-  const setViewPersist = useCallback((next: HistoryView) => {
-    setView(next);
-    try {
-      localStorage.setItem("harbor.history.view", next);
-    } catch {}
-  }, []);
+  const setViewPersist = useCallback(
+    (next: HistoryView) => {
+      setView(next);
+      scrollRef?.current?.scrollTo({ top: 0 });
+      try {
+        localStorage.setItem("harbor.history.view", next);
+      } catch {}
+    },
+    [scrollRef],
+  );
   const counts = useMemo(() => countByType(merged), [merged]);
   const visible = useMemo(() => applyFilter(merged, type, query), [merged, type, query]);
   useReportFeatured(useMemo(() => visible.map((v) => v.meta), [visible]));
@@ -194,7 +198,12 @@ export function HistoryTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | 
       return [
         {
           label: "Everything",
-          items: [...visible].sort((a, b) => (b.date ?? -Infinity) - (a.date ?? -Infinity)),
+          items: [...visible].sort((a, b) => {
+            if (a.date == null && b.date == null) return 0;
+            if (a.date == null) return 1;
+            if (b.date == null) return -1;
+            return b.date - a.date;
+          }),
         },
       ];
     }

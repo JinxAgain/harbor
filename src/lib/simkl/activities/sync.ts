@@ -6,6 +6,7 @@ import { registerSimklUnifiedBridge, subscribeActivitiesMutation } from "./gate"
 import {
   emptyCache,
   getLocalCache,
+  getMutatedSimklIdsSince,
   getSimklCacheCounts,
   getSimklCacheVersion,
   hydrateLocalCache,
@@ -14,6 +15,7 @@ import {
   saveLocalCache,
   SIMKL_CACHE_SCHEMA_VERSION,
   simklItemAliasKeys,
+  simklItemIsMovie,
   type RawIds,
   type SimklCache,
   type SimklCacheItem,
@@ -35,6 +37,7 @@ export type SimklSyncState = {
   phase: SimklSyncPhase;
   syncing: boolean;
   lastSync: string | null;
+  lastSyncedAt: string | null;
   counts: { movies: number; shows: number; anime: number; total: number };
   error: string | null;
 };
@@ -100,6 +103,7 @@ let syncState: SimklSyncState = {
   phase: "idle",
   syncing: false,
   lastSync: null,
+  lastSyncedAt: null,
   counts: { movies: 0, shows: 0, anime: 0, total: 0 },
   error: null,
 };
@@ -123,6 +127,7 @@ export function resetSyncState(): void {
     phase: "idle",
     syncing: false,
     lastSync: null,
+    lastSyncedAt: null,
     counts: { movies: 0, shows: 0, anime: 0, total: 0 },
     error: null,
   };
@@ -147,9 +152,21 @@ function isStatus(s: string | undefined): s is WatchlistStatus {
 }
 
 function getLatestTimestamp(...dates: Array<string | null | undefined>): string | null {
-  const valid = dates.filter(Boolean) as string[];
-  if (valid.length === 0) return null;
-  return valid.reduce((latest, current) => (current > latest ? current : latest));
+  let latest: string | null = null;
+  let latestMs = -Infinity;
+  for (const current of dates) {
+    if (!current) continue;
+    const ms = Date.parse(current);
+    if (Number.isFinite(ms)) {
+      if (ms > latestMs) {
+        latestMs = ms;
+        latest = current;
+      }
+    } else if (latest === null || current > latest) {
+      latest = current;
+    }
+  }
+  return latest;
 }
 
 function parseAndMergeEntry(cache: SimklCache, entry: RawEntry, type: "movie" | "show" | "anime") {
@@ -212,6 +229,10 @@ function parseAndMergeEntry(cache: SimklCache, entry: RawEntry, type: "movie" | 
   }
 
   const existing = cache.items[simklIdStr];
+  const orphanRating = existing == null ? cache.orphanRatings?.[simklIdStr] : undefined;
+  if (orphanRating !== undefined && cache.orphanRatings) {
+    delete cache.orphanRatings[simklIdStr];
+  }
   const clearedByPlanToWatch = status === "plantowatch" && !entry.seasons;
   const lastWatchedAt = entry.last_watched_at ?? existing?.lastWatchedAt ?? null;
   const addedAt = entry.added_to_watchlist_at ?? existing?.addedAt ?? null;
@@ -222,7 +243,7 @@ function parseAndMergeEntry(cache: SimklCache, entry: RawEntry, type: "movie" | 
     title: node.title ?? existing?.title ?? "",
     year: node.year ?? existing?.year ?? null,
     status,
-    userRating: hasRatingField ? userRating : (existing?.userRating ?? null),
+    userRating: hasRatingField ? userRating : (existing?.userRating ?? orphanRating ?? null),
     watchedAt: entry.last_watched_at ?? entry.added_to_watchlist_at ?? existing?.watchedAt ?? null,
     lastWatchedAt,
     addedAt,
@@ -288,17 +309,9 @@ function mergeRatings(cache: SimklCache, ratings: RawRatingsResponse) {
       if (existing) {
         existing.userRating = score;
       } else if (score != null) {
-        const item: SimklCacheItem = {
-          simklId,
-          type,
-          title: "",
-          year: null,
-          status: "completed",
-          userRating: score,
-          watchedAt: null,
-        };
-        cache.items[simklIdStr] = item;
-        indexItem(cache, item, node.ids);
+        (cache.orphanRatings ??= {})[simklIdStr] = score;
+      } else if (cache.orphanRatings) {
+        delete cache.orphanRatings[simklIdStr];
       }
     }
   };
@@ -347,13 +360,24 @@ async function pullFullType(kind: "shows" | "movies" | "anime"): Promise<RawAllI
       });
     });
   }
+  if (kind === "movies") {
+    return simklRequest<RawAllItems>("/sync/all-items/movies/all?extended=full").catch((err) => {
+      if (isHttp400(err)) {
+        return simklRequest<RawAllItems>("/sync/all-items/movies/all");
+      }
+      throw err;
+    });
+  }
   return simklRequest<RawAllItems>(
-    `/sync/all-items/${kind}/all?extended=full&episode_watched_at=yes&next_watch_info=yes`,
+    "/sync/all-items/shows/all?extended=full&episode_watched_at=yes&next_watch_info=yes",
   ).catch((err) => {
-    if (isHttp400(err)) {
-      return simklRequest<RawAllItems>(`/sync/all-items/${kind}/all`);
-    }
-    throw err;
+    if (!isHttp400(err)) throw err;
+    return simklRequest<RawAllItems>(
+      "/sync/all-items/shows/all?extended=full&episode_watched_at=yes",
+    ).catch((err2) => {
+      if (!isHttp400(err2)) throw err2;
+      return simklRequest<RawAllItems>("/sync/all-items/shows/all");
+    });
   });
 }
 
@@ -381,9 +405,14 @@ async function pullWatchingList(kind: "shows" | "anime"): Promise<RawAllItems> {
   });
 }
 
+function isItemMovie(item: SimklCacheItem): boolean {
+  if (typeof simklItemIsMovie === "function") return simklItemIsMovie(item);
+  return item.type === "movie" || (item.type === "anime" && item.animeType === "movie");
+}
+
 function hasWatchingSeries(cache: SimklCache): boolean {
   for (const item of Object.values(cache.items)) {
-    if (item.type !== "movie" && item.status === "watching") return true;
+    if (!isItemMovie(item) && item.status === "watching") return true;
   }
   return false;
 }
@@ -399,6 +428,19 @@ type RefreshedWatchingBatch = {
   refreshedIds: Set<number>;
   entries: Array<{ type: "show" | "anime"; entry: RawEntry }>;
 };
+
+async function pullCompletedType(kind: "shows" | "anime"): Promise<RawAllItems | null> {
+  const fullPath =
+    kind === "anime"
+      ? "/sync/all-items/anime/completed?extended=full_anime_seasons&episode_watched_at=yes"
+      : "/sync/all-items/shows/completed?extended=full&episode_watched_at=yes";
+  return simklRequest<RawAllItems>(fullPath)
+    .catch((err) => {
+      if (!isHttp400(err)) throw err;
+      return simklRequest<RawAllItems>(`/sync/all-items/${kind}/completed`);
+    })
+    .catch(() => null);
+}
 
 async function refreshWatchingProgress(cache: SimklCache): Promise<RefreshedWatchingBatch> {
   const [showsData, animeData] = await Promise.all([
@@ -423,18 +465,32 @@ async function refreshWatchingProgress(cache: SimklCache): Promise<RefreshedWatc
 
   // Reconcile previously-watching shows that disappeared from the watching list
   // (e.g., auto-completed by Simkl after series finale without user activity).
-  const vanishedWatching = Object.values(cache.items).some(
-    (item) =>
-      item.type !== "movie" && item.status === "watching" && !refreshedIds.has(item.simklId),
-  );
-  if (vanishedWatching && cache.lastSync) {
-    const delta = await pullDelta(encodeURIComponent(cache.lastSync)).catch(() => null);
-    if (delta) {
-      for (const entry of delta.shows ?? []) {
+  let vanishedShows = false;
+  let vanishedAnime = false;
+  const vanishedIds = new Set<number>();
+  for (const item of Object.values(cache.items)) {
+    if (!isItemMovie(item) && item.status === "watching" && !refreshedIds.has(item.simklId)) {
+      vanishedIds.add(item.simklId);
+      if (item.type === "anime") vanishedAnime = true;
+      else vanishedShows = true;
+    }
+  }
+  if (vanishedIds.size > 0) {
+    const [completedShows, completedAnime] = await Promise.all([
+      vanishedShows ? pullCompletedType("shows") : Promise.resolve(null),
+      vanishedAnime ? pullCompletedType("anime") : Promise.resolve(null),
+    ]);
+    for (const entry of completedShows?.shows ?? []) {
+      const id = entry.show?.ids?.simkl;
+      if (typeof id === "number" && vanishedIds.has(id)) {
         entries.push({ type: "show", entry });
         parseAndMergeEntry(cache, entry, "show");
       }
-      for (const entry of delta.anime ?? []) {
+    }
+    for (const entry of completedAnime?.anime ?? []) {
+      const node = entry.anime || entry.show || entry.movie;
+      const id = node?.ids?.simkl;
+      if (typeof id === "number" && vanishedIds.has(id)) {
         entries.push({ type: "anime", entry });
         parseAndMergeEntry(cache, entry, "anime");
       }
@@ -470,11 +526,19 @@ async function bootstrapCache(
   }
 
   guard({ phase: "syncing-ratings" });
-  const ratingsData = await simklRequest<RawRatingsResponse>("/sync/ratings");
-  mergeRatings(cache, ratingsData ?? {});
+  let ratingsFailed = false;
+  try {
+    const ratingsData = await simklRequest<RawRatingsResponse>("/sync/ratings");
+    mergeRatings(cache, ratingsData ?? {});
+  } catch {
+    ratingsFailed = true;
+  }
 
   if (activities) {
     applyActivities(cache, activities);
+    if (ratingsFailed && cache.activities) {
+      cache.activities.ratings = null;
+    }
   } else {
     cache.schemaVersion = SIMKL_CACHE_SCHEMA_VERSION;
   }
@@ -528,7 +592,12 @@ async function performDeltaSync(
 
   const isRemovedSinceLastSync = (removedDate: string | null | undefined) => {
     if (!removedDate || !currentLastSync) return false;
-    return new Date(removedDate) > new Date(currentLastSync);
+    const removedMs = Date.parse(removedDate);
+    const lastMs = Date.parse(currentLastSync);
+    if (Number.isFinite(removedMs) && Number.isFinite(lastMs)) {
+      return removedMs > lastMs;
+    }
+    return removedDate > currentLastSync;
   };
 
   const hasRemovals =
@@ -538,7 +607,24 @@ async function performDeltaSync(
 
   if (hasRemovals) {
     guard({ phase: "pruning" });
-    const idsOnlyData = await simklRequest<RawAllItems>("/sync/all-items?extended=simkl_ids_only");
+    const idsOnlyData = await simklRequest<RawAllItems>(
+      "/sync/all-items?extended=simkl_ids_only",
+    ).catch((err) => {
+      if (isHttp400(err)) {
+        return simklRequest<RawAllItems>("/sync/all-items");
+      }
+      throw err;
+    });
+
+    const validShape =
+      idsOnlyData != null &&
+      typeof idsOnlyData === "object" &&
+      (Array.isArray(idsOnlyData.movies) ||
+        Array.isArray(idsOnlyData.shows) ||
+        Array.isArray(idsOnlyData.anime));
+    if (!validShape) {
+      throw new Error("Invalid SIMKL ids-only pruning payload");
+    }
 
     const validIds = new Set<number>();
     const addIds = (entries: RawEntry[] | undefined, type: "movie" | "show" | "anime") => {
@@ -550,9 +636,9 @@ async function performDeltaSync(
         }
       }
     };
-    addIds(idsOnlyData?.movies, "movie");
-    addIds(idsOnlyData?.shows, "show");
-    addIds(idsOnlyData?.anime, "anime");
+    addIds(idsOnlyData.movies, "movie");
+    addIds(idsOnlyData.shows, "show");
+    addIds(idsOnlyData.anime, "anime");
 
     for (const simklIdStr of Object.keys(cache.items)) {
       const item = cache.items[simklIdStr];
@@ -586,6 +672,39 @@ async function performDeltaSync(
   return cache;
 }
 
+function reconcileMidSyncMutations(cache: SimklCache, beforeVersion: number): void {
+  const currentVersion = getSimklCacheVersion?.() ?? 0;
+  if (currentVersion === beforeVersion) return;
+  const mutations = getMutatedSimklIdsSince?.(beforeVersion);
+  const latest = getLocalCache();
+  if (!mutations || mutations.size === 0) return;
+  for (const [simklId, deleted] of mutations) {
+    const idStr = String(simklId);
+    if (deleted) {
+      pruneItem(cache, simklId);
+      if (cache.orphanRatings) delete cache.orphanRatings[idStr];
+      continue;
+    }
+    const latestItem = latest?.items[idStr];
+    if (latestItem) {
+      cache.items[idStr] = structuredClone(latestItem);
+      indexItem(cache, cache.items[idStr], latestItem.ids);
+    } else if (latest?.orphanRatings && idStr in latest.orphanRatings) {
+      (cache.orphanRatings ??= {})[idStr] = latest.orphanRatings[idStr];
+    } else if (cache.orphanRatings && idStr in cache.orphanRatings) {
+      delete cache.orphanRatings[idStr];
+    }
+  }
+}
+
+function isNewerIso(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  const ams = Date.parse(a);
+  const bms = Date.parse(b);
+  if (Number.isFinite(ams) && Number.isFinite(bms)) return ams > bms;
+  return a > b;
+}
+
 export function syncWatchlistCache(opts?: { forceFull?: boolean }): Promise<SimklCache> {
   const ownerSession = getSession();
   const ownerProfile = activeProfileId();
@@ -607,6 +726,18 @@ export function syncWatchlistCache(opts?: { forceFull?: boolean }): Promise<Simk
   };
 
   let request: Promise<SimklCache> | undefined;
+  const supersededResult = () => {
+    if (
+      activeSyncPromise &&
+      activeSyncPromise !== request &&
+      syncSession === ownerSession &&
+      syncProfile === ownerProfile
+    ) {
+      return activeSyncPromise;
+    }
+    return Promise.resolve(getLocalCache() ?? emptyCache());
+  };
+
   request = (async () => {
     const priorCounts = getSimklCacheCounts?.(getLocalCache()) ?? {
       movies: 0,
@@ -630,7 +761,7 @@ export function syncWatchlistCache(opts?: { forceFull?: boolean }): Promise<Simk
         await hydrateLocalCache();
       }
       if (myGen !== syncGeneration) {
-        return getLocalCache() ?? emptyCache();
+        return supersededResult();
       }
       const saved = getLocalCache();
       if (getSession() !== ownerSession || activeProfileId() !== ownerProfile) {
@@ -639,7 +770,7 @@ export function syncWatchlistCache(opts?: { forceFull?: boolean }): Promise<Simk
 
       const activities = await simklRequest<any>("/sync/activities");
       if (myGen !== syncGeneration) {
-        return getLocalCache() ?? emptyCache();
+        return supersededResult();
       }
       if (getSession() !== ownerSession || activeProfileId() !== ownerProfile) {
         throw new Error("SIMKL session changed");
@@ -653,28 +784,26 @@ export function syncWatchlistCache(opts?: { forceFull?: boolean }): Promise<Simk
         activities?.all &&
         activities.all === saved.lastSync;
 
+      const beforeVersion = getSimklCacheVersion?.() ?? 0;
       let cache: SimklCache;
       let shouldSave = !canSkipDelta;
       if (canSkipDelta && saved) {
         if (isWatchingRefreshDue(saved)) {
-          const beforeVersion = getSimklCacheVersion?.() ?? 0;
           const next = structuredClone(saved);
           const batch = await refreshWatchingProgress(next).catch(() => null);
           if (batch) {
             if ((getSimklCacheVersion?.() ?? 0) !== beforeVersion) {
               // Merge refreshed watching entries onto the latest cache so mid-flight
-              // optimistic updates from the user are never overwritten.
+              // optimistic updates and deletions from the user are never overwritten.
               const latest = structuredClone(getLocalCache() ?? next);
+              const mutations = getMutatedSimklIdsSince?.(beforeVersion);
               for (const { type, entry } of batch.entries) {
                 const node =
                   type === "anime" ? entry.anime || entry.show || entry.movie : entry.show;
                 const sid = node?.ids?.simkl;
+                if (sid != null && mutations?.has(sid)) continue;
                 const existing = sid != null ? latest.items[String(sid)] : undefined;
-                if (
-                  existing?.lastWatchedAt &&
-                  entry.last_watched_at &&
-                  existing.lastWatchedAt > entry.last_watched_at
-                ) {
+                if (isNewerIso(existing?.lastWatchedAt, entry.last_watched_at)) {
                   continue;
                 }
                 parseAndMergeEntry(latest, entry, type);
@@ -699,26 +828,33 @@ export function syncWatchlistCache(opts?: { forceFull?: boolean }): Promise<Simk
         saved.schemaVersion !== SIMKL_CACHE_SCHEMA_VERSION
       ) {
         cache = await bootstrapCache(activities, guardState);
+        reconcileMidSyncMutations(cache, beforeVersion);
       } else {
         cache = saved ? structuredClone(saved) : emptyCache();
         if (activities) {
           cache = await performDeltaSync(cache, activities, guardState);
         }
+        reconcileMidSyncMutations(cache, beforeVersion);
       }
 
       if (myGen !== syncGeneration) {
-        return getLocalCache() ?? emptyCache();
+        return supersededResult();
       }
       if (getSession() !== ownerSession || activeProfileId() !== ownerProfile) {
         throw new Error("SIMKL session changed");
       }
+      const syncedAt = new Date().toISOString();
       if (shouldSave) {
+        cache.lastSyncedAt = syncedAt;
         saveLocalCache(cache);
+      } else {
+        cache.lastSyncedAt = syncedAt;
       }
       guardState({
         phase: "idle",
         syncing: false,
         lastSync: cache.lastSync,
+        lastSyncedAt: syncedAt,
         counts: getSimklCacheCounts?.(cache) ?? {
           movies: 0,
           shows: 0,
@@ -771,6 +907,14 @@ export async function getCachedSimklData(): Promise<{
     return { statuses, watched };
   }
 
+  const STATUS_PRIORITY: Record<WatchlistStatus, number> = {
+    watching: 5,
+    hold: 4,
+    dropped: 3,
+    completed: 2,
+    plantowatch: 1,
+  };
+
   for (const item of Object.values(cache.items)) {
     const keys =
       typeof simklItemAliasKeys === "function"
@@ -778,14 +922,31 @@ export async function getCachedSimklData(): Promise<{
         : Object.entries(cache.imdbToSimkl)
             .filter(([, sId]) => sId === item.simklId)
             .map(([k]) => k);
-    const epSet =
+    const isAnime = item.type === "anime";
+    const nativeEps =
       item.watchedEpisodes && item.watchedEpisodes.length > 0
         ? new Set(item.watchedEpisodes)
         : null;
+    const tvdbEps =
+      item.tvdbEpisodes && item.tvdbEpisodes.length > 0 ? new Set(item.tvdbEpisodes) : null;
     for (const k of keys) {
-      statuses.set(k, item.status);
-      if (epSet) {
-        watched.set(k, epSet);
+      const isNative = /^(mal|kitsu|anilist|anidb|simkl):/.test(k);
+      if (isNative) {
+        statuses.set(k, item.status);
+      } else {
+        const prev = statuses.get(k);
+        if (!prev || STATUS_PRIORITY[item.status] > STATUS_PRIORITY[prev]) {
+          statuses.set(k, item.status);
+        }
+      }
+      const keyEps = isAnime && !isNative ? tvdbEps : nativeEps;
+      if (keyEps && keyEps.size > 0) {
+        const prevSet = watched.get(k);
+        if (prevSet) {
+          for (const ep of keyEps) prevSet.add(ep);
+        } else {
+          watched.set(k, new Set(keyEps));
+        }
       }
     }
   }

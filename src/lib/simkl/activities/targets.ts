@@ -27,20 +27,63 @@ function targetType(target: SimklTarget): "movie" | "show" | "anime" {
   return "show";
 }
 
-function cachedTargetId(cache: SimklCache, target: SimklTarget): number | undefined {
-  const ids = targetIds(target);
+function resolveCachedId(
+  cache: SimklCache,
+  ids: RawIds | undefined,
+  kind: "movie" | "show" | "anime",
+): { simklId: number; viaFranchise: boolean } | undefined {
   if (!ids) return undefined;
-  if (ids.simkl != null) return ids.simkl;
+  if (ids.simkl != null) return { simklId: ids.simkl, viaFranchise: false };
+  if (ids.mal != null) {
+    const id = cache.malToSimkl[String(ids.mal)];
+    if (id != null) return { simklId: id, viaFranchise: false };
+  }
+  if (ids.kitsu != null) {
+    const id = cache.kitsuToSimkl[String(ids.kitsu)];
+    if (id != null) return { simklId: id, viaFranchise: false };
+  }
+  if (ids.anilist != null) {
+    const id = cache.anilistToSimkl?.[String(ids.anilist)];
+    if (id != null) return { simklId: id, viaFranchise: false };
+    const want = String(ids.anilist);
+    for (const item of Object.values(cache.items)) {
+      if (item.ids?.anilist != null && String(item.ids.anilist) === want) {
+        return { simklId: item.simklId, viaFranchise: false };
+      }
+    }
+  }
+  if (ids.anidb != null) {
+    const id = cache.anidbToSimkl?.[String(ids.anidb)];
+    if (id != null) return { simklId: id, viaFranchise: false };
+    const want = String(ids.anidb);
+    for (const item of Object.values(cache.items)) {
+      if (item.ids?.anidb != null && String(item.ids.anidb) === want) {
+        return { simklId: item.simklId, viaFranchise: false };
+      }
+    }
+  }
   // Detail pages normally carry provider IDs, while cached items use SIMKL IDs.
   // Keep movie and TV namespaces separate when resolving the same TMDB number.
-  return (
-    (ids.imdb ? cache.imdbToSimkl[ids.imdb] : undefined) ??
-    (ids.tmdb != null
-      ? cache.tmdbToSimkl[`${targetType(target) === "movie" ? "movie" : "tv"}:${ids.tmdb}`]
-      : undefined) ??
-    (ids.mal != null ? cache.malToSimkl[String(ids.mal)] : undefined) ??
-    (ids.kitsu != null ? cache.kitsuToSimkl[String(ids.kitsu)] : undefined)
-  );
+  if (ids.imdb) {
+    const id = cache.imdbToSimkl[ids.imdb];
+    if (id != null) return { simklId: id, viaFranchise: true };
+  }
+  if (ids.tmdb != null) {
+    if (kind === "anime") {
+      const tvId = cache.tmdbToSimkl[`tv:${ids.tmdb}`];
+      if (tvId != null) return { simklId: tvId, viaFranchise: true };
+      const movieId = cache.tmdbToSimkl[`movie:${ids.tmdb}`];
+      if (movieId != null) return { simklId: movieId, viaFranchise: true };
+    } else {
+      const id = cache.tmdbToSimkl[`${kind === "movie" ? "movie" : "tv"}:${ids.tmdb}`];
+      if (id != null) return { simklId: id, viaFranchise: true };
+    }
+  }
+  return undefined;
+}
+
+function cachedTargetId(cache: SimklCache, target: SimklTarget): number | undefined {
+  return resolveCachedId(cache, targetIds(target), targetType(target))?.simklId;
 }
 
 export function updateCachedStatus(
@@ -59,7 +102,12 @@ export function updateCachedStatus(
     pruneItem(cache, simklId);
   } else {
     const existing = cache.items[simklIdStr];
+    const orphanRating = existing == null ? cache.orphanRatings?.[simklIdStr] : undefined;
+    if (orphanRating !== undefined && cache.orphanRatings) {
+      delete cache.orphanRatings[simklIdStr];
+    }
     const nowIso = new Date().toISOString();
+    const clearEpisodes = status === "plantowatch";
     const item: SimklCacheItem = {
       simklId,
       type,
@@ -67,18 +115,18 @@ export function updateCachedStatus(
       title: title || existing?.title || "",
       year: year ?? existing?.year ?? null,
       status,
-      userRating: existing?.userRating ?? null,
+      userRating: existing?.userRating ?? orphanRating ?? null,
       watchedAt: status === "completed" ? nowIso : (existing?.watchedAt ?? nowIso),
       lastWatchedAt: status === "completed" ? nowIso : (existing?.lastWatchedAt ?? null),
       addedAt: existing?.addedAt ?? nowIso,
-      watchedEpisodes: existing?.watchedEpisodes,
-      episodeWatchedAt: existing?.episodeWatchedAt,
-      tvdbEpisodes: existing?.tvdbEpisodes,
-      tvdbEpisodeWatchedAt: existing?.tvdbEpisodeWatchedAt,
-      nextToWatch: status === "plantowatch" ? undefined : existing?.nextToWatch,
+      watchedEpisodes: clearEpisodes ? undefined : existing?.watchedEpisodes,
+      episodeWatchedAt: clearEpisodes ? undefined : existing?.episodeWatchedAt,
+      tvdbEpisodes: clearEpisodes ? undefined : existing?.tvdbEpisodes,
+      tvdbEpisodeWatchedAt: clearEpisodes ? undefined : existing?.tvdbEpisodeWatchedAt,
+      nextToWatch: clearEpisodes ? undefined : existing?.nextToWatch,
       totalEpisodesCount: existing?.totalEpisodesCount,
       notAiredEpisodesCount: existing?.notAiredEpisodesCount,
-      watchedEpisodesCount: status === "plantowatch" ? undefined : existing?.watchedEpisodesCount,
+      watchedEpisodesCount: clearEpisodes ? undefined : existing?.watchedEpisodesCount,
       poster: existing?.poster ?? null,
       ids: existing?.ids,
     };
@@ -88,7 +136,7 @@ export function updateCachedStatus(
     }
   }
 
-  saveLocalCache(cache);
+  saveLocalCache(cache, { simklId, deleted: status === null });
 }
 
 export function updateCachedStatusByTarget(target: SimklTarget, status: WatchlistStatus | null) {
@@ -116,12 +164,8 @@ export function addCachedEpisodesByTarget(
   if (episodes.length === 0) return;
   const cache = getLocalCache();
   if (!cache) return;
-  const simklId =
-    ids.simkl ??
-    (ids.imdb ? cache.imdbToSimkl[ids.imdb] : undefined) ??
-    (ids.tmdb != null ? cache.tmdbToSimkl[`tv:${ids.tmdb}`] : undefined) ??
-    (ids.mal != null ? cache.malToSimkl[String(ids.mal)] : undefined) ??
-    (ids.kitsu != null ? cache.kitsuToSimkl[String(ids.kitsu)] : undefined);
+  const resolved = resolveCachedId(cache, ids, "show");
+  const simklId = resolved?.simklId;
   if (simklId == null) {
     void getSimklUnifiedBridge?.()
       ?.syncCache()
@@ -137,9 +181,12 @@ export function addCachedEpisodesByTarget(
     return;
   }
 
-  const set = new Set(existing.watchedEpisodes ?? []);
+  // When an anime is addressed via a franchise IMDb/TMDB key, update tvdbEpisodes so
+  // native anime season-1 coordinates in watchedEpisodes are not corrupted.
+  const writeTvdbOnly = existing.type === "anime" && resolved?.viaFranchise === true;
+  const set = new Set((writeTvdbOnly ? existing.tvdbEpisodes : existing.watchedEpisodes) ?? []);
   const prevSize = set.size;
-  const times = { ...existing.episodeWatchedAt };
+  const times = { ...(writeTvdbOnly ? existing.tvdbEpisodeWatchedAt : existing.episodeWatchedAt) };
   for (const ep of episodes) {
     const key = `${season}:${ep}`;
     set.add(key);
@@ -164,29 +211,29 @@ export function addCachedEpisodesByTarget(
     }
   }
   const iso = new Date(watchedAtMs).toISOString();
+  const nextStatus =
+    existing.status === "plantowatch" || existing.status === "hold" || existing.status === "dropped"
+      ? "watching"
+      : existing.status;
   cache.items[String(simklId)] = {
     ...existing,
-    status: existing.status === "plantowatch" ? "watching" : existing.status,
+    status: nextStatus,
     watchedAt: iso,
     lastWatchedAt: iso,
-    watchedEpisodes: [...set],
-    episodeWatchedAt: times,
+    ...(writeTvdbOnly
+      ? { tvdbEpisodes: [...set], tvdbEpisodeWatchedAt: times }
+      : { watchedEpisodes: [...set], episodeWatchedAt: times }),
     watchedEpisodesCount: nextWatchedCount ?? existing.watchedEpisodesCount,
     nextToWatch,
   };
-  saveLocalCache(cache);
+  saveLocalCache(cache, { simklId });
 }
 
 export function removeCachedEpisodesByTarget(ids: RawIds, season: number, episodes: number[]) {
   if (episodes.length === 0) return;
   const cache = getLocalCache();
   if (!cache) return;
-  const simklId =
-    ids.simkl ??
-    (ids.imdb ? cache.imdbToSimkl[ids.imdb] : undefined) ??
-    (ids.tmdb != null ? cache.tmdbToSimkl[`tv:${ids.tmdb}`] : undefined) ??
-    (ids.mal != null ? cache.malToSimkl[String(ids.mal)] : undefined) ??
-    (ids.kitsu != null ? cache.kitsuToSimkl[String(ids.kitsu)] : undefined);
+  const simklId = resolveCachedId(cache, ids, "show")?.simklId;
   if (simklId == null) return;
 
   const existing = cache.items[String(simklId)];
@@ -244,14 +291,13 @@ export function removeCachedEpisodesByTarget(ids: RawIds, season: number, episod
     watchedEpisodesCount: nextWatchedCount,
     nextToWatch,
   };
-  saveLocalCache(cache);
+  saveLocalCache(cache, { simklId });
 }
 
 export function updateCachedRatingByTarget(target: SimklTarget, rating: number | null) {
   const cache = getLocalCache();
   if (!cache) return;
 
-  const ids = targetIds(target);
   const simklId = cachedTargetId(cache, target);
   if (simklId == null) return;
 
@@ -260,20 +306,15 @@ export function updateCachedRatingByTarget(target: SimklTarget, rating: number |
   if (existing) {
     existing.userRating = rating;
   } else {
-    const item: SimklCacheItem = {
-      simklId,
-      type: targetType(target),
-      title: "",
-      year: null,
-      status: "completed",
-      userRating: rating,
-      watchedAt: new Date().toISOString(),
-    };
-    cache.items[simklIdStr] = item;
-    indexItem(cache, item, ids);
+    cache.orphanRatings ??= {};
+    if (rating == null) {
+      delete cache.orphanRatings[simklIdStr];
+    } else {
+      cache.orphanRatings[simklIdStr] = rating;
+    }
   }
 
-  saveLocalCache(cache);
+  saveLocalCache(cache, { simklId });
 }
 
 export function getCachedRatingByTarget(target: SimklTarget): number | null {
@@ -281,5 +322,6 @@ export function getCachedRatingByTarget(target: SimklTarget): number | null {
   if (!cache) return null;
   const simklId = cachedTargetId(cache, target);
   if (simklId == null) return null;
-  return cache.items[String(simklId)]?.userRating ?? null;
+  const simklIdStr = String(simklId);
+  return cache.items[simklIdStr]?.userRating ?? cache.orphanRatings?.[simklIdStr] ?? null;
 }

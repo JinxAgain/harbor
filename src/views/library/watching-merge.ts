@@ -96,7 +96,13 @@ export function buildWatchingBuckets(
   };
 
   for (const item of stremioItems) {
-    if ((item.removed && !item.temp) || item.type !== "series" || !isCwMember(item)) continue;
+    if (
+      (item.removed && !item.temp) ||
+      (item.type !== "series" && item.type !== "anime") ||
+      !isCwMember(item)
+    ) {
+      continue;
+    }
     pushLocal(
       item._id,
       item.name,
@@ -117,8 +123,12 @@ export function buildWatchingBuckets(
     pushLocal(m._id, m.name, m.poster, m.background, parseTs(m.state?.lastWatched ?? m._mtime));
   }
 
-  const byRecentDesc = (a: WatchlistMerged, b: WatchlistMerged) =>
-    (b.date ?? -Infinity) - (a.date ?? -Infinity);
+  const byRecentDesc = (a: WatchlistMerged, b: WatchlistMerged) => {
+    if (a.date == null && b.date == null) return 0;
+    if (a.date == null) return 1;
+    if (b.date == null) return -1;
+    return b.date - a.date;
+  };
   unwatched.sort(byRecentDesc);
   caughtUp.sort(byRecentDesc);
 

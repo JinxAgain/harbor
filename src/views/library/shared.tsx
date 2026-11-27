@@ -164,7 +164,12 @@ export function groupByDate<T extends { date: number | null }>(
   entries: T[],
 ): Array<{ label: string; items: T[] }> {
   const now = Date.now();
-  const sorted = [...entries].sort((a, b) => (b.date ?? -Infinity) - (a.date ?? -Infinity));
+  const sorted = [...entries].sort((a, b) => {
+    if (a.date == null && b.date == null) return 0;
+    if (a.date == null) return 1;
+    if (b.date == null) return -1;
+    return b.date - a.date;
+  });
   const groups = new Map<string, { rank: number; label: string; items: T[] }>();
   for (const e of sorted) {
     const b = bucketFor(e.date, now);
@@ -259,6 +264,9 @@ export function GroupedGrid<
   scrollRef?: RefObject<HTMLElement | null>;
 }) {
   const t = useT();
+  const { settings } = useSettings();
+  const minColumnWidth = Math.round(150 * settings.posterScale);
+  const estimateRowHeight = Math.round(300 * settings.posterScale);
   return (
     <div className="flex flex-col gap-7">
       {groups.map((g) => (
@@ -270,10 +278,10 @@ export function GroupedGrid<
             <VirtualGrid
               items={g.items}
               scrollRef={scrollRef}
-              minColumnWidth={150}
+              minColumnWidth={minColumnWidth}
               gapX={16}
               gapY={28}
-              estimateRowHeight={300}
+              estimateRowHeight={estimateRowHeight}
               getKey={(it) => it.key}
               renderItem={(it) => (
                 <WatchlistCard

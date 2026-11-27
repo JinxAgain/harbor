@@ -4,6 +4,7 @@ import { hasManualWatchedEpisodes, subscribeManualWatched } from "./manual-watch
 import { isMovieWatchedLocal, subscribeMovieWatched } from "./movie-watched";
 import {
   getSimklSeriesBadge,
+  getSimklSeriesStatus,
   isSimklMovieCompleted,
   subscribeSimklCache,
 } from "./simkl/activities/store";
@@ -134,6 +135,15 @@ export function setWatchedFlag(metaId: string, watched: boolean): void {
   persist(next);
 }
 
+const NOOP_SUBSCRIBE = () => () => {};
+
+export function subscribeWatchedFlag(fn: () => void): () => void {
+  subs.add(fn);
+  return () => {
+    subs.delete(fn);
+  };
+}
+
 function subscribe(fn: () => void): () => void {
   subs.add(fn);
   const offMovie = subscribeMovieWatched(fn);
@@ -155,8 +165,9 @@ export function getMetaWatchBadge(
   altId?: string | null,
 ): MetaWatchBadge {
   if (!metaId) return NONE_BADGE;
-  if (load().has(metaId) || (altId && load().has(altId))) return COMPLETED_BADGE;
+  const flagged = load().has(metaId) || (!!altId && load().has(altId));
   if (type === "movie") {
+    if (flagged) return COMPLETED_BADGE;
     if (isMovieWatchedLocal(metaId)) return COMPLETED_BADGE;
     if (altId && isMovieWatchedLocal(altId)) return COMPLETED_BADGE;
     if (isSimklMovieCompleted(metaId, altId)) return COMPLETED_BADGE;
@@ -167,6 +178,7 @@ export function getMetaWatchBadge(
     return NONE_BADGE;
   }
 
+  // Authoritative Simkl 3-state progress overrides stale local watchedFlag on series/anime.
   const simkl = getSimklSeriesBadge(metaId, altId);
   if (simkl) {
     if (simkl.kind === "completed") return COMPLETED_BADGE;
@@ -174,7 +186,18 @@ export function getMetaWatchBadge(
     return watchingBadge(simkl.remaining);
   }
   // Anime movies can appear with meta.type === "series" in Kitsu/addon catalogs.
-  if (isSimklMovieCompleted(metaId, altId)) return COMPLETED_BADGE;
+  if (
+    isSimklMovieCompleted(metaId, altId) ||
+    isMovieWatchedLocal(metaId) ||
+    (!!altId && isMovieWatchedLocal(altId))
+  ) {
+    return COMPLETED_BADGE;
+  }
+  const simklStatus = getSimklSeriesStatus?.(metaId, altId);
+  if (simklStatus === "dropped" || simklStatus === "hold" || simklStatus === "plantowatch") {
+    return NONE_BADGE;
+  }
+  if (flagged) return COMPLETED_BADGE;
 
   // Fallback for local/Stremio series without a Simkl status: mark as watching when
   // either an active local resume or locally tracked watched episodes exist.
@@ -192,7 +215,7 @@ export function useMetaWatchBadge(
   altId?: string | null,
 ): MetaWatchBadge {
   return useSyncExternalStore(
-    subscribe,
+    metaId ? subscribe : NOOP_SUBSCRIBE,
     () => getMetaWatchBadge(metaId, type, altId),
     () => NONE_BADGE,
   );

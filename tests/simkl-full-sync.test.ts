@@ -532,6 +532,10 @@ test("regression: hydration race guard, pending write flush on profile switch, a
   // C5: forceFull supersedes an earlier in-flight sync so earlier sync cannot clobber cache or syncState.
   slowMode = false;
   let releaseFirstActivities!: () => void;
+  let signalFirstEntered!: () => void;
+  const firstEntered = new Promise<void>((r) => {
+    signalFirstEntered = r;
+  });
   let activitiesCall = 0;
   const sync = compile("src/lib/simkl/activities/sync.ts", {
     "../session": { getSession: () => session },
@@ -544,6 +548,7 @@ test("regression: hydration race guard, pending write flush on profile switch, a
         if (path === "/sync/activities") {
           activitiesCall += 1;
           if (activitiesCall === 1) {
+            signalFirstEntered();
             await new Promise<void>((r) => {
               releaseFirstActivities = r;
             });
@@ -558,7 +563,7 @@ test("regression: hydration race guard, pending write flush on profile switch, a
   });
 
   const firstSync = sync.syncWatchlistCache();
-  await new Promise((r) => setTimeout(r, 5));
+  await firstEntered;
   const secondSync = sync.syncWatchlistCache({ forceFull: true });
   await secondSync;
   assert.equal(store.getLocalCache()?.lastSync, "2026-11-02T00:00:00Z");
@@ -573,9 +578,11 @@ test("regression: hydration race guard, pending write flush on profile switch, a
     phase: "idle",
     syncing: false,
     lastSync: null,
+    lastSyncedAt: null,
     counts: { movies: 0, shows: 0, anime: 0, total: 0 },
     error: null,
   });
+  store.resetForProfile();
 });
 
 test("regression: profile stats filter completed only, mergeHistory keeps in-progress, and wrapped deduplicates Trakt+Simkl", async () => {
@@ -1137,8 +1144,9 @@ test("regression: audit fixes for unmarkMetaWatched, O(1) manual episodes, updat
   manualWatched.setManualWatched("tt1234", 1, 2, false);
   assert.equal(manualWatched.hasManualWatchedEpisodes("tt1234"), false);
 
-  // C1: unmarkMetaWatched clears Simkl status + local cache for Simkl-completed series.
+  // C1: unmarkMetaWatched clears Simkl status + local cache only after confirmed removal.
   const simklCalls: string[] = [];
+  const simklSess = { accessToken: "tok", username: "u1" };
   const markWatched = compile("src/lib/mark-watched.ts", {
     "@/lib/cinemeta": { meta: async () => null, narrowMediaType: (t: string) => t },
     "@/lib/playback-history": { savePlayback: () => {} },
@@ -1148,19 +1156,18 @@ test("regression: audit fixes for unmarkMetaWatched, O(1) manual episodes, updat
     "@/lib/trakt/session": { getSession: () => null },
     "@/lib/active-profile-id": { activeProfileId: () => "u1" },
     "@/lib/simkl/history": { addToHistory: async () => true },
-    "@/lib/simkl/ids": { stremioIdToSimklTarget: () => ({ ok: false }) },
+    "@/lib/simkl/ids": {
+      stremioIdToSimklTarget: () => ({ ok: false }),
+      resolveSimklTarget: async () => null,
+    },
     "@/lib/simkl/list-status": {
       clearSimklStatus: async (t: any) => {
         simklCalls.push(`clear:${t.kind}:${t.ids.imdb}`);
       },
     },
-    "@/lib/simkl/session": { isAuthenticated: () => true },
-    "@/lib/simkl/activities/targets": {
-      updateCachedStatusByTarget: (t: any, status: unknown) => {
-        simklCalls.push(`cache:${t.kind}:${t.ids.imdb}:${String(status)}`);
-      },
-    },
+    "@/lib/simkl/session": { isAuthenticated: () => true, getSession: () => simklSess },
     "@/lib/movie-watched": { setMovieWatchedLocal: () => {} },
+    "@/lib/local-cw": { clearLocalCw: () => {} },
     "@/lib/manual-watched": { recordManualWatchedMeta: () => {}, setManualWatchedMany: () => {} },
     "@/lib/watched-flag": { setWatchedFlag: () => {} },
     "@/lib/watch-events": { recordWatchEvent: () => {} },
@@ -1175,5 +1182,374 @@ test("regression: audit fixes for unmarkMetaWatched, O(1) manual episodes, updat
     { id: "tt0303", type: "series", name: "Completed Show", videos: [] },
     "tt0303",
   );
-  assert.deepEqual(simklCalls, ["cache:show:tt0303:null", "clear:show:tt0303"]);
+  assert.deepEqual(simklCalls, ["clear:show:tt0303"]);
+  store.resetForProfile();
+});
+
+test("regression: profile switch preserves destination IDB cache and IDB write failures fall back safely", async () => {
+  let profile = "p1";
+  let session: { username: string } | null = { username: "alice" };
+  const sessionSubs = new Set<() => void>();
+  const idb = new Map<string, { at: number; data: unknown }>();
+  const ls = new Map<string, string>();
+  let failIdbWrite = false;
+
+  const store = compile(
+    "src/lib/simkl/activities/store.ts",
+    {
+      "@/lib/active-profile-id": { activeProfileId: () => profile },
+      "@/lib/storage-recovery": {
+        setItemWithRecovery: (k: string, v: string) => {
+          ls.set(k, v);
+          return true;
+        },
+      },
+      "@/lib/idb-cache": {
+        idbCacheGet: async (k: string) => idb.get(k) ?? null,
+        idbCacheSet: async (k: string, v: { at: number; data: unknown }) => {
+          idb.set(k, v);
+        },
+        idbCacheSetResult: async (k: string, v: { at: number; data: unknown }) => {
+          if (failIdbWrite) return false;
+          idb.set(k, v);
+          return true;
+        },
+        idbCacheDelete: async (k: string) => {
+          idb.delete(k);
+        },
+      },
+    },
+    {
+      indexedDB: {},
+      localStorage: {
+        getItem: (k: string) => ls.get(k) ?? null,
+        setItem: (k: string, v: string) => ls.set(k, v),
+        removeItem: (k: string) => ls.delete(k),
+      },
+    },
+  );
+
+  idb.set("simkl.cache.v3.p2", {
+    at: 100,
+    data: { ...store.emptyCache(), lastSync: "2026-10-10T00:00:00Z" },
+  });
+
+  compile("src/lib/simkl/activities.ts", {
+    "@/lib/active-profile-id": { activeProfileId: () => profile },
+    "./activities/gate": { subscribeActivitiesMutation: () => () => {} },
+    "./activities/store": store,
+    "./activities/sync": {
+      resetSyncState: () => {},
+      getSimklSyncState: () => ({}),
+      subscribeSimklSyncState: () => () => {},
+      syncWatchlistCache: async () => {},
+      getCachedSimklData: async () => ({}),
+    },
+    "./activities/targets": {},
+    "./session": {
+      getSession: () => session,
+      subscribeSession: (fn: () => void) => {
+        sessionSubs.add(fn);
+        return () => sessionSubs.delete(fn);
+      },
+    },
+  });
+
+  // Save pending write for p1, then switch to p2 in TrackerProfileBridge order:
+  // resetForProfile (flushes p1) -> session reset (updates to p2/bob).
+  const p1Cache = store.emptyCache();
+  p1Cache.lastSync = "2026-11-01T00:00:00Z";
+  store.saveLocalCache(p1Cache);
+
+  profile = "p2";
+  session = { username: "bob" };
+  store.resetForProfile();
+  for (const fn of sessionSubs) fn();
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal((idb.get("simkl.cache.v3.p1")?.data as any)?.lastSync, "2026-11-01T00:00:00Z");
+  assert.equal((idb.get("simkl.cache.v3.p2")?.data as any)?.lastSync, "2026-10-10T00:00:00Z");
+
+  // IDB write failure during v2->v3 migration must preserve legacy localStorage key.
+  profile = "p3";
+  session = { username: "carol" };
+  for (const fn of sessionSubs) fn();
+  ls.set(
+    "harbor.simkl.cache.v2.p3",
+    JSON.stringify({ ...store.emptyCache(), lastSync: "2026-09-01T00:00:00Z" }),
+  );
+  failIdbWrite = true;
+  // Early synchronous peek before hydrateLocalCache must not bypass migration.
+  assert.equal(store.getLocalCache()?.lastSync, "2026-09-01T00:00:00Z");
+  await store.hydrateLocalCache();
+  assert.equal(ls.has("harbor.simkl.cache.v2.p3"), true);
+  assert.equal(idb.has("simkl.cache.v3.p3"), false);
+  store.resetForProfile();
+});
+
+test("regression: failed unmark/remove has no cache corruption, mid-sync mutations survive, and invalid pruning cannot wipe library", async () => {
+  const idb = new Map<string, { at: number; data: unknown }>();
+  const ls = new Map<string, string>();
+  const store = compile("src/lib/simkl/activities/store.ts", {
+    "@/lib/active-profile-id": { activeProfileId: () => "u1" },
+    "@/lib/storage-recovery": { setItemWithRecovery: () => true },
+    "@/lib/idb-cache": {
+      idbCacheGet: async (k: string) => idb.get(k) ?? null,
+      idbCacheSet: async (k: string, v: { at: number; data: unknown }) => {
+        idb.set(k, v);
+      },
+      idbCacheDelete: async (k: string) => {
+        idb.delete(k);
+      },
+    },
+  });
+  const gate = compile("src/lib/simkl/activities/gate.ts", {
+    "../session": {
+      getSession: () => ({ username: "u1" }),
+      subscribeSession: () => () => {},
+      removePendingWatchesByIds: () => {},
+    },
+    "../client": { simklRequest: async () => ({}) },
+  });
+  const targets = compile("src/lib/simkl/activities/targets.ts", {
+    "./gate": gate,
+    "./store": store,
+  });
+
+  // Wire gate -> targets just like activities.ts + sync.ts
+  gate.subscribeActivitiesMutation((m: any) => {
+    if (m?.kind === "remove-target") {
+      targets.updateCachedStatusByTarget({ kind: "show", ids: m.ids }, null);
+    } else if (m?.kind === "remove-episodes") {
+      targets.removeCachedEpisodesByTarget(m.ids, m.season, m.episodes);
+    }
+  });
+
+  const seeded = store.emptyCache();
+  seeded.lastSync = "2026-10-01T00:00:00Z";
+  seeded.lastWatchingRefresh = new Date().toISOString();
+  seeded.items["501"] = {
+    simklId: 501,
+    type: "show",
+    title: "Keep Me",
+    year: 2024,
+    status: "watching",
+    userRating: null,
+    watchedAt: "2026-10-01T00:00:00Z",
+    watchedEpisodes: ["1:1", "1:2"],
+    ids: { simkl: 501, imdb: "tt0501" },
+  };
+  seeded.imdbToSimkl["tt0501"] = 501;
+  store.saveLocalCache(seeded);
+
+  const historyMod = compile("src/lib/simkl/history.ts", {
+    "@/lib/active-profile-id": { activeProfileId: () => "u1" },
+    "./session": { getSession: () => ({ username: "u1" }), subscribeSession: () => () => {} },
+    "@/lib/tracker-resolve": { resolveForMeta: async () => ({ ok: false }) },
+    "./activities/gate": gate,
+    "./client": {
+      simklRequest: async () => {
+        throw new Error("network down");
+      },
+    },
+    "./ids": { simklTargetIds: (t: any) => t.ids },
+  });
+  const okUnmark = await historyMod.unmarkEpisodesWatched({ imdb: "tt0501" }, 1, [1]);
+  assert.equal(okUnmark, false);
+  assert.deepEqual(store.getLocalCache().items["501"].watchedEpisodes, ["1:1", "1:2"]);
+
+  const watchlistMod = compile("src/lib/simkl/watchlist.ts", {
+    "./activities/gate": gate,
+    "./client": {
+      simklRequest: async () => {
+        throw new Error("network down");
+      },
+    },
+    "./ids": { simklTargetIds: (t: any) => t.ids },
+  });
+  const okRemove = await watchlistMod.removeFromWatchlist({
+    kind: "show",
+    ids: { imdb: "tt0501" },
+  });
+  assert.equal(okRemove, false);
+  assert.ok(store.getLocalCache().items["501"]);
+
+  // Mid-sync mutation & deletion survive delta sync + invalid simkl_ids_only aborts without wiping.
+  let mode: "bad-prune" | "delta" = "bad-prune";
+  let releaseDelta!: () => void;
+  let signalDeltaEntered!: () => void;
+  const deltaEntered = new Promise<void>((r) => {
+    signalDeltaEntered = r;
+  });
+
+  const syncSessionObj = { username: "u1" };
+  const sync = compile("src/lib/simkl/activities/sync.ts", {
+    "../session": { getSession: () => syncSessionObj },
+    "@/lib/active-profile-id": { activeProfileId: () => "u1" },
+    "./gate": gate,
+    "./targets": targets,
+    "./store": store,
+    "../client": {
+      simklRequest: async (path: string) => {
+        if (path === "/sync/activities") {
+          return mode === "bad-prune"
+            ? { all: "2026-10-02T00:00:00Z", shows: { removed_from_list: "2026-10-02T00:00:00Z" } }
+            : { all: "2026-10-03T00:00:00Z" };
+        }
+        if (path.includes("simkl_ids_only")) return null;
+        if (path.includes("date_from") && mode === "delta") {
+          signalDeltaEntered();
+          await new Promise<void>((r) => {
+            releaseDelta = r;
+          });
+          return {
+            shows: [
+              {
+                status: "watching",
+                show: { title: "Keep Me", ids: { simkl: 501, imdb: "tt0501" } },
+                seasons: [{ number: 1, episodes: [{ number: 1 }] }],
+              },
+            ],
+          };
+        }
+        return {};
+      },
+    },
+  });
+
+  await assert.rejects(sync.syncWatchlistCache(), /Invalid SIMKL ids-only/);
+  assert.ok(store.getLocalCache().items["501"]);
+
+  mode = "delta";
+  const pendingDelta = sync.syncWatchlistCache();
+  await deltaEntered;
+  // User marks episode 3 watched locally while delta is in flight.
+  targets.addCachedEpisodesByTarget({ imdb: "tt0501" }, 1, [3]);
+  releaseDelta();
+  await pendingDelta;
+  assert.ok(store.getLocalCache().items["501"].watchedEpisodes.includes("1:3"));
+  void ls;
+  store.resetForProfile();
+});
+
+test("regression: mergeHistory deduplicates Trakt+Simkl and resets stale progress on simklNewer; Wrapped deduplicates anime and skips addedAt", async () => {
+  const historyMerge = compile("src/views/library/history-merge.ts", {
+    "@/lib/stremio": {
+      episodeFromVideoId: () => null,
+      libraryMetaType: (t: string) => (t === "movie" ? "movie" : "series"),
+    },
+    "./shared": { parseTs: (s: string | null | undefined) => (s ? Date.parse(s) : null) },
+  });
+
+  const merged = historyMerge.mergeHistory(
+    [
+      {
+        _id: "tt100",
+        type: "series",
+        name: "Show",
+        state: {
+          season: 1,
+          episode: 1,
+          duration: 1000,
+          timeOffset: 400,
+          flaggedWatched: 0,
+          timesWatched: 0,
+          lastWatched: "2026-10-01T00:00:00Z",
+        },
+        _mtime: "2026-10-01T00:00:00Z",
+      },
+    ],
+    [{ type: "movie", title: "Shared Movie", imdb: "tt200", watchedAt: "2026-10-02T00:00:00Z" }],
+    [
+      {
+        id: 1,
+        simklId: 1,
+        type: "episode",
+        title: "Show",
+        year: 2024,
+        showImdb: "tt100",
+        season: 1,
+        number: 2,
+        watchedAt: "2026-10-05T00:00:00Z",
+      },
+      {
+        id: 2,
+        simklId: 2,
+        type: "movie",
+        title: "Shared Movie",
+        year: 2024,
+        imdb: "tt200",
+        watchedAt: "2026-10-02T00:05:00Z",
+      },
+    ],
+  );
+  assert.equal(merged.length, 2);
+  const showEntry = merged.find((m: any) => m.meta.id === "tt100");
+  assert.equal(showEntry.season, 1);
+  assert.equal(showEntry.episode, 2);
+  assert.equal(showEntry.progress, 0);
+  assert.equal(showEntry.timeOffsetMs, 0);
+  assert.equal(showEntry.item, undefined);
+
+  // Wrapped: Trakt series + Simkl anime with same imdb deduplicate, and addedAt-only items are excluded.
+  const wrappedCollect = compile("src/lib/wrapped/collect.ts", {
+    "@/lib/manual-watched": { manualWatchedLibraryItems: () => [] },
+    "@/lib/playback-history": { playbackEntries: () => [] },
+    "@/lib/simkl/activities": {
+      getLocalCache: () => null,
+      hydrateLocalCache: async () => null,
+      simklItemIsMovie: (it: any) => it.type === "movie",
+      simklItemPrimaryId: (it: any, preferNative: boolean) =>
+        preferNative && it.ids?.kitsu
+          ? `kitsu:${it.ids.kitsu}`
+          : (it.ids?.imdb ?? `simkl:${it.simklId}`),
+      syncWatchlistCache: async () => ({
+        items: {
+          "10": {
+            simklId: 10,
+            type: "anime",
+            title: "Shared Anime",
+            year: 2024,
+            status: "watching",
+            userRating: null,
+            watchedAt: "2026-10-01T10:00:10Z",
+            lastWatchedAt: "2026-10-01T10:00:10Z",
+            episodeWatchedAt: { "1:1": Date.parse("2026-10-01T10:00:10Z") },
+            ids: { simkl: 10, imdb: "tt900", kitsu: 900 },
+          },
+          "11": {
+            simklId: 11,
+            type: "movie",
+            title: "Imported Undated Movie",
+            year: 2020,
+            status: "completed",
+            userRating: null,
+            watchedAt: "2026-10-15T00:00:00Z",
+            addedAt: "2026-10-15T00:00:00Z",
+            lastWatchedAt: null,
+            ids: { simkl: 11, imdb: "tt901" },
+          },
+        },
+      }),
+    },
+    "@/lib/trakt/history": {
+      fetchWatchedHistory: async () => [
+        {
+          id: 1,
+          type: "episode",
+          title: "Shared Anime",
+          showImdb: "tt900",
+          watchedAt: "2026-10-01T10:00:00Z",
+        },
+      ],
+    },
+    "@/lib/anime-detect": { isDetectedAnime: () => false },
+  });
+
+  const wrappedRes = await wrappedCollect.collectWatchEvents({
+    traktConnected: true,
+    simklConnected: true,
+  });
+  assert.equal(wrappedRes.events.length, 1);
+  assert.equal(wrappedRes.events[0].type, "anime");
 });

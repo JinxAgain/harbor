@@ -19,8 +19,9 @@ import {
 } from "@/lib/simkl/activities";
 import { buildSimklHistoryFromCache } from "@/lib/simkl/history";
 import type { WatchlistStatus } from "@/lib/simkl/list-status";
-import { useSimkl } from "@/lib/simkl/provider";
+import { useSimkl, useSimklSyncState } from "@/lib/simkl/provider";
 import { buildSimklWatchlistFromCache } from "@/lib/simkl/watchlist";
+import { subscribeWatchedFlag } from "@/lib/watched-flag";
 import { useLetterboxd } from "@/lib/stremboxd/provider";
 import { useLocalLibrary, localEntryToMeta, type LocalEntry } from "@/lib/local-library";
 import { listLocalCw, subscribeLocalCw, type LocalCwEntry } from "@/lib/local-cw";
@@ -163,12 +164,13 @@ function useTraktItems(enabled: boolean, reload: number) {
 }
 
 function useSimklItems(enabled: boolean) {
-  const { isConnected, syncState, syncNow } = useSimkl();
+  const { isConnected, syncNow } = useSimkl();
+  const syncState = useSimklSyncState();
   const [cache, setCache] = useState<SimklCache | null>(() =>
-    isConnected ? getLocalCache() : null,
+    enabled && isConnected ? getLocalCache() : null,
   );
   const [status, setStatus] = useState<BpLibStatus>(() =>
-    !isConnected || getLocalCache() ? "ready" : "loading",
+    !enabled || !isConnected || getLocalCache() ? "ready" : "loading",
   );
 
   useEffect(() => {
@@ -205,20 +207,25 @@ function useSimklItems(enabled: boolean) {
     };
   }, [enabled, isConnected]);
 
+  const effectiveCache = enabled && isConnected ? (cache ?? getLocalCache()) : null;
+
   return useMemo(
     () => ({
-      cache,
-      watchlist: buildSimklWatchlistFromCache(cache, new Set<WatchlistStatus>(["plantowatch"])),
+      cache: effectiveCache,
+      watchlist: buildSimklWatchlistFromCache(
+        effectiveCache,
+        new Set<WatchlistStatus>(["plantowatch"]),
+      ),
       library: buildSimklWatchlistFromCache(
-        cache,
+        effectiveCache,
         new Set<WatchlistStatus>(["plantowatch", "watching", "hold"]),
       ),
-      history: buildSimklHistoryFromCache(cache),
-      status: syncState.syncing ? ("loading" as const) : status,
+      history: buildSimklHistoryFromCache(effectiveCache),
+      status: syncState.syncing && !effectiveCache ? ("loading" as const) : status,
       connected: isConnected,
       syncNow,
     }),
-    [cache, status, syncState.syncing, isConnected, syncNow],
+    [effectiveCache, status, syncState.syncing, isConnected, syncNow],
   );
 }
 
@@ -379,6 +386,11 @@ export function useBpLibraryFeed(
   }, [simkl.connected, simkl.syncNow, stremioTab]);
   const localCw = useLocalCwEntries(tab === "watching");
   const manualItems = useManualWatchedItems(tab === "watching");
+  const [watchedFlagVer, setWatchedFlagVer] = useState(0);
+  useEffect(() => {
+    if (tab !== "watching") return;
+    return subscribeWatchedFlag(() => setWatchedFlagVer((v) => v + 1));
+  }, [tab]);
   const saved = useSavedEntries();
   const files = useLocalLibrary();
   const lists = useCustomLists();
@@ -394,12 +406,23 @@ export function useBpLibraryFeed(
   );
 
   const feed = useMemo<BpLibFeed>(() => {
+    const isAnimeId = (id: string) => /^(kitsu|mal|anilist|anidb):/.test(id);
+    const simklLibrary = hideAnime
+      ? simkl.library.filter((i) => i.category !== "anime")
+      : simkl.library;
+    const simklWatchlist = hideAnime
+      ? simkl.watchlist.filter((i) => i.category !== "anime")
+      : simkl.watchlist;
+    const simklHistory = hideAnime
+      ? simkl.history.filter((i) => i.category !== "anime")
+      : simkl.history;
+
     if (tab === "library" || tab === "watchlist") {
       const merged = mergeWatchlist(
         saved,
         filterLibrary(keep, settings.libraryBookmarkedOnly, tab),
         trakt.watchlist,
-        tab === "library" ? simkl.library : simkl.watchlist,
+        tab === "library" ? simklLibrary : simklWatchlist,
       );
       return {
         entries: merged.map((m) => ({ key: m.key, meta: m.meta, date: m.date })),
@@ -409,16 +432,28 @@ export function useBpLibraryFeed(
     }
 
     if (tab === "watching") {
-      const buckets = buildWatchingBuckets(simkl.cache, keep, localCw, manualItems);
+      const filteredCw = hideAnime
+        ? localCw.filter((cw) => !cw.isAnime && !isAnimeId(cw.id))
+        : localCw;
+      const filteredManual = hideAnime ? manualItems.filter((m) => !isAnimeCwItem(m)) : manualItems;
+      const buckets = buildWatchingBuckets(simkl.cache, keep, filteredCw, filteredManual);
+      const filterBucket = (items: typeof buckets.unwatched) =>
+        hideAnime
+          ? items.filter((m) => {
+              if (isAnimeId(m.meta.id)) return false;
+              const sid = m.key.startsWith("simkl-") ? m.key.slice(6) : null;
+              return !(sid && simkl.cache?.items[sid]?.type === "anime");
+            })
+          : items;
       return {
         entries: [
-          ...buckets.unwatched.map((m) => ({
+          ...filterBucket(buckets.unwatched).map((m) => ({
             key: m.key,
             meta: m.meta,
             date: m.date,
             group: "unwatched",
           })),
-          ...buckets.caughtUp.map((m) => ({
+          ...filterBucket(buckets.caughtUp).map((m) => ({
             key: m.key,
             meta: m.meta,
             date: m.date,
@@ -434,14 +469,9 @@ export function useBpLibraryFeed(
     }
 
     if (tab === "history") {
-      const own = mergeHistory(filterHistory(keep), [], simkl.history);
-      const seen = new Set(own.map((e) => e.key));
-      const extra = historyItemsToDated(trakt.history).filter((e) => !seen.has(e.key));
+      const merged = mergeHistory(filterHistory(keep), trakt.history, simklHistory);
       return {
-        entries: [
-          ...own.map((e) => ({ key: e.key, meta: e.meta, date: e.date, item: e.item })),
-          ...extra.map((e) => ({ key: e.key, meta: e.meta, date: e.date })),
-        ],
+        entries: merged.map((e) => ({ key: e.key, meta: e.meta, date: e.date, item: e.item })),
         status: worst(worst(stremio.status, trakt.status), simkl.status),
         groups: [],
       };
@@ -533,6 +563,8 @@ export function useBpLibraryFeed(
     simkl.status,
     localCw,
     manualItems,
+    watchedFlagVer,
+    hideAnime,
     stremio.status,
     settings.libraryBookmarkedOnly,
   ]);
@@ -548,7 +580,12 @@ export function buildBpSections(
   if (entries.length === 0) return [];
   if (sort === "recent") {
     if (flat || entries.every((e) => e.date == null)) {
-      const items = [...entries].sort((a, b) => (b.date ?? -Infinity) - (a.date ?? -Infinity));
+      const items = [...entries].sort((a, b) => {
+        if (a.date == null && b.date == null) return 0;
+        if (a.date == null) return 1;
+        if (b.date == null) return -1;
+        return b.date - a.date;
+      });
       return [{ label: "", items, total: items.length }];
     }
   }

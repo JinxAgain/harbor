@@ -1,4 +1,4 @@
-import type { SimklCache } from "../activities";
+import { simklItemIsMovie, type SimklCache } from "../activities";
 import type { SimklItem, SimklIds } from "../types";
 import { fetchCdnCalendarCombined } from "./cdn";
 
@@ -35,8 +35,6 @@ export async function computeUpNextShows(cache: SimklCache): Promise<SimklItem[]
           const tmdbStr = String(tmdb);
           if (cache.tmdbToSimkl[`tv:${tmdbStr}`]) {
             matchedSimklId = cache.tmdbToSimkl[`tv:${tmdbStr}`];
-          } else if (cache.tmdbToSimkl[`movie:${tmdbStr}`]) {
-            matchedSimklId = cache.tmdbToSimkl[`movie:${tmdbStr}`];
           }
         }
         if (!matchedSimklId && mal && cache.malToSimkl[String(mal)]) {
@@ -51,7 +49,7 @@ export async function computeUpNextShows(cache: SimklCache): Promise<SimklItem[]
         const cachedItem = cache.items[String(matchedSimklId)];
         if (
           cachedItem &&
-          (cachedItem.type === "show" || cachedItem.type === "anime") &&
+          !simklItemIsMovie(cachedItem) &&
           (cachedItem.status === "watching" || cachedItem.status === "plantowatch")
         ) {
           matchedIds.add(matchedSimklId);

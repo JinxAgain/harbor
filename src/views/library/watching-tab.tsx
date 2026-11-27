@@ -11,12 +11,14 @@ import {
   subscribeSimklCache,
   type SimklCache,
 } from "@/lib/simkl/activities";
-import { useSimkl } from "@/lib/simkl/provider";
-import { library, type LibraryItem } from "@/lib/stremio";
+import { useSimkl, useSimklSyncState } from "@/lib/simkl/provider";
+import { library, subscribeLibraryItemWrites, type LibraryItem } from "@/lib/stremio";
+import { subscribeWatchedFlag } from "@/lib/watched-flag";
 import { useReportFeatured } from "./featured-context";
 import {
   applyFilter,
   FilterBar,
+  Grid,
   GroupedGrid,
   RefreshButton,
   SortControl,
@@ -38,17 +40,15 @@ export function WatchingTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement |
   const t = useT();
   const { authKey } = useAuth();
   const { settings } = useSettings();
-  const {
-    isConnected: simklConnected,
-    syncState: simklSyncState,
-    syncNow: syncSimklNow,
-  } = useSimkl();
+  const { isConnected: simklConnected, syncNow: syncSimklNow } = useSimkl();
+  const simklSyncState = useSimklSyncState();
   const [simklCache, setSimklCache] = useState<SimklCache | null>(() =>
     simklConnected ? getLocalCache() : null,
   );
   const [stremio, setStremio] = useState<LibraryItem[]>([]);
   const [localCw, setLocalCw] = useState<LocalCwEntry[]>(() => listLocalCw());
   const [manualItems, setManualItems] = useState<LibraryItem[]>(() => manualWatchedLibraryItems());
+  const [watchedFlagVer, setWatchedFlagVer] = useState(0);
   const [stremioLoading, setStremioLoading] = useState(Boolean(authKey));
   const [simklHydrating, setSimklHydrating] = useState(() => simklConnected && !getLocalCache());
   const [reloadKey, setReloadKey] = useState(0);
@@ -112,11 +112,25 @@ export function WatchingTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement |
 
   useEffect(() => subscribeLocalCw(() => setLocalCw(listLocalCw())), []);
   useEffect(() => subscribeManualWatched(() => setManualItems(manualWatchedLibraryItems())), []);
-
-  const buckets = useMemo(
-    () => buildWatchingBuckets(simklCache, stremio, localCw, manualItems),
-    [simklCache, stremio, localCw, manualItems],
+  useEffect(() => subscribeWatchedFlag(() => setWatchedFlagVer((v) => v + 1)), []);
+  useEffect(
+    () =>
+      subscribeLibraryItemWrites((updated) => {
+        setStremio((prev) => {
+          const idx = prev.findIndex((i) => i._id === updated._id);
+          if (idx === -1) return [updated, ...prev];
+          const next = [...prev];
+          next[idx] = updated;
+          return next;
+        });
+      }),
+    [],
   );
+
+  const buckets = useMemo(() => {
+    void watchedFlagVer;
+    return buildWatchingBuckets(simklCache, stremio, localCw, manualItems);
+  }, [simklCache, stremio, localCw, manualItems, watchedFlagVer]);
 
   const [type, setType] = useState<TypeKey>("all");
   const [query, setQuery] = useState("");
@@ -184,7 +198,21 @@ export function WatchingTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement |
         <RefreshButton onClick={refresh} spinning={anySyncing} />
       </div>
 
-      {totalCount === 0 && !anySyncing ? (
+      {totalCount === 0 && anySyncing ? (
+        <div className="flex flex-col gap-7" aria-hidden>
+          <div className="flex flex-col gap-3">
+            <div className="harbor-skel h-3 w-28 rounded bg-elevated/25" />
+            <Grid>
+              {Array.from({ length: 12 }).map((_, i) => (
+                <div key={i} className="flex flex-col gap-2">
+                  <div className="harbor-skel aspect-[2/3] rounded-xl bg-elevated/30" />
+                  <div className="harbor-skel h-2.5 w-3/4 rounded bg-elevated/25" />
+                </div>
+              ))}
+            </Grid>
+          </div>
+        </div>
+      ) : totalCount === 0 && !anySyncing ? (
         <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-edge-soft bg-canvas/30 px-8 py-16 text-center">
           <Play size={28} strokeWidth={1.6} className="text-ink-subtle" />
           <h2 className="text-[16px] font-semibold text-ink">{t("Nothing in progress yet")}</h2>

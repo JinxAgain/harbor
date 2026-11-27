@@ -12,7 +12,7 @@ import {
 import type { HiddenTabs } from "./lockable-tabs";
 import type { ContentFilters } from "./settings";
 import { isRemovedBuiltinAvatar } from "./avatars/catalog";
-import { idbCacheDelete } from "./idb-cache";
+import { purgeProfileCache } from "./simkl/activities/store";
 import { deleteProfileBgImage } from "./theme-storage";
 // Concrete modules, not the barrel: it re-exports ProfileSyncRunner, and pulling the
 // whole sync layer in from the profile provider is how a cycle gets built by accident.
@@ -73,6 +73,8 @@ const PROFILE_KEY_PREFIXES = [
   "harbor.mal.session.v1.",
   "harbor.simkl.cache.v2.",
   "harbor.simkl.watched.v1.",
+  "harbor.simkl.pendingwatched.v1.",
+  "harbor.simkl.calendar.v1.",
   "harbor.anilist.synced.v1.",
   "harbor.mal.synced.v1.",
   "harbor.moviewatched.v1.",
@@ -85,6 +87,7 @@ const PROFILE_KEY_PREFIXES = [
   "harbor.manualwatched.fromremote.v1.",
   "harbor.watchevents.v1.",
   "harbor.playback-history.v1.",
+  "harbor.feed.external-watched.v2.",
   "harbor.watchlist.v1.",
   "harbor.watchlist.aggregate.v1.",
   "harbor.installed-addons.",
@@ -107,7 +110,7 @@ function purgeProfileStorage(id: string): void {
       const key = localStorage.key(index);
       if (key?.startsWith(tftPrefix)) localStorage.removeItem(key);
     }
-    void idbCacheDelete(`simkl.cache.v3.${id}`).catch(() => {});
+    purgeProfileCache(id);
   } catch {
     /* ignore */
   }

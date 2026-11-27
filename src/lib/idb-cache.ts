@@ -10,46 +10,118 @@ function openDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    let request: IDBOpenDBRequest;
+    try {
+      request = indexedDB.open(DB_NAME, DB_VERSION);
+    } catch {
+      dbPromise = null;
+      resolve(null);
+      return;
+    }
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(STORE)) {
         request.result.createObjectStore(STORE);
       }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => resolve(null);
-    request.onblocked = () => resolve(null);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        dbPromise = null;
+        try {
+          db.close();
+        } catch {
+          /* ignore */
+        }
+      };
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    request.onerror = () => {
+      dbPromise = null;
+      resolve(null);
+    };
+    request.onblocked = () => {
+      dbPromise = null;
+      resolve(null);
+    };
   });
   return dbPromise;
 }
 
-function run<T>(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest): Promise<T | null> {
+function runWithStatus<T>(
+  mode: IDBTransactionMode,
+  work: (store: IDBObjectStore) => IDBRequest,
+): Promise<{ ok: boolean; result: T | null }> {
   return openDb().then(
     (db) =>
-      new Promise<T | null>((resolve) => {
+      new Promise<{ ok: boolean; result: T | null }>((resolve) => {
         if (!db) {
-          resolve(null);
+          resolve({ ok: false, result: null });
           return;
         }
         let request: IDBRequest;
+        let tx: IDBTransaction;
         try {
-          request = work(db.transaction(STORE, mode).objectStore(STORE));
+          tx = db.transaction(STORE, mode);
+          request = work(tx.objectStore(STORE));
         } catch {
-          resolve(null);
+          dbPromise = null;
+          resolve({ ok: false, result: null });
           return;
         }
-        request.onsuccess = () => resolve(request.result as T);
-        request.onerror = () => resolve(null);
+        let settled = false;
+        let reqResult: T | null = null;
+        request.onsuccess = () => {
+          reqResult = request.result as T;
+          if (mode === "readonly" && !settled) {
+            settled = true;
+            resolve({ ok: true, result: reqResult });
+          }
+        };
+        request.onerror = () => {
+          if (!settled) {
+            settled = true;
+            resolve({ ok: false, result: null });
+          }
+        };
+        tx.oncomplete = () => {
+          if (!settled) {
+            settled = true;
+            resolve({ ok: true, result: reqResult });
+          }
+        };
+        tx.onerror = () => {
+          if (!settled) {
+            settled = true;
+            resolve({ ok: false, result: null });
+          }
+        };
+        tx.onabort = () => {
+          if (!settled) {
+            settled = true;
+            resolve({ ok: false, result: null });
+          }
+        };
       }),
   );
+}
+
+function run<T>(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest): Promise<T | null> {
+  return runWithStatus<T>(mode, work).then((r) => (r.ok ? r.result : null));
 }
 
 export function idbCacheGet(key: string): Promise<IdbCacheEntry | null> {
   return run<IdbCacheEntry>("readonly", (store) => store.get(key));
 }
 
+export function idbCacheSetResult(key: string, entry: IdbCacheEntry): Promise<boolean> {
+  return runWithStatus("readwrite", (store) => store.put(entry, key)).then((r) => r.ok);
+}
+
 export function idbCacheSet(key: string, entry: IdbCacheEntry): Promise<void> {
-  return run("readwrite", (store) => store.put(entry, key)).then(() => undefined);
+  return idbCacheSetResult(key, entry).then(() => undefined);
 }
 
 export function idbCacheDelete(key: string): Promise<void> {

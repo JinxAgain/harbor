@@ -114,11 +114,16 @@ export function SeriesEpisodes({
   const allSeasonsSimklWatched = useMemo(() => {
     if (!simklCompletedFallback) return simklWatched;
     const s = new Set<string>(simklWatched);
-    const airedVideos = airedOnly(cinemetaVideos ?? [], (v) => v.released ?? v.firstAired ?? null);
+    const orderedVideos = (cinemetaVideos ?? [])
+      .filter((v) => (v.season ?? 0) >= 1 && (v.episode ?? v.number) != null)
+      .sort(
+        (a, b) =>
+          (a.season ?? 0) - (b.season ?? 0) ||
+          (a.episode ?? a.number ?? 0) - (b.episode ?? b.number ?? 0),
+      );
+    const airedVideos = airedOnly(orderedVideos, (v) => v.released ?? v.firstAired ?? null);
     for (const v of airedVideos) {
-      if ((v.season ?? 0) >= 1 && (v.episode ?? v.number) != null) {
-        s.add(`${v.season}:${v.episode ?? v.number}`);
-      }
+      s.add(`${v.season}:${v.episode ?? v.number}`);
     }
     return s;
   }, [simklCompletedFallback, simklWatched, cinemetaVideos]);
@@ -364,14 +369,31 @@ export function SeriesEpisodes({
   const effectiveSimklWatched = useMemo(() => {
     if (!simklCompletedFallback) return simklWatched;
     const s = new Set<string>(allSeasonsSimklWatched);
-    for (const ep of airedOnly(enrichedEpisodes, (e) => e.airDate)) {
+    for (const ep of airedOnly(
+      enrichedEpisodes.filter((e) => e.seasonNumber >= 1),
+      (e) => e.airDate,
+    )) {
       s.add(`${ep.seasonNumber}:${ep.episodeNumber}`);
     }
-    for (const ep of airedOnly(orderedEps, (e) => e.airDate)) {
+    for (const ep of airedOnly(
+      orderedEps.filter((e) => e.seasonNumber >= 1),
+      (e) => e.airDate,
+    )) {
       s.add(`${ep.seasonNumber}:${ep.episodeNumber}`);
     }
     return s;
   }, [simklCompletedFallback, simklWatched, allSeasonsSimklWatched, enrichedEpisodes, orderedEps]);
+
+  const cinemetaThumbMap = useMemo(() => {
+    const map = new Map<string, string | undefined>();
+    for (const v of cinemetaVideos ?? []) {
+      const epNum = v.episode ?? v.number;
+      if (v.season != null && epNum != null) {
+        map.set(`${v.season}:${epNum}`, v.thumbnail);
+      }
+    }
+    return map;
+  }, [cinemetaVideos]);
 
   const { progressByEp, spoilerFor, allWatched } = useEpisodeProgressMap({
     episodes: enrichedEpisodes,
@@ -558,6 +580,7 @@ export function SeriesEpisodes({
                   cinemetaVideos={cinemetaVideos}
                   episodes={visibleEpisodes}
                   progressFor={(ep) =>
+                    progressByEp.get(ep.episodeNumber) ??
                     getEpisodeProgress(
                       meta.id,
                       ep.seasonNumber,
@@ -571,9 +594,7 @@ export function SeriesEpisodes({
                     )
                   }
                   thumbnailFor={(ep) =>
-                    cinemetaVideos?.find(
-                      (v) => v.season === ep.seasonNumber && v.episode === ep.episodeNumber,
-                    )?.thumbnail
+                    cinemetaThumbMap.get(`${ep.seasonNumber}:${ep.episodeNumber}`)
                   }
                   spoilerFor={(ep) => spoilerFor(ep.episodeNumber)}
                   onContextMenu={openWatchedMenu}
@@ -585,11 +606,9 @@ export function SeriesEpisodes({
                       key={ep.id}
                       meta={meta}
                       ep={ep}
-                      cinemetaThumbnail={
-                        cinemetaVideos?.find(
-                          (v) => v.season === ep.seasonNumber && v.episode === ep.episodeNumber,
-                        )?.thumbnail
-                      }
+                      cinemetaThumbnail={cinemetaThumbMap.get(
+                        `${ep.seasonNumber}:${ep.episodeNumber}`,
+                      )}
                       cinemetaVideos={cinemetaVideos}
                       seriesImdbId={imdbId}
                       progress={progressByEp.get(ep.episodeNumber)!}

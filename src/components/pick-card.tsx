@@ -1,8 +1,18 @@
 import { ScoreStack, type CardBadge } from "./card-score-stack";
 import { Bookmark, RefreshCcw } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { animeHasDub, dubSetReady, ensureDubSet, subscribeDubSet } from "@/lib/providers/anime-dub-sub";
-import { awardSourceMeta, findAnyAwardWins, findTopAward, parseAwardYear } from "@/lib/anime-awards";
+import {
+  animeHasDub,
+  dubSetReady,
+  ensureDubSet,
+  subscribeDubSet,
+} from "@/lib/providers/anime-dub-sub";
+import {
+  awardSourceMeta,
+  findAnyAwardWins,
+  findTopAward,
+  parseAwardYear,
+} from "@/lib/anime-awards";
 import { resolveAwardIcon, useAwardPacks } from "@/lib/award-icons";
 import { shortCategory } from "@/lib/anime-award-labels";
 import { AwardTab } from "@/components/award-tab";
@@ -52,7 +62,11 @@ import { LocalDot } from "@/components/local-badge";
 import { ClapperMini } from "./icons/clapper-mini";
 import { Poster, useLocalizedPoster } from "./poster";
 import { ListingBadgeStrip } from "./listing-badge-strip";
-import { CardHoverOverlay, cardHoverPosterClass, type CardHoverStyle } from "./pick-card/card-hover";
+import {
+  CardHoverOverlay,
+  cardHoverPosterClass,
+  type CardHoverStyle,
+} from "./pick-card/card-hover";
 import { CustomHoverOverlay, customHoverPosterProps } from "./pick-card/custom-hover";
 import { ExpandingCardArtwork, useExpandingCard } from "./pick-card/use-expanding-card";
 import { getCustomHover } from "@/lib/custom-hover";
@@ -78,14 +92,20 @@ function circleTop(slots: number): string {
   return "top-1.5";
 }
 
-function getTitleFromAniZip(titles: Record<string, string>, lang: "english" | "romaji" | "native"): string | null {
+function getTitleFromAniZip(
+  titles: Record<string, string>,
+  lang: "english" | "romaji" | "native",
+): string | null {
   if (lang === "english") return titles.en || titles.en_jp || titles.ja || null;
   if (lang === "romaji") return titles["x-jat"] || titles.en_jp || titles.en || null;
   if (lang === "native") return titles.ja || titles["x-jat"] || titles.en || null;
   return null;
 }
 
-function getTitleFromKitsu(titles: { en?: string; en_jp?: string; ja_jp?: string }, lang: "english" | "romaji" | "native"): string | null {
+function getTitleFromKitsu(
+  titles: { en?: string; en_jp?: string; ja_jp?: string },
+  lang: "english" | "romaji" | "native",
+): string | null {
   if (lang === "english") return titles.en || titles.en_jp || titles.ja_jp || null;
   if (lang === "romaji") return titles.en_jp || titles.en || titles.ja_jp || null;
   if (lang === "native") return titles.ja_jp || titles.en_jp || titles.en || null;
@@ -121,12 +141,18 @@ const PosterCard = memo(function PosterCard({
     tmdbKey: settings.tmdbKey,
     focusEnabled: settings.posterFocusedCard,
   });
-  const cardStyle: CardHoverStyle = kids || !settings.hoverPreviewEnabled ? "none" : settings.cardHoverStyle;
+  const cardStyle: CardHoverStyle =
+    kids || !settings.hoverPreviewEnabled ? "none" : settings.cardHoverStyle;
   const activeCustom = cardStyle === "custom" ? getCustomHover(settings.customHoverId) : null;
   const inCardHover: CardHoverStyle =
-    cardStyle === "default" || cardStyle === "custom" || cardStyle === "marquee" ? "none" : cardStyle;
+    cardStyle === "default" || cardStyle === "custom" || cardStyle === "marquee"
+      ? "none"
+      : cardStyle;
   const customProps = activeCustom ? customHoverPosterProps(activeCustom) : null;
-  const badgeFade = inCardHover !== "none" || activeCustom ? "transition-opacity duration-150 group-hover:opacity-0 group-focus-within:opacity-0" : "";
+  const badgeFade =
+    inCardHover !== "none" || activeCustom
+      ? "transition-opacity duration-150 group-hover:opacity-0 group-focus-within:opacity-0"
+      : "";
   const t = useT();
   const isAnimeCardId = /^(kitsu|mal|anilist|anidb|simkl):/.test(meta.id);
   const dubReady = useSyncExternalStore(subscribeDubSet, dubSetReady);
@@ -178,10 +204,10 @@ const PosterCard = memo(function PosterCard({
   const cinemetaRating = useCinemetaRating(wantCinemetaRating ? imdbId : undefined);
   const cardImdbValue = isAnimeCardId
     ? undefined
-    : harborRating ??
+    : (harborRating ??
       cached?.imdbRating ??
       cinemetaRating ??
-      (meta.id.startsWith("tt") ? meta.imdbRating : undefined);
+      (meta.id.startsWith("tt") ? meta.imdbRating : undefined));
   const animeRating = isAnimeCardId
     ? settings.showMalBadge
       ? animeWantsImdb && harborRating
@@ -269,7 +295,7 @@ const PosterCard = memo(function PosterCard({
   const posterAltId = posterNeedsImdb
     ? imdbId
     : wantTmdbPoster
-      ? resolvedTmdb ?? undefined
+      ? (resolvedTmdb ?? undefined)
       : undefined;
   const posterPending =
     !!settings.tmdbKey &&
@@ -296,7 +322,21 @@ const PosterCard = memo(function PosterCard({
       out.push(u);
     }
     return out;
-  }, [settings.rpdbKey, meta.id, posterAltId, meta.poster, meta.background, hydratedPoster, animeImdb, animeTvdb, animeTmdb, localizedPoster, posterLocalizing, posterPending, pinnedPoster]);
+  }, [
+    settings.rpdbKey,
+    meta.id,
+    posterAltId,
+    meta.poster,
+    meta.background,
+    hydratedPoster,
+    animeImdb,
+    animeTvdb,
+    animeTmdb,
+    localizedPoster,
+    posterLocalizing,
+    posterPending,
+    pinnedPoster,
+  ]);
   const posterSrc = posterCandidates[imgIdx];
 
   useEffect(() => {
@@ -360,10 +400,10 @@ const PosterCard = memo(function PosterCard({
     const hydrator = isSimklId
       ? (async () => {
           const simklId = meta.id.slice(5);
-          const detail = await simklRequest<{ poster?: string }>(
-            `/anime/${simklId}`,
-            { method: "GET", authed: false },
-          ).catch(() => null);
+          const detail = await simklRequest<{ poster?: string }>(`/anime/${simklId}`, {
+            method: "GET",
+            authed: false,
+          }).catch(() => null);
           return detail?.poster
             ? { poster: `https://simkl.in/posters/${detail.poster}_m.jpg` }
             : null;
@@ -444,7 +484,9 @@ const PosterCard = memo(function PosterCard({
 
       if (simklId) {
         if (!kitsuId) {
-          const kStr = Object.keys(cache.kitsuToSimkl).find((k) => cache.kitsuToSimkl[k] === simklId);
+          const kStr = Object.keys(cache.kitsuToSimkl).find(
+            (k) => cache.kitsuToSimkl[k] === simklId,
+          );
           if (kStr) kitsuId = Number(kStr);
         }
         if (!malId) {
@@ -536,11 +578,7 @@ const PosterCard = memo(function PosterCard({
       off?.();
       off = null;
       if (wantTmdbPoster) {
-        void tmdbIdFromImdb(
-          settings.tmdbKey,
-          meta.id,
-          meta.type === "series" ? "series" : "movie",
-        );
+        void tmdbIdFromImdb(settings.tmdbKey, meta.id, meta.type === "series" ? "series" : "movie");
       }
       const id = await tmdbImdbId(settings.tmdbKey, meta.id);
       if (!id) return;
@@ -548,11 +586,22 @@ const PosterCard = memo(function PosterCard({
       if (settings.mdblistKey && wantMdblist) {
         mdblistCardPrefetch(id, meta.type === "series" ? "show" : "movie");
       }
-      if (wantCinemetaRating) cinemetaRatingPrefetch(id, meta.type === "series" ? "series" : "movie");
+      if (wantCinemetaRating)
+        cinemetaRatingPrefetch(id, meta.type === "series" ? "series" : "movie");
       if (settings.showDoubanBadge) doubanPrefetch(id, meta.type === "series" ? "show" : "movie");
     });
     return () => off?.();
-  }, [meta.id, meta.type, settings.tmdbKey, settings.omdbKey, settings.mdblistKey, wantMdblist, settings.rpdbKey, wantCinemetaRating, settings.showDoubanBadge]);
+  }, [
+    meta.id,
+    meta.type,
+    settings.tmdbKey,
+    settings.omdbKey,
+    settings.mdblistKey,
+    wantMdblist,
+    settings.rpdbKey,
+    wantCinemetaRating,
+    settings.showDoubanBadge,
+  ]);
 
   const awardYear = parseAwardYear(meta.releaseInfo);
   const awardImdb =
@@ -560,7 +609,8 @@ const PosterCard = memo(function PosterCard({
   const classicWin = useClassicAwardWin(meta, awardImdb);
   const animeAwardWin =
     settings.awardTabs && isAnimeCardId
-      ? (findTopAward(awardLookupName ?? meta.name, awardYear) ?? findTopAward(meta.name, awardYear))
+      ? (findTopAward(awardLookupName ?? meta.name, awardYear) ??
+        findTopAward(meta.name, awardYear))
       : null;
   const hasAwardWin = !!animeAwardWin || !!classicWin;
   const awardTop = hasAwardWin && settings.awardTabPosition === "top";
@@ -569,7 +619,10 @@ const PosterCard = memo(function PosterCard({
     settings.showCardBadges &&
     !settings.awardTabs &&
     (isAnimeCardId
-      ? !!(findTopAward(awardLookupName ?? meta.name, awardYear) ?? findTopAward(meta.name, awardYear))
+      ? !!(
+          findTopAward(awardLookupName ?? meta.name, awardYear) ??
+          findTopAward(meta.name, awardYear)
+        )
       : !!classicWin);
   const watchlistPos =
     settings.watchlistBadge === "topEnd"
@@ -581,7 +634,11 @@ const PosterCard = memo(function PosterCard({
   return (
     <button
       ref={ref}
-      onClick={() => (meta.type === "manga" ? openMangaTarget(meta) : openMeta(meta, isAnimeCardId ? { exact: true } : undefined))}
+      onClick={() =>
+        meta.type === "manga"
+          ? openMangaTarget(meta)
+          : openMeta(meta, isAnimeCardId ? { exact: true } : undefined)
+      }
       onContextMenu={(e) => openContextMenu(e, { kind: "meta", meta })}
       onFocus={(e) => {
         expandingCard.onFocus();
@@ -645,7 +702,10 @@ const PosterCard = memo(function PosterCard({
           <div
             aria-hidden
             className="pointer-events-none absolute inset-0 rounded-[var(--poster-radius,12px)] opacity-0 transition-opacity duration-300 ease-out group-hover:opacity-100 motion-reduce:transition-none"
-            style={{ background: "linear-gradient(105deg, transparent 44%, rgba(255,255,255,0.12) 50%, transparent 56%)" }}
+            style={{
+              background:
+                "linear-gradient(105deg, transparent 44%, rgba(255,255,255,0.12) 50%, transparent 56%)",
+            }}
           />
         )}
         {activeCustom ? (
@@ -655,7 +715,11 @@ const PosterCard = memo(function PosterCard({
             onPlay={() => {
               if (meta.isCollection) openMeta(meta);
               else if (meta.type === "manga") openMangaTarget(meta);
-              else if (meta.type === "movie") openPicker(meta, undefined, { autoPlay: settings.instantPlay, resume: hasResumeProgress(meta.id) });
+              else if (meta.type === "movie")
+                openPicker(meta, undefined, {
+                  autoPlay: settings.instantPlay,
+                  resume: hasResumeProgress(meta.id),
+                });
               else openMeta(meta);
             }}
           />
@@ -666,80 +730,98 @@ const PosterCard = memo(function PosterCard({
             onPlay={() => {
               if (meta.isCollection) openMeta(meta);
               else if (meta.type === "manga") openMangaTarget(meta);
-              else if (meta.type === "movie") openPicker(meta, undefined, { autoPlay: settings.instantPlay, resume: hasResumeProgress(meta.id) });
+              else if (meta.type === "movie")
+                openPicker(meta, undefined, {
+                  autoPlay: settings.instantPlay,
+                  resume: hasResumeProgress(meta.id),
+                });
               else openMeta(meta);
             }}
           />
         ) : null}
         <div className={badgeFade}>
-        {showTop10 && <TopTenRibbon side={settings.top10RibbonSide} />}
-        {hasDub && (
-          <span className={`pointer-events-none absolute start-2 ${stackTop(0, ribbonLeft)} z-10 rounded-md bg-accent/90 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-[0.14em] text-canvas ring-1 ring-black/10`}>
-            DUB
-          </span>
-        )}
-        {settings.showCardBadges && (
-          <>
-            {rerun && <RerunBadge year={meta.releaseInfo} dubShift={hasDub} ribbonShift={ribbonLeft} />}
-            {showCinema && <CinemaBadge dubShift={hasDub} ribbonShift={ribbonLeft} />}
-            {newBadge && <Badge label={t(newBadge.label)} tone={newBadge.tone} kids={kids} dubShift={hasDub} ribbonShift={ribbonLeft} />}
-            {!settings.awardTabs && isAnimeCardId && (
-              <AnimeAwardBadge
-                name={awardLookupName ?? meta.name}
-                fallbackName={meta.name}
-                year={parseAwardYear(meta.releaseInfo)}
-                stacked={rerun || showCinema || !!newBadge}
-                dubShift={hasDub}
-                ribbonShift={ribbonLeft}
-              />
-            )}
-            {!settings.awardTabs && !isAnimeCardId && (
-              <ClassicAwardBadge
-                win={classicWin}
-                stacked={rerun || showCinema || !!newBadge}
-                dubShift={ribbonLeft}
-              />
-            )}
-          </>
-        )}
-        {settings.awardTabs && isAnimeCardId && (
-          <AnimeAwardTab
-            name={awardLookupName ?? meta.name}
-            fallbackName={meta.name}
-            year={parseAwardYear(meta.releaseInfo)}
-            below={awardBelow}
-            top={awardTop}
-          />
-        )}
-        {settings.awardTabs && !isAnimeCardId && (
-          <ClassicAwardTab win={classicWin} below={awardBelow} top={awardTop} />
-        )}
-        {inWatchlist && settings.watchlistBadge !== "off" && (
-          <span
-            className={`pointer-events-none absolute flex h-6 w-6 items-center justify-center rounded-full bg-canvas/95 text-ink ring-1 ring-edge-soft/70 ${watchlistPos}`}
-            title={t("In your watchlist")}
-            aria-label={t("In watchlist")}
-          >
-            <Bookmark size={11} strokeWidth={2.6} fill="currentColor" />
-          </span>
-        )}
-        {settings.showWatchedBadge && <WatchStateBadge badge={watchBadge} className={watchedPos} />}
-        {settings.showLocalLibraryBadge && inLocalLibrary && (
-          <LocalDot
-            title={t("In your local library")}
-            className={`bottom-1.5 ${settings.watchlistBadge === "bottomStart" ? "start-9" : "start-1.5"}`}
-          />
-        )}
-        {kids ? (
-          cardRating && <KidsStarBadge value={cardRating} placement={settings.badgePlacement} />
-        ) : (
-          <ScoreStack
-            badges={cardBadges}
-            limit={settings.cardBadgeLimit}
-            placement={settings.badgePlacement}
-            raised={awardBelow}
-          />
-        )}
+          {showTop10 && <TopTenRibbon side={settings.top10RibbonSide} />}
+          {hasDub && (
+            <span
+              className={`pointer-events-none absolute start-2 ${stackTop(0, ribbonLeft)} z-10 rounded-md bg-accent/90 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-[0.14em] text-canvas ring-1 ring-black/10`}
+            >
+              DUB
+            </span>
+          )}
+          {settings.showCardBadges && (
+            <>
+              {rerun && (
+                <RerunBadge year={meta.releaseInfo} dubShift={hasDub} ribbonShift={ribbonLeft} />
+              )}
+              {showCinema && <CinemaBadge dubShift={hasDub} ribbonShift={ribbonLeft} />}
+              {newBadge && (
+                <Badge
+                  label={t(newBadge.label)}
+                  tone={newBadge.tone}
+                  kids={kids}
+                  dubShift={hasDub}
+                  ribbonShift={ribbonLeft}
+                />
+              )}
+              {!settings.awardTabs && isAnimeCardId && (
+                <AnimeAwardBadge
+                  name={awardLookupName ?? meta.name}
+                  fallbackName={meta.name}
+                  year={parseAwardYear(meta.releaseInfo)}
+                  stacked={rerun || showCinema || !!newBadge}
+                  dubShift={hasDub}
+                  ribbonShift={ribbonLeft}
+                />
+              )}
+              {!settings.awardTabs && !isAnimeCardId && (
+                <ClassicAwardBadge
+                  win={classicWin}
+                  stacked={rerun || showCinema || !!newBadge}
+                  dubShift={ribbonLeft}
+                />
+              )}
+            </>
+          )}
+          {settings.awardTabs && isAnimeCardId && (
+            <AnimeAwardTab
+              name={awardLookupName ?? meta.name}
+              fallbackName={meta.name}
+              year={parseAwardYear(meta.releaseInfo)}
+              below={awardBelow}
+              top={awardTop}
+            />
+          )}
+          {settings.awardTabs && !isAnimeCardId && (
+            <ClassicAwardTab win={classicWin} below={awardBelow} top={awardTop} />
+          )}
+          {inWatchlist && settings.watchlistBadge !== "off" && (
+            <span
+              className={`pointer-events-none absolute flex h-6 w-6 items-center justify-center rounded-full bg-canvas/95 text-ink ring-1 ring-edge-soft/70 ${watchlistPos}`}
+              title={t("In your watchlist")}
+              aria-label={t("In watchlist")}
+            >
+              <Bookmark size={11} strokeWidth={2.6} fill="currentColor" />
+            </span>
+          )}
+          {settings.showWatchedBadge && (
+            <WatchStateBadge badge={watchBadge} className={watchedPos} />
+          )}
+          {settings.showLocalLibraryBadge && inLocalLibrary && (
+            <LocalDot
+              title={t("In your local library")}
+              className={`bottom-1.5 ${settings.watchlistBadge === "bottomStart" ? "start-9" : "start-1.5"}`}
+            />
+          )}
+          {kids ? (
+            cardRating && <KidsStarBadge value={cardRating} placement={settings.badgePlacement} />
+          ) : (
+            <ScoreStack
+              badges={cardBadges}
+              limit={settings.cardBadgeLimit}
+              placement={settings.badgePlacement}
+              raised={awardBelow}
+            />
+          )}
         </div>
       </div>
       {!settings.hidePosterTitles && (
@@ -754,7 +836,10 @@ const PosterCard = memo(function PosterCard({
             {preferredTitle || translatedTitle || meta.name}
           </p>
           {reason && !kids && (
-            <p className="line-clamp-1 text-[11px] leading-tight text-ink-subtle" title={reasonDetail}>
+            <p
+              className="line-clamp-1 text-[11px] leading-tight text-ink-subtle"
+              title={reasonDetail}
+            >
               {reason}
             </p>
           )}
@@ -766,7 +851,19 @@ const PosterCard = memo(function PosterCard({
 
 type BadgeTone = "default" | "accent";
 
-function Badge({ label, tone = "default", kids = false, dubShift = false, ribbonShift = false }: { label: string; tone?: BadgeTone; kids?: boolean; dubShift?: boolean; ribbonShift?: boolean }) {
+function Badge({
+  label,
+  tone = "default",
+  kids = false,
+  dubShift = false,
+  ribbonShift = false,
+}: {
+  label: string;
+  tone?: BadgeTone;
+  kids?: boolean;
+  dubShift?: boolean;
+  ribbonShift?: boolean;
+}) {
   const styles = kids
     ? "bg-black text-white"
     : tone === "accent"
@@ -781,7 +878,13 @@ function Badge({ label, tone = "default", kids = false, dubShift = false, ribbon
   );
 }
 
-function KidsStarBadge({ value, placement = "bottom" }: { value: string; placement?: "top" | "bottom" }) {
+function KidsStarBadge({
+  value,
+  placement = "bottom",
+}: {
+  value: string;
+  placement?: "top" | "bottom";
+}) {
   return (
     <span
       className={`pointer-events-none absolute end-1 grid h-9 w-9 place-items-center ${
@@ -844,7 +947,7 @@ function AnimeAwardTab({
   const primary = findTopAward(name, year);
   const win = primary ?? (fallbackName ? findTopAward(fallbackName, year) : null);
   if (!win) return null;
-  const lookupName = primary ? name : fallbackName ?? name;
+  const lookupName = primary ? name : (fallbackName ?? name);
   let label: string;
   if (win.source === "crunchyroll") {
     const count =
@@ -907,22 +1010,43 @@ function AnimeAwardBadge({
   );
 }
 
-function CinemaBadge({ dubShift = false, ribbonShift = false }: { dubShift?: boolean; ribbonShift?: boolean }) {
+function CinemaBadge({
+  dubShift = false,
+  ribbonShift = false,
+}: {
+  dubShift?: boolean;
+  ribbonShift?: boolean;
+}) {
   const t = useT();
   return (
-    <span className={`harbor-cinema-badge absolute start-2 ${stackTop(dubShift ? 1 : 0, ribbonShift)} flex items-center gap-1 rounded-md bg-canvas/95 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-[0.14em]`}>
+    <span
+      className={`harbor-cinema-badge absolute start-2 ${stackTop(dubShift ? 1 : 0, ribbonShift)} flex items-center gap-1 rounded-md bg-canvas/95 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-[0.14em]`}
+    >
       <ClapperMini size={10} />
       <span>{t("In Cinema")}</span>
     </span>
   );
 }
 
-function RerunBadge({ year, dubShift = false, ribbonShift = false }: { year?: string; dubShift?: boolean; ribbonShift?: boolean }) {
+function RerunBadge({
+  year,
+  dubShift = false,
+  ribbonShift = false,
+}: {
+  year?: string;
+  dubShift?: boolean;
+  ribbonShift?: boolean;
+}) {
   const t = useT();
   return (
-    <span className={`absolute start-2 ${stackTop(dubShift ? 1 : 0, ribbonShift)} flex items-center gap-1 rounded-md border border-edge-soft bg-canvas/95 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-[0.14em] text-ink-muted`}>
+    <span
+      className={`absolute start-2 ${stackTop(dubShift ? 1 : 0, ribbonShift)} flex items-center gap-1 rounded-md border border-edge-soft bg-canvas/95 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-[0.14em] text-ink-muted`}
+    >
       <RefreshCcw size={9} strokeWidth={2.4} />
-      <span>{t("Rerun")}{year ? ` · ${year}` : ""}</span>
+      <span>
+        {t("Rerun")}
+        {year ? ` · ${year}` : ""}
+      </span>
     </span>
   );
 }

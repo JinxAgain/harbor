@@ -32,7 +32,7 @@ export async function enrichTopTitles(
           return;
         }
         if (t.id.startsWith("tt")) {
-          const m = await fetchMeta(t.type === "movie" ? "movie" : "series", t.id);
+          const m = await fetchMeta(t.type === "movie" || t.isMovie ? "movie" : "series", t.id);
           if (m?.poster) posters[t.id] = m.poster;
           for (const g of m?.genres ?? []) counts.set(g, (counts.get(g) ?? 0) + t.count);
           const cast = (m as { cast?: string[] } | null)?.cast ?? [];

@@ -176,9 +176,18 @@ export async function fetchSimklProfileStats(): Promise<SimklProfileStatsResult>
   let moviesCompleted = 0;
   let showsCompleted = 0;
   let lastWatchedAt: string | null = null;
+  let lastWatchedMs = -Infinity;
   for (const it of items) {
-    if (it.watchedAt && (lastWatchedAt === null || it.watchedAt > lastWatchedAt)) {
-      lastWatchedAt = it.watchedAt;
+    if (it.watchedAt) {
+      const ms = Date.parse(it.watchedAt);
+      if (Number.isFinite(ms)) {
+        if (ms > lastWatchedMs) {
+          lastWatchedMs = ms;
+          lastWatchedAt = it.watchedAt;
+        }
+      } else if (lastWatchedAt === null || it.watchedAt > lastWatchedAt) {
+        lastWatchedAt = it.watchedAt;
+      }
     }
     if (it.status != null && it.status !== "completed") continue;
     if (it.type === "movie") moviesCompleted += 1;

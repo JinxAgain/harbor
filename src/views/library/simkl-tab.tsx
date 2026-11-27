@@ -12,7 +12,7 @@ import {
   type SimklCacheItem,
   type SimklCache,
 } from "@/lib/simkl/activities";
-import { useSimkl } from "@/lib/simkl/provider";
+import { useSimkl, useSimklSyncState } from "@/lib/simkl/provider";
 import {
   groupAnimeByFranchise,
   enhanceGroupsWithRelations,
@@ -68,7 +68,8 @@ function cacheItemToMeta(item: SimklCacheItem): Meta {
 export function SimklTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | null> }) {
   const tr = useT();
   const { settings } = useSettings();
-  const { syncState, syncNow } = useSimkl();
+  const { syncNow } = useSimkl();
+  const syncState = useSimklSyncState();
   const [cache, setCache] = useState<SimklCache | null>(() => getLocalCache());
   const [status, setStatus] = useState<"loading" | "ready" | "error">(() =>
     getLocalCache() ? "ready" : "loading",
@@ -76,14 +77,17 @@ export function SimklTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | nu
   const [subTab, setSubTab] = useState<"movies" | "shows" | "anime">("movies");
   const [enhancedFranchises, setEnhancedFranchises] = useState<AnimeFranchise[]>([]);
 
+  const syncFranchises = useMemo(() => {
+    if (!cache || subTab !== "anime") return [];
+    return groupAnimeByFranchise(Object.values(cache.items).filter(isAnimeLikeItem));
+  }, [cache, subTab]);
+
   useEffect(() => {
-    if (!cache || subTab !== "anime") {
-      if (!cache) setEnhancedFranchises([]);
+    if (subTab !== "anime" || syncFranchises.length === 0) {
+      setEnhancedFranchises([]);
       return;
     }
 
-    const animeItems = Object.values(cache.items).filter(isAnimeLikeItem);
-    const syncFranchises = groupAnimeByFranchise(animeItems);
     setEnhancedFranchises(syncFranchises);
 
     let cancelled = false;
@@ -99,7 +103,7 @@ export function SimklTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | nu
     return () => {
       cancelled = true;
     };
-  }, [cache, subTab]);
+  }, [subTab, syncFranchises]);
 
   useEffect(() => {
     let cancelled = false;
@@ -126,15 +130,17 @@ export function SimklTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | nu
 
     const unsub = subscribeSimklCache(refreshFromMemory);
 
-    syncWatchlistCache()
-      .then((updated) => {
-        if (cancelled) return;
-        setCache(updated);
-        setStatus("ready");
-      })
-      .catch(() => {
-        if (!cancelled && !getLocalCache()) setStatus("error");
-      });
+    if (!initial?.lastSync) {
+      syncWatchlistCache()
+        .then((updated) => {
+          if (cancelled) return;
+          setCache(updated);
+          setStatus("ready");
+        })
+        .catch(() => {
+          if (!cancelled && !getLocalCache()) setStatus("error");
+        });
+    }
 
     return () => {
       cancelled = true;
@@ -157,16 +163,18 @@ export function SimklTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | nu
     }
   }, [subTab, allowedStatuses, statusFilter]);
 
+  useEffect(() => {
+    scrollRef?.current?.scrollTo({ top: 0 });
+  }, [subTab, statusFilter, scrollRef]);
+
+  const activeFranchises = enhancedFranchises.length > 0 ? enhancedFranchises : syncFranchises;
+
   const statusCounts = useMemo(() => {
     const counts: Record<string, number> = {};
     if (!cache) return counts;
 
     if (subTab === "anime") {
-      const franchises =
-        enhancedFranchises.length > 0
-          ? enhancedFranchises
-          : groupAnimeByFranchise(Object.values(cache.items).filter(isAnimeLikeItem));
-      for (const franchise of franchises) {
+      for (const franchise of activeFranchises) {
         const statuses = new Set(franchise.items.map((i) => i.status));
         for (const st of statuses) {
           counts[st] = (counts[st] ?? 0) + 1;
@@ -188,7 +196,7 @@ export function SimklTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | nu
       counts[item.status] = (counts[item.status] ?? 0) + 1;
     }
     return counts;
-  }, [cache, subTab, enhancedFranchises]);
+  }, [cache, subTab, activeFranchises]);
 
   const [type, setType] = useState<TypeKey>("all");
   const [query, setQuery] = useState("");
@@ -197,20 +205,18 @@ export function SimklTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | nu
     if (!cache) return [];
 
     if (subTab === "anime") {
-      return enhancedFranchises
+      return activeFranchises
         .filter((franchise) => franchise.items.some((item) => item.status === statusFilter))
         .map((franchise) => {
+          const matching = franchise.items.filter((item) => item.status === statusFilter);
           const representativeItem = (() => {
-            const watching = franchise.items.filter((item) => item.status === "watching");
-            if (watching.length > 0) {
-              watching.sort((a, b) => {
-                const tA = a.watchedAt ? new Date(a.watchedAt).getTime() : 0;
-                const tB = b.watchedAt ? new Date(b.watchedAt).getTime() : 0;
-                return tB - tA;
-              });
-              return watching[0];
-            }
-            return franchise.items[0];
+            const pool = matching.length > 0 ? matching : franchise.items;
+            const sorted = [...pool].sort((a, b) => {
+              const tA = a.watchedAt ? Date.parse(a.watchedAt) : 0;
+              const tB = b.watchedAt ? Date.parse(b.watchedAt) : 0;
+              return (Number.isFinite(tB) ? tB : 0) - (Number.isFinite(tA) ? tA : 0);
+            });
+            return sorted[0];
           })();
 
           if (!representativeItem) return null;
@@ -260,7 +266,7 @@ export function SimklTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | nu
         meta: cacheItemToMeta(item),
         date: item.watchedAt ? parseTs(item.watchedAt) : null,
       }));
-  }, [cache, subTab, statusFilter, enhancedFranchises]);
+  }, [cache, subTab, statusFilter, activeFranchises]);
 
   const counts = useMemo(() => countByType(filteredItems), [filteredItems]);
   const visible = useMemo(

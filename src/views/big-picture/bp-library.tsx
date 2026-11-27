@@ -221,13 +221,15 @@ export function BpLibrary({ onSelect }: { onSelect: (m: Meta) => void }) {
   );
   const dated = useMemo(() => visible.some((e) => e.date != null), [visible]);
   const years = useMemo(() => visible.some((e) => e.meta.releaseInfo), [visible]);
+  const sorts = SORTS.filter((item) => item.id !== "year" || years);
+  const effectiveSort: SortKey = sorts.some((x) => x.id === sort) ? sort : "recent";
   const ownedTab = tab === "local" || tab === "media-servers";
   const sections = useMemo(() => {
     if (ownedTab) return sortOwned(visible, ownedSort, sortDir);
     if (tab === "watching") {
       const sortBucket = (entries: BpLibEntry[]) => {
-        if (sort === "recent") return entries;
-        return buildBpSections(entries, sort, true).flatMap((s) => s.items);
+        if (effectiveSort === "recent") return entries;
+        return buildBpSections(entries, effectiveSort, true).flatMap((s) => s.items);
       };
       const out: BpLibSection[] = [];
       const unwatched = sortBucket(visible.filter((e) => e.group === "unwatched"));
@@ -240,8 +242,8 @@ export function BpLibrary({ onSelect }: { onSelect: (m: Meta) => void }) {
       }
       return out;
     }
-    return buildBpSections(visible, sort, flat);
-  }, [visible, ownedTab, tab, ownedSort, sortDir, sort, flat]);
+    return buildBpSections(visible, effectiveSort, flat);
+  }, [visible, ownedTab, tab, ownedSort, sortDir, effectiveSort, flat]);
   const paged = useMemo(() => capBpSections(sections, limit), [sections, limit]);
 
   const groupCount = useMemo(() => {
@@ -269,7 +271,6 @@ export function BpLibrary({ onSelect }: { onSelect: (m: Meta) => void }) {
   const showEmpty = visible.length === 0 && !first;
 
   const tabLabel = tabs.find((x) => x.id === tab)?.label ?? "";
-  const sorts = SORTS.filter((item) => item.id !== "year" || years);
 
   const filterGroups: BpFilterGroup[] = [];
   if (feed.groups.length > 0) {
@@ -341,7 +342,7 @@ export function BpLibrary({ onSelect }: { onSelect: (m: Meta) => void }) {
       : {
           key: "sort",
           heading: t("Sort"),
-          active: sort,
+          active: effectiveSort,
           onPick: (id) => update({ librarySort: id as SortKey }),
           options: sorts.map((item) => ({ id: item.id, label: t(item.label) })),
         },
@@ -392,7 +393,7 @@ export function BpLibrary({ onSelect }: { onSelect: (m: Meta) => void }) {
     tab !== "watching" ? (TYPES.find((x) => x.id === type)?.label ?? "") : "",
     ownedTab
       ? (OWNED_SORTS.find((x) => x.id === ownedSort)?.label ?? "")
-      : (sorts.find((x) => x.id === sort)?.label ?? ""),
+      : (sorts.find((x) => x.id === effectiveSort)?.label ?? "Recent"),
     ownedTab ? (sortDir === "asc" ? "Ascending" : "Descending") : "",
   ]
     .filter(Boolean)

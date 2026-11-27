@@ -228,11 +228,6 @@ export async function addToWatchlist(target: SimklTarget): Promise<boolean> {
 export async function removeFromWatchlist(target: SimklTarget): Promise<boolean> {
   try {
     const ids = target.kind === "movie" ? target.ids : simklTargetIds(target);
-    resetActivitiesGate?.({
-      kind: "remove-target",
-      ids: ids as Record<string, unknown>,
-      targetKind: target.kind,
-    });
     const body = target.kind === "movie" ? { movies: [{ ids }] } : { shows: [{ ids }] };
     await simklRequest("/sync/history/remove", { method: "POST", body });
     invalidateWatchlistCache();

@@ -6,9 +6,17 @@ export type WatchEvent = {
   type: WatchType;
   watchedAt: number;
   imdb?: string;
+  isMovie?: boolean;
 };
 
-export type TopTitle = { title: string; count: number; imdb?: string; id: string; type: WatchType };
+export type TopTitle = {
+  title: string;
+  count: number;
+  imdb?: string;
+  id: string;
+  type: WatchType;
+  isMovie?: boolean;
+};
 export type HeatCell = { date: string; count: number };
 
 export type WrappedSource = "trakt" | "simkl" | "local" | "empty";

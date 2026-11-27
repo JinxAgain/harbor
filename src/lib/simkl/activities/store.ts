@@ -1,7 +1,15 @@
 import { activeProfileId } from "@/lib/active-profile-id";
-import { idbCacheDelete, idbCacheGet, idbCacheSet } from "@/lib/idb-cache";
+import { idbCacheDelete, idbCacheGet, idbCacheSet, idbCacheSetResult } from "@/lib/idb-cache";
 import { setItemWithRecovery } from "@/lib/storage-recovery";
 import type { WatchlistStatus } from "../list-status";
+
+async function writeIdbEntry(key: string, entry: { at: number; data: unknown }): Promise<boolean> {
+  if (typeof idbCacheSetResult === "function") {
+    return idbCacheSetResult(key, entry);
+  }
+  await idbCacheSet(key, entry);
+  return true;
+}
 
 export const SIMKL_CACHE_SCHEMA_VERSION = 3;
 
@@ -36,6 +44,7 @@ export type SimklSeriesBadgeState =
 export type SimklCache = {
   schemaVersion?: number;
   lastSync: string | null;
+  lastSyncedAt?: string | null;
   lastWatchingRefresh?: string | null;
   activities: {
     movies: string | null;
@@ -48,6 +57,9 @@ export type SimklCache = {
   tmdbToSimkl: Record<string, number>;
   malToSimkl: Record<string, number>;
   kitsuToSimkl: Record<string, number>;
+  anilistToSimkl?: Record<string, number>;
+  anidbToSimkl?: Record<string, number>;
+  orphanRatings?: Record<string, number>;
 };
 
 export interface RawIds {
@@ -80,18 +92,33 @@ export function simklIdbKey(profile = activeProfileId()): string {
 let memoryCache: SimklCache | null = null;
 let memoryCacheLoaded = false;
 let memoryCacheProfile: string | null = null;
+let idbHydratedProfile: string | null = null;
 let cacheVersion = 0;
 let storeGeneration = 0;
 let writeTimeout: ReturnType<typeof setTimeout> | number | null = null;
 let pendingWrite: { profile: string; key: string; data: SimklCache } | null = null;
 const hydrationInflight = new Map<string, Promise<SimklCache | null>>();
 const cacheSubs = new Set<() => void>();
+let mutationJournal: Array<{ version: number; simklId: number; deleted: boolean }> = [];
+const MAX_MUTATION_JOURNAL = 500;
+
+export function getMutatedSimklIdsSince(sinceVersion: number): Map<number, boolean> {
+  const out = new Map<number, boolean>();
+  for (const entry of mutationJournal) {
+    if (entry.version > sinceVersion) {
+      out.set(entry.simklId, entry.deleted);
+    }
+  }
+  return out;
+}
 
 type DerivedIndexes = {
   version: number;
   completedMovieIds: Set<string>;
+  completedSeriesIds: Set<string>;
   allWatchedIds: Set<string>;
   seriesBadges: Map<string, SimklSeriesBadgeState>;
+  seriesStatuses: Map<string, WatchlistStatus>;
   counts: { movies: number; shows: number; anime: number; total: number };
 };
 let derivedCache: DerivedIndexes | null = null;
@@ -150,25 +177,14 @@ function clearWriteTimer(): void {
   writeTimeout = null;
 }
 
-function flushPendingWrite(): void {
-  clearWriteTimer();
-  const pw = pendingWrite;
-  pendingWrite = null;
-  if (!pw) return;
-  if (typeof indexedDB !== "undefined") {
-    void idbCacheSet(pw.key, { at: Date.now(), data: pw.data }).catch((e) => {
-      console.error("Failed to save SIMKL cache to IndexedDB", e);
-    });
-    removeLegacyLocalKeys(pw.profile);
-    return;
-  }
+function writeLocalStorageBackup(profile: string, data: SimklCache): void {
   if (typeof window === "undefined" || typeof localStorage === "undefined") return;
   try {
-    const lsKey = legacyCacheKey(pw.profile);
-    const fullPayload = serializeCacheForStorage(pw.data, false);
+    const lsKey = legacyCacheKey(profile);
+    const fullPayload = serializeCacheForStorage(data, false);
     const ok = setItemWithRecovery(lsKey, fullPayload);
     if (!ok) {
-      const slimPayload = serializeCacheForStorage(pw.data, true);
+      const slimPayload = serializeCacheForStorage(data, true);
       setItemWithRecovery(lsKey, slimPayload);
     }
   } catch (e) {
@@ -176,9 +192,46 @@ function flushPendingWrite(): void {
   }
 }
 
+function flushPendingWrite(): void {
+  clearWriteTimer();
+  const pw = pendingWrite;
+  pendingWrite = null;
+  if (!pw) return;
+  if (typeof indexedDB !== "undefined") {
+    void writeIdbEntry(pw.key, { at: Date.now(), data: pw.data })
+      .then((ok) => {
+        if (ok) {
+          removeLegacyLocalKeys(pw.profile);
+        } else {
+          writeLocalStorageBackup(pw.profile, pw.data);
+        }
+      })
+      .catch((e) => {
+        console.error("Failed to save SIMKL cache to IndexedDB", e);
+        writeLocalStorageBackup(pw.profile, pw.data);
+      });
+    return;
+  }
+  writeLocalStorageBackup(pw.profile, pw.data);
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushPendingWrite);
+}
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushPendingWrite();
+  });
+}
+
 export function hydrateLocalCache(): Promise<SimklCache | null> {
   const profile = activeProfileId();
-  if (memoryCacheLoaded && memoryCacheProfile === profile && memoryCache !== null) {
+  if (
+    idbHydratedProfile === profile &&
+    memoryCacheLoaded &&
+    memoryCacheProfile === profile &&
+    memoryCache !== null
+  ) {
     return Promise.resolve(memoryCache);
   }
   const existing = hydrationInflight.get(profile);
@@ -196,6 +249,7 @@ export function hydrateLocalCache(): Promise<SimklCache | null> {
         memoryCache = fromIdb;
         memoryCacheLoaded = true;
         memoryCacheProfile = profile;
+        idbHydratedProfile = profile;
         removeLegacyLocalKeys(profile);
         notifyCacheSubscribers();
         return fromIdb;
@@ -206,10 +260,14 @@ export function hydrateLocalCache(): Promise<SimklCache | null> {
       if (activeProfileId() !== profile) return null;
       if (gen !== storeGeneration) return memoryCache;
       if (legacy) {
-        await idbCacheSet(simklIdbKey(profile), { at: Date.now(), data: legacy }).catch(() => {});
+        const persisted = await writeIdbEntry(simklIdbKey(profile), {
+          at: Date.now(),
+          data: legacy,
+        }).catch(() => false);
         if (activeProfileId() !== profile) return null;
         if (gen !== storeGeneration) return memoryCache;
-        removeLegacyLocalKeys(profile);
+        if (persisted) removeLegacyLocalKeys(profile);
+        idbHydratedProfile = profile;
         notifyCacheSubscribers();
         return legacy;
       }
@@ -217,6 +275,7 @@ export function hydrateLocalCache(): Promise<SimklCache | null> {
       memoryCache = null;
       memoryCacheLoaded = true;
       memoryCacheProfile = profile;
+      idbHydratedProfile = profile;
       return null;
     } finally {
       hydrationInflight.delete(profile);
@@ -234,7 +293,7 @@ export function serializeCacheForStorage(
   if (!slimCompletedEpisodes) return JSON.stringify(cache);
   const slimItems: Record<string, SimklCacheItem> = {};
   for (const [k, item] of Object.entries(cache.items)) {
-    if (item.watchedEpisodes && (item.status === "completed" || item.status === "dropped")) {
+    if (item.watchedEpisodes && item.status === "completed") {
       const { watchedEpisodes: _, ...rest } = item;
       slimItems[k] = rest;
     } else {
@@ -244,7 +303,10 @@ export function serializeCacheForStorage(
   return JSON.stringify({ ...cache, items: slimItems });
 }
 
-export function saveLocalCache(cache: SimklCache) {
+export function saveLocalCache(
+  cache: SimklCache,
+  mutation?: { simklId: number; deleted?: boolean },
+) {
   const profile = activeProfileId();
   const key = simklIdbKey(profile);
   // Snapshot the top-level cache reference on every save so React Object.is checks
@@ -254,8 +316,19 @@ export function saveLocalCache(cache: SimklCache) {
   memoryCache = snapshot;
   memoryCacheLoaded = true;
   memoryCacheProfile = profile;
+  idbHydratedProfile = profile;
   pendingWrite = { profile, key, data: snapshot };
   notifyCacheSubscribers();
+  if (mutation) {
+    mutationJournal.push({
+      version: cacheVersion,
+      simklId: mutation.simklId,
+      deleted: mutation.deleted === true,
+    });
+    if (mutationJournal.length > MAX_MUTATION_JOURNAL) {
+      mutationJournal = mutationJournal.slice(-MAX_MUTATION_JOURNAL);
+    }
+  }
 
   if (typeof indexedDB !== "undefined") {
     if (writeTimeout !== null) return;
@@ -283,6 +356,8 @@ export function clearLocalCache() {
   memoryCache = null;
   memoryCacheLoaded = true;
   memoryCacheProfile = profile;
+  idbHydratedProfile = profile;
+  mutationJournal = [];
   hydrationInflight.delete(profile);
   removeLegacyLocalKeys(profile);
   if (typeof indexedDB !== "undefined") {
@@ -297,19 +372,47 @@ export function resetForProfile() {
   memoryCache = null;
   memoryCacheLoaded = false;
   memoryCacheProfile = null;
+  idbHydratedProfile = null;
+  mutationJournal = [];
+  hydrationInflight.clear();
   notifyCacheSubscribers();
+}
+
+export function purgeProfileCache(profileId: string): void {
+  if (pendingWrite?.profile === profileId) {
+    clearWriteTimer();
+    pendingWrite = null;
+  }
+  hydrationInflight.delete(profileId);
+  if (memoryCacheProfile === profileId) {
+    storeGeneration += 1;
+    memoryCache = null;
+    memoryCacheLoaded = false;
+    memoryCacheProfile = null;
+    idbHydratedProfile = null;
+    mutationJournal = [];
+    notifyCacheSubscribers();
+  }
+  removeLegacyLocalKeys(profileId);
+  if (typeof indexedDB !== "undefined") {
+    void idbCacheDelete(simklIdbKey(profileId)).catch(() => {});
+  }
 }
 
 export function emptyCache(): SimklCache {
   return {
     schemaVersion: SIMKL_CACHE_SCHEMA_VERSION,
     lastSync: null,
+    lastSyncedAt: null,
     activities: null,
     items: {},
     imdbToSimkl: {},
     tmdbToSimkl: {},
     malToSimkl: {},
     kitsuToSimkl: {},
+    anilistToSimkl: {},
+    anidbToSimkl: {},
+    orphanRatings: {},
   };
 }
 
@@ -330,6 +433,12 @@ export function indexItem(cache: SimklCache, item: SimklCacheItem, ids: RawIds |
   if (ids.kitsu != null) {
     cache.kitsuToSimkl[String(ids.kitsu)] = simklId;
   }
+  if (ids.anilist != null) {
+    (cache.anilistToSimkl ??= {})[String(ids.anilist)] = simklId;
+  }
+  if (ids.anidb != null) {
+    (cache.anidbToSimkl ??= {})[String(ids.anidb)] = simklId;
+  }
 }
 
 export function pruneItem(cache: SimklCache, simklId: number) {
@@ -340,14 +449,22 @@ export function pruneItem(cache: SimklCache, simklId: number) {
       delete cache.imdbToSimkl[item.ids.imdb];
     }
     if (item.ids.tmdb != null) {
-      const tmdbKey = simklItemIsMovie(item) ? `movie:${item.ids.tmdb}` : `tv:${item.ids.tmdb}`;
-      if (cache.tmdbToSimkl[tmdbKey] === simklId) delete cache.tmdbToSimkl[tmdbKey];
+      const movieKey = `movie:${item.ids.tmdb}`;
+      const tvKey = `tv:${item.ids.tmdb}`;
+      if (cache.tmdbToSimkl[movieKey] === simklId) delete cache.tmdbToSimkl[movieKey];
+      if (cache.tmdbToSimkl[tvKey] === simklId) delete cache.tmdbToSimkl[tvKey];
     }
     if (item.ids.mal != null && cache.malToSimkl[String(item.ids.mal)] === simklId) {
       delete cache.malToSimkl[String(item.ids.mal)];
     }
     if (item.ids.kitsu != null && cache.kitsuToSimkl[String(item.ids.kitsu)] === simklId) {
       delete cache.kitsuToSimkl[String(item.ids.kitsu)];
+    }
+    if (item.ids.anilist != null && cache.anilistToSimkl?.[String(item.ids.anilist)] === simklId) {
+      delete cache.anilistToSimkl[String(item.ids.anilist)];
+    }
+    if (item.ids.anidb != null && cache.anidbToSimkl?.[String(item.ids.anidb)] === simklId) {
+      delete cache.anidbToSimkl[String(item.ids.anidb)];
     }
     return;
   }
@@ -362,6 +479,16 @@ export function pruneItem(cache: SimklCache, simklId: number) {
   }
   for (const key of Object.keys(cache.kitsuToSimkl)) {
     if (cache.kitsuToSimkl[key] === simklId) delete cache.kitsuToSimkl[key];
+  }
+  if (cache.anilistToSimkl) {
+    for (const key of Object.keys(cache.anilistToSimkl)) {
+      if (cache.anilistToSimkl[key] === simklId) delete cache.anilistToSimkl[key];
+    }
+  }
+  if (cache.anidbToSimkl) {
+    for (const key of Object.keys(cache.anidbToSimkl)) {
+      if (cache.anidbToSimkl[key] === simklId) delete cache.anidbToSimkl[key];
+    }
   }
 }
 
@@ -454,7 +581,7 @@ export function computeSimklItemBadge(item: SimklCacheItem): SimklSeriesBadgeSta
   const watchedCount =
     typeof item.watchedEpisodesCount === "number"
       ? item.watchedEpisodesCount
-      : (item.watchedEpisodes?.length ?? 0);
+      : (item.watchedEpisodes?.filter((k) => Number(k.split(":")[0]) > 0).length ?? 0);
 
   if (item.nextToWatch === null) {
     return { kind: "caught_up" };
@@ -479,14 +606,23 @@ function seriesBadgeRank(state: SimklSeriesBadgeState): number {
 }
 
 const ANIME_NATIVE_KEY = /^(kitsu|mal|anilist|anidb|simkl):/;
+const STATUS_RANK: Record<WatchlistStatus, number> = {
+  watching: 5,
+  hold: 4,
+  dropped: 3,
+  completed: 2,
+  plantowatch: 1,
+};
 
 function getDerivedIndexes(cache: SimklCache | null): DerivedIndexes {
   if (!cache) {
     return {
       version: -1,
       completedMovieIds: new Set(),
+      completedSeriesIds: new Set(),
       allWatchedIds: new Set(),
       seriesBadges: new Map(),
+      seriesStatuses: new Map(),
       counts: { movies: 0, shows: 0, anime: 0, total: 0 },
     };
   }
@@ -495,8 +631,10 @@ function getDerivedIndexes(cache: SimklCache | null): DerivedIndexes {
   }
 
   const completedMovieIds = new Set<string>();
+  const completedSeriesIds = new Set<string>();
   const allWatchedIds = new Set<string>();
   const seriesBadges = new Map<string, SimklSeriesBadgeState>();
+  const seriesStatuses = new Map<string, WatchlistStatus>();
   let movies = 0;
   let shows = 0;
   let anime = 0;
@@ -508,19 +646,35 @@ function getDerivedIndexes(cache: SimklCache | null): DerivedIndexes {
 
     const isMovie = simklItemIsMovie(item);
     const isCompletedMovie = isMovie && item.status === "completed";
+    const isCompletedSeries = !isMovie && item.status === "completed";
     const isWatchedEntry =
       item.status === "completed" ||
       ((item.watchedEpisodes?.length ?? 0) > 0 &&
         (item.status === "watching" || item.status === "hold" || item.status === "dropped"));
     const seriesBadge = !isMovie ? computeSimklItemBadge(item) : null;
 
-    if (!isCompletedMovie && !isWatchedEntry && !seriesBadge) continue;
+    if (!isCompletedMovie && !isWatchedEntry && !seriesBadge && isMovie) continue;
     const keys = simklItemAliasKeys(item, cache);
     if (isCompletedMovie) {
       for (const k of keys) completedMovieIds.add(k);
     }
+    if (isCompletedSeries) {
+      for (const k of keys) completedSeriesIds.add(k);
+    }
     if (isWatchedEntry) {
       for (const k of keys) allWatchedIds.add(k);
+    }
+    if (!isMovie) {
+      for (const k of keys) {
+        if (ANIME_NATIVE_KEY.test(k)) {
+          seriesStatuses.set(k, item.status);
+        } else {
+          const prevStatus = seriesStatuses.get(k);
+          if (!prevStatus || STATUS_RANK[item.status] > STATUS_RANK[prevStatus]) {
+            seriesStatuses.set(k, item.status);
+          }
+        }
+      }
     }
     if (seriesBadge) {
       for (const k of keys) {
@@ -550,8 +704,10 @@ function getDerivedIndexes(cache: SimklCache | null): DerivedIndexes {
   const next: DerivedIndexes = {
     version: cacheVersion,
     completedMovieIds,
+    completedSeriesIds,
     allWatchedIds,
     seriesBadges,
+    seriesStatuses,
     counts: { movies, shows, anime, total: movies + shows + anime },
   };
   if (cache === memoryCache) derivedCache = next;
@@ -573,6 +729,24 @@ export function getSimklSeriesBadge(
   if (!cache) return null;
   const idx = getDerivedIndexes(cache);
   return idx.seriesBadges.get(metaId) ?? (altId ? (idx.seriesBadges.get(altId) ?? null) : null);
+}
+
+export function getSimklSeriesStatus(
+  metaId: string,
+  altId?: string | null,
+): WatchlistStatus | null {
+  const cache = getLocalCache();
+  if (!cache) return null;
+  const idx = getDerivedIndexes(cache);
+  return idx.seriesStatuses.get(metaId) ?? (altId ? (idx.seriesStatuses.get(altId) ?? null) : null);
+}
+
+export function getSimklCompletedIds(cache: SimklCache | null = getLocalCache()): Set<string> {
+  const idx = getDerivedIndexes(cache);
+  if (idx.completedSeriesIds.size === 0) return idx.completedMovieIds;
+  const out = new Set(idx.completedMovieIds);
+  for (const id of idx.completedSeriesIds) out.add(id);
+  return out;
 }
 
 export function getSimklAllWatchedIds(cache: SimklCache | null = getLocalCache()): Set<string> {

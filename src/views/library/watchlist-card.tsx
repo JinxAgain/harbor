@@ -135,7 +135,11 @@ export function WatchlistCard({ meta, onRemove }: { meta: Meta; onRemove?: () =>
         {settings.showWatchedBadge && (
           <WatchStateBadge
             badge={watchBadge}
-            className={`end-2 top-2 transition-opacity duration-200 ${onRemove ? "group-hover:opacity-0" : ""}`}
+            className={`end-2 top-2 transition-opacity duration-200 ${
+              onRemove
+                ? `group-hover:opacity-0 group-focus-within:opacity-0 ${confirm ? "opacity-0" : ""}`
+                : ""
+            }`}
           />
         )}
         {onRemove && (
@@ -153,7 +157,7 @@ export function WatchlistCard({ meta, onRemove }: { meta: Meta; onRemove?: () =>
             className={`absolute end-2 top-2 flex h-7 items-center justify-center gap-1 rounded-full text-white shadow-[0_2px_8px_rgba(0,0,0,0.4)] transition-all duration-200 ${
               confirm
                 ? "bg-danger px-2.5 text-[11px] font-semibold"
-                : "w-7 bg-canvas/70 opacity-0 backdrop-blur-sm hover:bg-canvas/90 group-hover:opacity-100"
+                : "w-7 bg-canvas/70 opacity-0 backdrop-blur-sm hover:bg-canvas/90 group-hover:opacity-100 focus-visible:opacity-100"
             }`}
             aria-label={confirm ? t("Confirm remove from library") : t("Remove from library")}
           >

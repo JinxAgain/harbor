@@ -1,5 +1,5 @@
 import type { Meta } from "@/lib/cinemeta";
-import { externalWatchedIds } from "@/lib/feed/external-watched";
+import { externalCompletedIds } from "@/lib/feed/external-watched";
 import { isMovieWatchedLocal } from "@/lib/movie-watched";
 import { readResumeEntry } from "@/lib/resume";
 import { isWatchedFlagged } from "@/lib/watched-flag";
@@ -19,7 +19,7 @@ export function runtimeMs(meta: Meta | undefined): number {
 }
 
 export function watchedOutright(id: string): boolean {
-  return isMovieWatchedLocal(id) || isWatchedFlagged(id) || externalWatchedIds().has(id);
+  return isMovieWatchedLocal(id) || isWatchedFlagged(id) || externalCompletedIds().has(id);
 }
 
 export function voyageProgress(id: string, meta: Meta | undefined): number {

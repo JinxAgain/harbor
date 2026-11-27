@@ -41,9 +41,11 @@ export function VirtualGrid<T>({
   const containerRef = useRef<HTMLDivElement>(null);
   const [cols, setCols] = useState(1);
 
+  const hasItems = items.length > 0;
+
   useEffect(() => {
     const el = containerRef.current;
-    if (!el) return;
+    if (!el || !hasItems) return;
     const measure = () => {
       const w = el.clientWidth;
       if (w <= 0) return;
@@ -54,7 +56,7 @@ export function VirtualGrid<T>({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [gapX, minColumnWidth]);
+  }, [gapX, minColumnWidth, hasItems]);
 
   // A grid rarely starts at the top of its scroller: a page can stack one per date group,
   // and all of them share the one scroll element. Without its own distance from the top,
@@ -83,11 +85,15 @@ export function VirtualGrid<T>({
   });
 
   const totalSize = rowVirtualizer.getTotalSize();
+  useLayoutEffect(() => {
+    rowVirtualizer.measure();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cols, minColumnWidth, gapX, estimateRowHeight]);
   useLayoutEffect(readMargin, [readMargin, cols, items.length, totalSize]);
   useEffect(() => {
     const el = containerRef.current;
     const scroller = scrollRef.current;
-    if (!el || !scroller) return;
+    if (!el || !scroller || !hasItems) return;
     let frame = 0;
     const schedule = () => {
       if (!frame)
@@ -107,7 +113,7 @@ export function VirtualGrid<T>({
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [readMargin, scrollRef]);
+  }, [readMargin, scrollRef, hasItems]);
 
   if (items.length === 0) return null;
 

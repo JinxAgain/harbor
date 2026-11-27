@@ -95,8 +95,7 @@ import { buildSimklHomeRows } from "@/lib/simkl/home-rails";
 import { getLocalCache, subscribeSimklCache } from "@/lib/simkl/activities";
 import {
   buildSimklProgressFromCache,
-  loadSimklWatchedMap,
-  loadSimklStatusMap,
+  loadSimklProgress,
   peekSimklWatchedMap,
   type WatchlistStatus,
 } from "@/lib/simkl/list-status";
@@ -455,14 +454,12 @@ export function Home({
       setSimklWatchedMap(progress.watched);
       setSimklStatusMap(progress.statuses);
     }
-    loadSimklWatchedMap()
-      .then((map) => {
-        if (!cancelled) setSimklWatchedMap(map);
-      })
-      .catch(() => {});
-    loadSimklStatusMap()
-      .then((map) => {
-        if (!cancelled) setSimklStatusMap(map);
+    loadSimklProgress()
+      .then((progress) => {
+        if (!cancelled) {
+          setSimklWatchedMap(progress.watched);
+          setSimklStatusMap(progress.statuses);
+        }
       })
       .catch(() => {});
     const unsub = subscribeSimklCache(() => {

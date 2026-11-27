@@ -8,7 +8,7 @@ import { useMal } from "@/lib/mal/provider";
 import { fetchMalList, readCachedMalList } from "@/lib/mal/lists";
 import { malAnimeToMeta } from "@/lib/mal/to-meta";
 import type { MalListEntry } from "@/lib/mal/types";
-import { useSimkl } from "@/lib/simkl/provider";
+import { useSimkl, useSimklSyncState } from "@/lib/simkl/provider";
 import {
   getLocalCache,
   hydrateLocalCache,
@@ -162,6 +162,7 @@ function simklIdIndex(cache: SimklCache): Map<number, string> {
 
 function useSimklFeed(enabled: boolean, reload: number): BpLibFeed {
   const { isConnected } = useSimkl();
+  const syncState = useSimklSyncState();
   const [cache, setCache] = useState<SimklCache | null>(null);
   const [status, setStatus] = useState<BpLibStatus>("loading");
 
@@ -208,7 +209,7 @@ function useSimklFeed(enabled: boolean, reload: number): BpLibFeed {
     for (const item of Object.values(cache.items)) {
       const meta: Meta = {
         id: item.ids
-          ? simklItemPrimaryId(item)
+          ? simklItemPrimaryId(item, item.type === "anime")
           : (index.get(item.simklId) ?? `simkl:${item.simklId}`),
         type: simklItemIsMovie(item) ? "movie" : "series",
         name: item.title,
@@ -225,7 +226,7 @@ function useSimklFeed(enabled: boolean, reload: number): BpLibFeed {
     return out;
   }, [cache]);
 
-  return { entries, status, groups: SIMKL_GROUPS };
+  return { entries, status: syncState.syncing ? "loading" : status, groups: SIMKL_GROUPS };
 }
 
 function useLetterboxdFeed(enabled: boolean, reload: number): BpLibFeed {

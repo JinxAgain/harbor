@@ -11,10 +11,8 @@ import {
 } from "react";
 import { subscribeSecretsReady } from "@/lib/secret-store";
 import {
-  clearLocalCache,
   getSimklSyncState,
   hydrateLocalCache,
-  resetSyncState,
   subscribeSimklSyncState,
   syncWatchlistCache,
   type SimklSyncState,
@@ -49,7 +47,6 @@ type Value = {
   isConnected: boolean;
   username: string | null;
   connectState: ConnectState;
-  syncState: SimklSyncState;
   syncNow: () => Promise<void>;
   forceFullResync: () => Promise<void>;
   beginConnect: () => Promise<void>;
@@ -65,14 +62,13 @@ type Value = {
 const Ctx = createContext<Value | null>(null);
 const FOCUS_SYNC_MIN_GAP_MS = 120_000;
 
+export function useSimklSyncState(): SimklSyncState {
+  return useSyncExternalStore(subscribeSimklSyncState, getSimklSyncState, getSimklSyncState);
+}
+
 export function SimklProvider({ children }: { children: ReactNode }) {
   const [session, setLocalSession] = useState<SimklSession | null>(() => getSession());
   const [connectState, setConnectState] = useState<ConnectState>({ kind: "idle" });
-  const syncState = useSyncExternalStore(
-    subscribeSimklSyncState,
-    getSimklSyncState,
-    getSimklSyncState,
-  );
   const pollHandleRef = useRef<PollHandle | null>(null);
   const lastBgSyncRef = useRef(0);
 
@@ -108,10 +104,9 @@ export function SimklProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!session) return;
-    void flushPendingWatches().catch(() => {});
     let cancelled = false;
     lastBgSyncRef.current = Date.now();
-    void hydrateLocalCache()
+    void Promise.all([flushPendingWatches().catch(() => {}), hydrateLocalCache().catch(() => null)])
       .then(() => {
         if (!cancelled && getSession() === session) {
           return syncWatchlistCache();
@@ -188,8 +183,6 @@ export function SimklProvider({ children }: { children: ReactNode }) {
     pollHandleRef.current?.cancel();
     pollHandleRef.current = null;
     setSession(null);
-    resetSyncState();
-    clearLocalCache();
     setConnectState({ kind: "idle" });
   }, []);
 
@@ -217,7 +210,6 @@ export function SimklProvider({ children }: { children: ReactNode }) {
       isConnected: !!session,
       username: session?.username ?? null,
       connectState,
-      syncState,
       syncNow,
       forceFullResync,
       beginConnect,
@@ -229,7 +221,6 @@ export function SimklProvider({ children }: { children: ReactNode }) {
     [
       session,
       connectState,
-      syncState,
       syncNow,
       forceFullResync,
       beginConnect,

@@ -23,6 +23,23 @@ function pushAggregate() {
   setWatchlistAggregate([...STORE.stremio, ...STORE.trakt, ...STORE.simkl]);
 }
 
+function collectSimklWatchlistIds(
+  items: Awaited<ReturnType<typeof fetchSimklWatchlist>>,
+): string[] {
+  const ids: string[] = [];
+  for (const it of items) {
+    if (it.ids.imdb) ids.push(it.ids.imdb);
+    if (it.ids.tmdb != null) {
+      ids.push(it.type === "movie" ? `tmdb:movie:${it.ids.tmdb}` : `tmdb:tv:${it.ids.tmdb}`);
+    }
+    if (it.ids.kitsu != null) ids.push(`kitsu:${it.ids.kitsu}`);
+    if (it.ids.mal != null) ids.push(`mal:${it.ids.mal}`);
+    if (it.ids.anilist != null) ids.push(`anilist:${it.ids.anilist}`);
+    if (it.ids.anidb != null) ids.push(`anidb:${it.ids.anidb}`);
+  }
+  return ids;
+}
+
 export function setStremioAggregate(ids: string[]): void {
   STORE.stremio = ids;
   pushAggregate();
@@ -74,16 +91,7 @@ export async function refreshWatchlistAggregates(
       fetchSimklWatchlist()
         .then((items) => {
           if (!isCurrent()) return;
-          const ids: string[] = [];
-          for (const it of items) {
-            if (it.ids.imdb) ids.push(it.ids.imdb);
-            if (it.ids.tmdb) {
-              ids.push(
-                it.type === "movie" ? `tmdb:movie:${it.ids.tmdb}` : `tmdb:tv:${it.ids.tmdb}`,
-              );
-            }
-          }
-          nextStore.simkl = ids;
+          nextStore.simkl = collectSimklWatchlistIds(items);
         })
         .catch(() => {}),
     );
@@ -162,18 +170,7 @@ export function WatchlistSync() {
     let cancelled = false;
     const planStatuses = new Set<WatchlistStatus>(["plantowatch"]);
     const applySimklItems = (items: Awaited<ReturnType<typeof fetchSimklWatchlist>>) => {
-      const ids: string[] = [];
-      for (const it of items) {
-        if (it.ids.imdb) ids.push(it.ids.imdb);
-        if (it.ids.tmdb != null) {
-          ids.push(it.type === "movie" ? `tmdb:movie:${it.ids.tmdb}` : `tmdb:tv:${it.ids.tmdb}`);
-        }
-        if (it.ids.kitsu != null) ids.push(`kitsu:${it.ids.kitsu}`);
-        if (it.ids.mal != null) ids.push(`mal:${it.ids.mal}`);
-        if (it.ids.anilist != null) ids.push(`anilist:${it.ids.anilist}`);
-        if (it.ids.anidb != null) ids.push(`anidb:${it.ids.anidb}`);
-      }
-      STORE.simkl = ids;
+      STORE.simkl = collectSimklWatchlistIds(items);
       pushAggregate();
     };
 

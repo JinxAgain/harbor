@@ -9,7 +9,7 @@ import { traktItemToMeta } from "@/lib/trakt/to-meta";
 import type { TraktItem } from "@/lib/trakt/types";
 import { stremioIdToTraktTarget } from "@/lib/trakt/ids";
 import { removeFromWatchlist as removeTraktWatchlist } from "@/lib/trakt/watchlist";
-import { stremioIdToSimklTarget } from "@/lib/simkl/ids";
+import { resolveSimklTarget } from "@/lib/simkl/ids";
 import { getLocalCache, hydrateLocalCache, subscribeSimklCache } from "@/lib/simkl/activities";
 import { useSimkl } from "@/lib/simkl/provider";
 import {
@@ -112,7 +112,22 @@ export function WatchlistTab({
       guardSeq.current += 1;
       pendingRemovals.current += 1;
       const allLocals = readLocalEntries();
-      const closure = filmClosure([stremioId], allLocals, trakt);
+      const closure = filmClosure([stremioId], allLocals, trakt, simkl);
+      const matchedStremio = stremio.find((i) => closure.has(i._id));
+      const matchedLocal = allLocals.find((l) => closure.has(l.id));
+      const matchedTrakt = trakt.find((t) => {
+        const tk = traktTmdbForm(t.type, t.ids.tmdb);
+        return (t.ids.imdb && closure.has(t.ids.imdb)) || (tk && closure.has(tk));
+      });
+      const matchedSimkl = simkl.find((s) => simklItemAliases(s).some((k) => closure.has(k)));
+      const mediaType: "movie" | "series" =
+        matchedStremio?.type === "movie" ||
+        matchedLocal?.type === "movie" ||
+        matchedTrakt?.type === "movie" ||
+        matchedSimkl?.type === "movie" ||
+        stremioId.startsWith("tmdb:movie:")
+          ? "movie"
+          : "series";
       evictWatchlistAggregate(closure);
       const twins = allLocals.filter((l) => closure.has(l.id));
       setStremio((prev) => prev.filter((i) => !closure.has(i._id)));
@@ -123,14 +138,13 @@ export function WatchlistTab({
           return !((t.ids.imdb && closure.has(t.ids.imdb)) || (tk && closure.has(tk)));
         }),
       );
+      setSimkl((prev) => prev.filter((s) => !simklItemAliases(s).some((k) => closure.has(k))));
       setRawCount((c) => Math.max(0, c - 1));
       try {
         const tr = stremioIdToTraktTarget(stremioId);
-        const simklTarget = (() => {
-          if (!simklConnected()) return null;
-          const sr = stremioIdToSimklTarget(stremioId);
-          return sr.ok ? sr.target : null;
-        })();
+        const simklTarget = simklConnected()
+          ? await resolveSimklTarget(stremioId, mediaType)
+          : null;
         const results = await Promise.allSettled([
           ...Array.from(
             new Set([
@@ -164,7 +178,7 @@ export function WatchlistTab({
       };
       revalidate();
     },
-    [authKey, settings.libraryBookmarkedOnly, mode, stremio, trakt, traktConnected],
+    [authKey, settings.libraryBookmarkedOnly, mode, stremio, trakt, simkl, traktConnected],
   );
 
   const handleRemoveLocal = useCallback(
@@ -173,7 +187,7 @@ export function WatchlistTab({
       const e = all.find((x) => x.id === localId);
       if (!e) return;
       guardSeq.current += 1;
-      const closure = filmClosure(e.imdbId ? [e.id, e.imdbId] : [e.id], all, trakt);
+      const closure = filmClosure(e.imdbId ? [e.id, e.imdbId] : [e.id], all, trakt, simkl);
       evictWatchlistAggregate(closure);
       setLocalEntries((prev) => prev.filter((x) => !closure.has(x.id)));
       setStremio((prev) => prev.filter((i) => !closure.has(i._id)));
@@ -183,6 +197,7 @@ export function WatchlistTab({
           return !((t.ids.imdb && closure.has(t.ids.imdb)) || (tk && closure.has(tk)));
         }),
       );
+      setSimkl((prev) => prev.filter((s) => !simklItemAliases(s).some((k) => closure.has(k))));
       toggleWatchlist({
         id: e.id,
         type: e.type,
@@ -191,7 +206,7 @@ export function WatchlistTab({
         imdbId: e.imdbId ?? null,
       });
     },
-    [trakt],
+    [trakt, simkl],
   );
 
   useEffect(() => {
@@ -246,7 +261,8 @@ export function WatchlistTab({
       return true;
     };
 
-    if (!syncFromMemory()) {
+    const hydratedFromMemory = syncFromMemory();
+    if (!hydratedFromMemory) {
       setSimklStatus("loading");
       void hydrateLocalCache()
         .then((hydrated) => {
@@ -275,7 +291,10 @@ export function WatchlistTab({
           if (!cancelled && !getLocalCache()) setSimklStatus("error");
         });
     };
-    loadSimkl();
+    const cachedAtMount = getLocalCache();
+    if (!cachedAtMount?.lastSync || refreshSeq > 0) {
+      loadSimkl();
+    }
     const unsub = subscribeSimklCache(() => {
       if (cancelled || pendingRemovals.current > 0) return;
       const cached = getLocalCache();
@@ -370,7 +389,12 @@ export function WatchlistTab({
           groups={[
             {
               label: "Everything",
-              items: [...visible].sort((a, b) => (b.date ?? -Infinity) - (a.date ?? -Infinity)),
+              items: [...visible].sort((a, b) => {
+                if (a.date == null && b.date == null) return 0;
+                if (a.date == null) return 1;
+                if (b.date == null) return -1;
+                return b.date - a.date;
+              }),
             },
           ]}
           onRemove={handleRemove}
@@ -417,10 +441,24 @@ function traktTmdbForm(type: string, tmdb: number | undefined): string | null {
   return tmdb != null ? `tmdb:${type === "movie" ? "movie" : "tv"}:${tmdb}` : null;
 }
 
+function simklItemAliases(s: SimklItem): string[] {
+  const { imdb, tmdb, kitsu, mal, anilist, anidb, simkl } = s.ids;
+  const keys: string[] = [];
+  if (imdb) keys.push(imdb);
+  if (tmdb != null) keys.push(`tmdb:${s.type === "movie" ? "movie" : "tv"}:${tmdb}`);
+  if (kitsu != null) keys.push(`kitsu:${kitsu}`);
+  if (mal != null) keys.push(`mal:${mal}`);
+  if (anilist != null) keys.push(`anilist:${anilist}`);
+  if (anidb != null) keys.push(`anidb:${anidb}`);
+  if (simkl != null) keys.push(`simkl:${simkl}`);
+  return keys;
+}
+
 function filmClosure(
   seed: Iterable<string>,
   locals: LocalEntry[],
   traktItems: TraktItem[],
+  simklItems: SimklItem[] = [],
 ): Set<string> {
   const closure = new Set(seed);
   for (let pass = 0; pass < 3; pass++) {
@@ -442,6 +480,12 @@ function filmClosure(
       if ((t.ids.imdb && closure.has(t.ids.imdb)) || (tk && closure.has(tk))) {
         take(t.ids.imdb ?? null);
         take(tk);
+      }
+    }
+    for (const s of simklItems) {
+      const keys = simklItemAliases(s);
+      if (keys.some((k) => closure.has(k))) {
+        for (const k of keys) take(k);
       }
     }
     if (!grew) break;
@@ -470,21 +514,29 @@ export function filterLibrary(
 function simklItemToMeta(it: SimklItem): Meta | null {
   const { imdb, tmdb, kitsu, mal, anilist, anidb, simkl } = it.ids;
   const mediaType = it.type === "movie" ? "movie" : "series";
-  const id = imdb
-    ? imdb
-    : tmdb != null
-      ? `tmdb:${it.type === "movie" ? "movie" : "tv"}:${tmdb}`
-      : kitsu != null
-        ? `kitsu:${kitsu}`
-        : mal != null
-          ? `mal:${mal}`
-          : anilist != null
-            ? `anilist:${anilist}`
-            : anidb != null
-              ? `anidb:${anidb}`
-              : simkl != null
-                ? `simkl:${simkl}`
-                : null;
+  const preferNativeAnime = it.category === "anime" && it.type !== "movie";
+  const nativeId =
+    kitsu != null
+      ? `kitsu:${kitsu}`
+      : mal != null
+        ? `mal:${mal}`
+        : anilist != null
+          ? `anilist:${anilist}`
+          : anidb != null
+            ? `anidb:${anidb}`
+            : null;
+  const id =
+    preferNativeAnime && nativeId
+      ? nativeId
+      : imdb
+        ? imdb
+        : tmdb != null
+          ? `tmdb:${it.type === "movie" ? "movie" : "tv"}:${tmdb}`
+          : nativeId
+            ? nativeId
+            : simkl != null
+              ? `simkl:${simkl}`
+              : null;
   if (!id) return null;
   return {
     id,
@@ -623,9 +675,14 @@ export function mergeWatchlist(
     if (!m) continue;
     const year = s.year ? String(s.year) : null;
     const { imdb, tmdb, kitsu, mal, anilist, anidb, simkl: simklNum } = s.ids;
+    const isNativeAnimeSeason =
+      s.category === "anime" && s.type !== "movie" && /^(kitsu|mal|anilist|anidb):/.test(m.id);
     const aliases: string[] = [];
-    if (imdb) aliases.push(imdb);
-    if (tmdb != null) aliases.push(`tmdb:${s.type === "movie" ? "movie" : "tv"}:${tmdb}`);
+    // Do not link distinct anime seasons via shared franchise IMDb/TMDB aliases.
+    if (!isNativeAnimeSeason) {
+      if (imdb) aliases.push(imdb);
+      if (tmdb != null) aliases.push(`tmdb:${s.type === "movie" ? "movie" : "tv"}:${tmdb}`);
+    }
     if (kitsu != null) aliases.push(`kitsu:${kitsu}`);
     if (mal != null) aliases.push(`mal:${mal}`);
     if (anilist != null) aliases.push(`anilist:${anilist}`);
@@ -634,7 +691,7 @@ export function mergeWatchlist(
     place(
       { key: `simkl-${s.ids.simkl ?? m.id}`, meta: m, date: parseTs(s.watchedAt) },
       year,
-      s.ids.imdb ?? null,
+      isNativeAnimeSeason ? null : (s.ids.imdb ?? null),
       m.type,
       m.name ?? "",
       aliases,

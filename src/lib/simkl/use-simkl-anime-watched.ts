@@ -135,12 +135,11 @@ export function useSimklAnimeWatched(
       setResult({ watchedKeys, completed, simklMap: progress.watched });
     };
 
+    const aliasPromise = resolveAnimeAliasKeys(harborId, imdbId);
+
     const run = async () => {
       try {
-        const [progress, aliasKeys] = await Promise.all([
-          loadSimklProgress(),
-          resolveAnimeAliasKeys(harborId, imdbId),
-        ]);
+        const [progress, aliasKeys] = await Promise.all([loadSimklProgress(), aliasPromise]);
         if (cancelled) return;
         resolvedAliases = aliasKeys;
         const { watchedKeys, completed } = computeSimklAnimeWatched(
@@ -155,7 +154,7 @@ export function useSimklAnimeWatched(
       }
     };
 
-    void resolveAnimeAliasKeys(harborId, imdbId)
+    void aliasPromise
       .then((aliasKeys) => {
         if (cancelled) return;
         resolvedAliases = aliasKeys;

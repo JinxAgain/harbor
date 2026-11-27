@@ -3,7 +3,9 @@ import { fetchEpisodeList, nextUnwatchedAfter } from "@/lib/series-episodes";
 import type { Meta } from "@/lib/cinemeta";
 import type { PlayEpisode } from "@/lib/view";
 import { getEpisodeProgress } from "@/lib/episode-progress";
+import { getLocalCache, subscribeSimklCache } from "@/lib/simkl/activities";
 import {
+  buildSimklProgressFromCache,
   loadSimklProgress,
   simklWatchedForId,
   statusForId,
@@ -248,6 +250,15 @@ export function useCwAdvance(
           refreshing = false;
         });
     };
+    const unsubCache = subscribeSimklCache(() => {
+      if (cancelled) return;
+      const data = buildSimklProgressFromCache(getLocalCache());
+      setRemoteProgress((prev) =>
+        prev?.profileId === profileId && prev.session === simklSession && prev.data === data
+          ? prev
+          : { profileId, session: simklSession, data },
+      );
+    });
     refresh();
     // Completed sessions disappear from /playback, so an unchanged empty playback
     // list must still discover progress made in another app.
@@ -256,23 +267,12 @@ export function useCwAdvance(
     document.addEventListener("visibilitychange", refresh);
     return () => {
       cancelled = true;
+      unsubCache();
       window.clearInterval(timer);
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [
-    enabled,
-    privacyOwner,
-    profileId,
-    simklEnabled,
-    simklSession,
-    items,
-    library,
-    watchedVersion,
-    simklWatched,
-    simklStatus,
-    airTick,
-  ]);
+  }, [enabled, privacyOwner, profileId, simklEnabled, simklSession]);
 
   useEffect(() => {
     if (!enabled) {
@@ -480,10 +480,15 @@ export function useCwAdvance(
       // Playback endpoints remove finished sessions. Keep recent completion anchors
       // available to the existing aired-episode resurfacing path, without saving fake progress.
       const libById = new Map(baseLibrary.map((i) => [i._id, i]));
+      const nowMs = Date.now();
+      const RECENT_RESURFACE_MS = 45 * 864e5;
       const remoteSeries = (simkl?.completedSeries ?? [])
         .filter((i) => {
           const status = simkl?.statuses.get(i._id);
-          return (status === "watching" || status === "completed") && completedRemotely(i);
+          if (status !== "watching" && status !== "completed") return false;
+          const mtime = Date.parse(i._mtime);
+          if (!Number.isFinite(mtime) || nowMs - mtime > RECENT_RESURFACE_MS) return false;
+          return completedRemotely(i);
         })
         .sort((a, b) => {
           const aWatching = simkl?.statuses.get(a._id) === "watching" ? 0 : 1;

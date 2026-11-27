@@ -117,14 +117,13 @@ import type { ListItemInput } from "@/lib/custom-lists";
 import { AddToAnilistButton } from "./detail/add-to-anilist-button";
 import { AddToMalButton } from "@/components/mal/add-to-mal-button";
 import { AddToSimklButton } from "./detail/add-to-simkl-button";
+import { isWatchedFlagged, subscribeWatchedFlag } from "@/lib/watched-flag";
 import {
-  getLocalCache,
   getSimklCacheVersion,
   isSimklMovieCompleted,
-  saveLocalCache,
   subscribeSimklCache,
 } from "@/lib/simkl/activities";
-import { simklRequest } from "@/lib/simkl/client";
+import { resolveSimklDetailId } from "@/lib/simkl/resolve-detail-id";
 import { CollectionRow } from "./detail/collection-row";
 import { SharedCrewLine } from "./detail/shared-crew-line";
 import { orderByReason, useGraphReasons } from "./detail/use-graph-reasons";
@@ -362,97 +361,16 @@ export function DetailView({
     if (!meta.id.startsWith("simkl:")) return;
 
     let cancelled = false;
-    const simklIdStr = meta.id.slice(6);
-    const simklId = parseInt(simklIdStr, 10);
-
-    const resolveSimklId = async () => {
-      let resolvedId: string | null = null;
-      const cache = getLocalCache();
-
-      if (cache) {
-        const imdbKey = Object.keys(cache.imdbToSimkl).find(
-          (k) => cache.imdbToSimkl[k] === simklId,
-        );
-        if (imdbKey) resolvedId = imdbKey;
-
-        if (!resolvedId) {
-          const kitsuKey = Object.keys(cache.kitsuToSimkl).find(
-            (k) => cache.kitsuToSimkl[k] === simklId,
-          );
-          if (kitsuKey) resolvedId = `kitsu:${kitsuKey}`;
-        }
-
-        if (!resolvedId) {
-          const malKey = Object.keys(cache.malToSimkl).find((k) => cache.malToSimkl[k] === simklId);
-          if (malKey) resolvedId = `mal:${malKey}`;
-        }
-
-        if (!resolvedId) {
-          const tmdbKey = Object.keys(cache.tmdbToSimkl).find(
-            (k) => cache.tmdbToSimkl[k] === simklId,
-          );
-          if (tmdbKey) resolvedId = `tmdb:${tmdbKey}`;
-        }
-      }
-
-      if (!resolvedId) {
-        const mediaType =
-          cache?.items[simklIdStr]?.type ||
-          (meta.type === "movie" ? "movie" : meta.type === "anime" ? "anime" : "show");
-        const path =
-          mediaType === "movie"
-            ? `/movies/${simklId}`
-            : mediaType === "anime"
-              ? `/anime/${simklId}`
-              : `/tv/${simklId}`;
-
-        try {
-          const data = await simklRequest<any>(path);
-          if (cancelled) return;
-          if (data && data.ids) {
-            const ids = data.ids;
-            if (ids.imdb) {
-              resolvedId = ids.imdb;
-            } else if (ids.kitsu) {
-              resolvedId = `kitsu:${ids.kitsu}`;
-            } else if (ids.mal) {
-              resolvedId = `mal:${ids.mal}`;
-            } else if (ids.tmdb) {
-              const tmdbType = mediaType === "movie" ? "movie" : "tv";
-              resolvedId = `tmdb:${tmdbType}:${ids.tmdb}`;
-            }
-
-            if (resolvedId && cache) {
-              if (ids.imdb) cache.imdbToSimkl[ids.imdb] = simklId;
-              if (ids.kitsu) cache.kitsuToSimkl[String(ids.kitsu)] = simklId;
-              if (ids.mal) cache.malToSimkl[String(ids.mal)] = simklId;
-              if (ids.tmdb) {
-                const tmdbType = mediaType === "movie" ? "movie" : "tv";
-                cache.tmdbToSimkl[`${tmdbType}:${ids.tmdb}`] = simklId;
-              }
-              saveLocalCache(cache);
-            }
-          }
-        } catch (e) {
-          console.error("Failed to resolve SIMKL ID via API", e);
-        }
-      }
-
-      if (cancelled) return;
-
-      if (resolvedId) {
-        const target = resolvedId;
-        setNavStack((stack) =>
-          stack.map((frame) =>
-            frame.kind === "meta" && frame.meta.id === meta.id
-              ? { ...frame, meta: { ...frame.meta, id: target } }
-              : frame,
-          ),
-        );
-      }
-    };
-
-    void resolveSimklId();
+    void resolveSimklDetailId(meta.id, meta.type).then((resolvedId) => {
+      if (cancelled || !resolvedId) return;
+      setNavStack((stack) =>
+        stack.map((frame) =>
+          frame.kind === "meta" && frame.meta.id === meta.id
+            ? { ...frame, meta: { ...frame.meta, id: resolvedId } }
+            : frame,
+        ),
+      );
+    });
 
     return () => {
       cancelled = true;
@@ -1258,15 +1176,23 @@ export function DetailView({
     };
   }, [isAnime, animeCanonicalId, meta.id, meta.type, meta.name, title, settings.tmdbKey]);
 
+  const [watchedFlagVer, setWatchedFlagVer] = useState(0);
+  useEffect(() => subscribeWatchedFlag(() => setWatchedFlagVer((v) => v + 1)), []);
+  void watchedFlagVer;
   useSyncExternalStore(subscribeMovieWatched, movieWatchedVersion, movieWatchedVersion);
   useSyncExternalStore(subscribeSimklCache, getSimklCacheVersion, getSimklCacheVersion);
   const watchedMark =
-    meta.type === "movie" &&
+    !isSeries &&
     (isMovieWatchedLocal(meta.id) ||
+      (detail?.imdbId ? isMovieWatchedLocal(detail.imdbId) : false) ||
+      isWatchedFlagged(meta.id) ||
+      (detail?.imdbId ? isWatchedFlagged(detail.imdbId) : false) ||
       stremioMovieWatched(libraryItem) ||
       isSimklMovieCompleted(meta.id, detail?.imdbId));
   const markThisMovieWatched = () => {
-    const tmdb = meta.id.startsWith("tmdb:") ? meta.id.split(":")[2] : null;
+    const tmdb =
+      (meta.id.startsWith("tmdb:") ? meta.id.split(":")[2] : null) ??
+      (detail?.kind === "movie" ? detail.id : null);
     if (watchedMark) {
       setLibraryItem((prev) =>
         prev?.state ? { ...prev, state: { ...prev.state, flaggedWatched: 0 } } : prev,

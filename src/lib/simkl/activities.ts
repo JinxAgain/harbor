@@ -1,3 +1,4 @@
+import { activeProfileId } from "@/lib/active-profile-id";
 import { subscribeActivitiesMutation } from "./activities/gate";
 import { clearLocalCache } from "./activities/store";
 import { resetSyncState } from "./activities/sync";
@@ -19,6 +20,8 @@ export {
   isSimklMovieCompleted,
   computeSimklItemBadge,
   getSimklSeriesBadge,
+  getSimklSeriesStatus,
+  getSimklCompletedIds,
   getSimklAllWatchedIds,
   getSimklCacheCounts,
 } from "./activities/store";
@@ -40,9 +43,18 @@ export {
   removeCachedEpisodesByTarget,
 } from "./activities/targets";
 
+let lastProfileId: string = activeProfileId();
 let lastSessionUsername: string | null | undefined = getSession()?.username;
 subscribeSession(() => {
+  const currentProfile = activeProfileId();
   const current = getSession();
+  if (currentProfile !== lastProfileId) {
+    // Profile switch already flushes and resets the previous profile's cache via
+    // TrackerProfileBridge; never delete the newly active profile's IndexedDB cache.
+    lastProfileId = currentProfile;
+    lastSessionUsername = current?.username;
+    return;
+  }
   if (
     !current ||
     (lastSessionUsername && current.username && current.username !== lastSessionUsername)
