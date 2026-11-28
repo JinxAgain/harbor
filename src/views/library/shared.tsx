@@ -31,6 +31,7 @@ export type WatchlistMerged = {
   meta: Meta;
   date: number | null;
   stremioId?: string;
+  stremioIds?: string[];
   localId?: string;
 };
 
@@ -67,6 +68,7 @@ export function FilterBar({
   query,
   setQuery,
   counts,
+  leading,
   trailing,
   hideTypePills,
 }: {
@@ -75,12 +77,14 @@ export function FilterBar({
   query: string;
   setQuery: (q: string) => void;
   counts: { all: number; movie: number; series: number };
+  leading?: React.ReactNode;
   trailing?: React.ReactNode;
   hideTypePills?: boolean;
 }) {
   const t = useT();
   return (
     <div className="flex flex-wrap items-center gap-3">
+      {leading}
       {!hideTypePills && (
         <div className="flex items-center gap-1 rounded-full bg-elevated/40 p-0.5 ring-1 ring-edge-soft/60">
           <FilterPill active={type === "all"} onClick={() => setType("all")}>

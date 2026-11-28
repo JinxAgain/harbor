@@ -1,4 +1,12 @@
 import type { Meta } from "@/lib/cinemeta";
+import {
+  normalizeMediaId,
+  pickCleanPoster,
+  pickPreferredPoster,
+  preferCanonicalId,
+  resolveLibraryIdentity,
+  type LibraryIdBridgeContext,
+} from "@/lib/library-id";
 import type { LocalCwEntry } from "@/lib/local-cw";
 import {
   computeSimklItemBadge,
@@ -16,6 +24,12 @@ export type WatchingBuckets = {
   caughtUp: WatchlistMerged[];
 };
 
+function mergeTs(a: number | null, b: number | null): number | null {
+  if (a == null) return b;
+  if (b == null) return a;
+  return Math.max(a, b);
+}
+
 /**
  * Split currently watched shows/anime into two buckets:
  * 1) `unwatched`: titles with aired episodes remaining to watch (Simkl watching with
@@ -27,18 +41,37 @@ export function buildWatchingBuckets(
   stremioItems: LibraryItem[],
   localCw: LocalCwEntry[],
   manualItems: LibraryItem[],
+  bridge?: LibraryIdBridgeContext,
 ): WatchingBuckets {
   const unwatched: WatchlistMerged[] = [];
   const caughtUp: WatchlistMerged[] = [];
   const seenAliases = new Set<string>();
   const excludedAliases = new Set<string>();
+  const localSlots = new Map<string, number>();
+
+  const registerAliases = (
+    target: Set<string>,
+    aliases: Iterable<string>,
+    resolvedMap?: LibraryIdBridgeContext["resolved"],
+  ) => {
+    for (const a of aliases) {
+      if (!a) continue;
+      target.add(a);
+      const norm = normalizeMediaId(a, "series");
+      if (norm) target.add(norm);
+      const bridged = resolvedMap?.get(a) ?? (norm ? resolvedMap?.get(norm) : undefined);
+      if (bridged?.imdbId) target.add(bridged.imdbId);
+      if (bridged?.tmdbId) target.add(bridged.tmdbId);
+      if (bridged?.tvdbId) target.add(bridged.tvdbId);
+    }
+  };
 
   if (cache) {
     for (const item of Object.values(cache.items)) {
       if (simklItemIsMovie(item)) continue;
       const aliases = simklItemAliasKeys(item, cache);
       if (item.status === "completed" || item.status === "hold" || item.status === "dropped") {
-        for (const a of aliases) excludedAliases.add(a);
+        registerAliases(excludedAliases, aliases, bridge?.resolved);
         continue;
       }
       if (item.status !== "watching") continue;
@@ -60,8 +93,7 @@ export function buildWatchingBuckets(
         date: parseTs(item.lastWatchedAt ?? item.watchedAt ?? item.addedAt),
       };
 
-      for (const a of aliases) seenAliases.add(a);
-      seenAliases.add(primaryId);
+      registerAliases(seenAliases, [...aliases, primaryId], bridge?.resolved);
 
       if (badge.kind === "caught_up") {
         caughtUp.push(entry);
@@ -71,28 +103,80 @@ export function buildWatchingBuckets(
     }
   }
 
+  const ctx: LibraryIdBridgeContext = bridge ?? { simklCache: cache };
+
   const pushLocal = (
-    id: string,
+    rawId: string,
     name: string | undefined,
     poster: string | undefined,
     background: string | undefined,
     ts: number | null,
     stremioId?: string,
   ) => {
-    if (!id || seenAliases.has(id) || excludedAliases.has(id) || isWatchedFlagged(id)) return;
-    seenAliases.add(id);
+    if (!rawId) return;
+    const identity = resolveLibraryIdentity(rawId, "series", ctx);
+    const allAliases = identity.aliases;
+
+    if (
+      allAliases.some((a) => seenAliases.has(a) || excludedAliases.has(a) || isWatchedFlagged(a))
+    ) {
+      return;
+    }
+
+    const existingIdx = allAliases
+      .map((a) => localSlots.get(a))
+      .find((idx): idx is number => idx !== undefined);
+
+    if (existingIdx !== undefined) {
+      const existing = unwatched[existingIdx];
+      const nextId = preferCanonicalId(existing.meta.id, identity.canonicalId);
+      const nextIds = new Set<string>(
+        existing.stremioIds ?? (existing.stremioId ? [existing.stremioId] : []),
+      );
+      if (stremioId) nextIds.add(stremioId);
+      const stremioIds = nextIds.size > 0 ? Array.from(nextIds) : undefined;
+      unwatched[existingIdx] = {
+        ...existing,
+        meta: {
+          ...existing.meta,
+          id: nextId,
+          name:
+            existing.meta.name && existing.meta.name !== existing.meta.id
+              ? existing.meta.name
+              : name || nextId,
+          poster: pickPreferredPoster(
+            identity.cleanPoster,
+            pickCleanPoster(existing.meta.poster, poster) ?? existing.meta.poster ?? poster,
+            nextId,
+          ),
+          background: existing.meta.background ?? background,
+          releaseInfo: existing.meta.releaseInfo ?? identity.year,
+        },
+        date: mergeTs(existing.date, ts),
+        stremioId: existing.stremioId ?? stremioId,
+        stremioIds,
+      };
+      for (const a of allAliases) localSlots.set(a, existingIdx);
+      return;
+    }
+
+    const idx = unwatched.length;
+    const canonicalId = identity.canonicalId || rawId;
     unwatched.push({
-      key: `watching-local-${id}`,
+      key: `watching-local-${canonicalId}`,
       meta: {
-        id,
+        id: canonicalId,
         type: "series",
-        name: name || id,
-        poster,
+        name: name || canonicalId,
+        releaseInfo: identity.year,
+        poster: pickPreferredPoster(identity.cleanPoster, poster, canonicalId),
         background,
       },
       date: ts,
       stremioId,
+      stremioIds: stremioId ? [stremioId] : undefined,
     });
+    for (const a of allAliases) localSlots.set(a, idx);
   };
 
   for (const item of stremioItems) {

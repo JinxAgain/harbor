@@ -24,6 +24,7 @@ function load(path, mocks = {}, storage = undefined) {
 }
 
 const tab = load("src/views/library/watchlist-tab.tsx", {
+  "@/lib/library-id": load("src/lib/library-id.ts"),
   "@/lib/trakt/to-meta": load("src/lib/trakt/to-meta.ts"),
   "@/lib/stremio": { libraryMetaType: (type) => type },
   "./shared": { parseTs: (value) => (value ? Date.parse(value) : null) },
@@ -157,6 +158,7 @@ test("invalidated refreshes cannot publish or retain stale membership", async ()
   let finishTrakt;
   let current = true;
   const api = load("src/lib/watchlist-sync.tsx", {
+    "@/lib/library-id": load("src/lib/library-id.ts"),
     "@/lib/stremio": { library: async () => [cloud("tt1")] },
     "@/lib/trakt/watchlist": {
       fetchWatchlist: () =>
@@ -179,6 +181,7 @@ test("invalidated refreshes cannot publish or retain stale membership", async ()
 test("current refreshes combine all connected providers and exclude temporary items", async () => {
   const published = [];
   const api = load("src/lib/watchlist-sync.tsx", {
+    "@/lib/library-id": load("src/lib/library-id.ts"),
     "@/lib/stremio": { library: async () => [cloud("tt1"), { ...cloud("tt9"), temp: true }] },
     "@/lib/trakt/watchlist": { fetchWatchlist: async () => [trakt(2, "tt2", 1992)] },
     "@/lib/simkl/watchlist": { fetchWatchlist: async () => [trakt(3, "tt3", 2019)] },

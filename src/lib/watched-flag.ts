@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { normalizeMediaId } from "./library-id";
 import { localCwEntry, subscribeLocalCw } from "./local-cw";
 import { hasManualWatchedEpisodes, subscribeManualWatched } from "./manual-watched";
 import { isMovieWatchedLocal, subscribeMovieWatched } from "./movie-watched";
@@ -165,12 +166,19 @@ export function getMetaWatchBadge(
   altId?: string | null,
 ): MetaWatchBadge {
   if (!metaId) return NONE_BADGE;
-  const flagged = load().has(metaId) || (!!altId && load().has(altId));
+  const normalized = normalizeMediaId(metaId, type);
+  const normAlt = normalized && normalized !== metaId ? normalized : null;
+  const checkIds = [metaId, ...(normAlt ? [normAlt] : []), ...(altId ? [altId] : [])];
+  const flagged = checkIds.some((id) => load().has(id));
   if (type === "movie") {
     if (flagged) return COMPLETED_BADGE;
-    if (isMovieWatchedLocal(metaId)) return COMPLETED_BADGE;
-    if (altId && isMovieWatchedLocal(altId)) return COMPLETED_BADGE;
-    if (isSimklMovieCompleted(metaId, altId)) return COMPLETED_BADGE;
+    if (checkIds.some((id) => isMovieWatchedLocal(id))) return COMPLETED_BADGE;
+    if (
+      isSimklMovieCompleted(metaId, altId) ||
+      (normAlt != null && isSimklMovieCompleted(normAlt, altId))
+    ) {
+      return COMPLETED_BADGE;
+    }
     return NONE_BADGE;
   }
 
@@ -179,7 +187,8 @@ export function getMetaWatchBadge(
   }
 
   // Authoritative Simkl 3-state progress overrides stale local watchedFlag on series/anime.
-  const simkl = getSimklSeriesBadge(metaId, altId);
+  const simkl =
+    getSimklSeriesBadge(metaId, altId) ?? (normAlt ? getSimklSeriesBadge(normAlt, altId) : null);
   if (simkl) {
     if (simkl.kind === "completed") return COMPLETED_BADGE;
     if (simkl.kind === "caught_up") return CAUGHT_UP_BADGE;
@@ -188,12 +197,14 @@ export function getMetaWatchBadge(
   // Anime movies can appear with meta.type === "series" in Kitsu/addon catalogs.
   if (
     isSimklMovieCompleted(metaId, altId) ||
-    isMovieWatchedLocal(metaId) ||
-    (!!altId && isMovieWatchedLocal(altId))
+    (normAlt != null && isSimklMovieCompleted(normAlt, altId)) ||
+    checkIds.some((id) => isMovieWatchedLocal(id))
   ) {
     return COMPLETED_BADGE;
   }
-  const simklStatus = getSimklSeriesStatus?.(metaId, altId);
+  const simklStatus =
+    getSimklSeriesStatus?.(metaId, altId) ??
+    (normAlt ? getSimklSeriesStatus?.(normAlt, altId) : null);
   if (simklStatus === "dropped" || simklStatus === "hold" || simklStatus === "plantowatch") {
     return NONE_BADGE;
   }
@@ -201,10 +212,10 @@ export function getMetaWatchBadge(
 
   // Fallback for local/Stremio series without a Simkl status: mark as watching when
   // either an active local resume or locally tracked watched episodes exist.
-  const cw = localCwEntry(metaId) ?? (altId ? localCwEntry(altId) : null);
-  if (cw && cw.type === "series") return WATCHING_UNKNOWN_BADGE;
-  if (hasManualWatchedEpisodes(metaId) || (!!altId && hasManualWatchedEpisodes(altId))) {
-    return WATCHING_UNKNOWN_BADGE;
+  for (const id of checkIds) {
+    const cw = localCwEntry(id);
+    if (cw && cw.type === "series") return WATCHING_UNKNOWN_BADGE;
+    if (hasManualWatchedEpisodes(id)) return WATCHING_UNKNOWN_BADGE;
   }
   return NONE_BADGE;
 }

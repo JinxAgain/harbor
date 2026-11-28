@@ -3,7 +3,12 @@ import { useCallback, useEffect, useMemo, useState, type RefObject } from "react
 import { VirtualGrid } from "@/components/virtual-grid";
 import { useAuth } from "@/lib/auth";
 import { library, removeStremioLibraryItem, type LibraryItem } from "@/lib/stremio";
-import { getLocalCache, hydrateLocalCache, subscribeSimklCache } from "@/lib/simkl/activities";
+import {
+  getLocalCache,
+  hydrateLocalCache,
+  subscribeSimklCache,
+  type SimklCache,
+} from "@/lib/simkl/activities";
 import {
   buildSimklHistoryFromCache,
   fetchWatchedHistory as fetchSimklHistory,
@@ -29,6 +34,7 @@ import {
 import { filterHistory, mergeHistory, type HistoryEntry } from "./history-merge";
 import { HistoryEpisodeCard } from "./history-episode-card";
 import { useReportFeatured } from "./featured-context";
+import { useLibraryIdBridge, type BridgeCandidate } from "./use-library-id-bridge";
 
 type HistoryView = "posters" | "episodes";
 
@@ -42,6 +48,9 @@ export function HistoryTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | 
   const [stremio, setStremio] = useState<LibraryItem[]>([]);
   const [trakt, setTrakt] = useState<HistoryItem[]>([]);
   const [simkl, setSimkl] = useState<SimklHistoryItem[]>([]);
+  const [simklCache, setSimklCache] = useState<SimklCache | null>(() =>
+    simklConnected ? getLocalCache() : null,
+  );
   const [traktStatus, setTraktStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [simklStatus, setSimklStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [stremioLoading, setStremioLoading] = useState<boolean>(!!authKey);
@@ -72,21 +81,6 @@ export function HistoryTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | 
     };
   }, [authKey, reloadKey]);
 
-  const handleRemove = useCallback(
-    async (stremioId: string) => {
-      if (!authKey) return;
-      setStremio((prev) => prev.filter((i) => i._id !== stremioId));
-      try {
-        await removeStremioLibraryItem(authKey, stremioId);
-      } catch {
-        library(authKey)
-          .then((items) => setStremio(filterHistory(items)))
-          .catch(() => {});
-      }
-    },
-    [authKey],
-  );
-
   useEffect(() => {
     if (!traktConnected) {
       setTrakt([]);
@@ -113,6 +107,7 @@ export function HistoryTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | 
   useEffect(() => {
     if (!simklConnected) {
       setSimkl([]);
+      setSimklCache(null);
       setSimklStatus("idle");
       return;
     }
@@ -120,6 +115,7 @@ export function HistoryTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | 
     const syncFromMemory = () => {
       if (cancelled) return false;
       const cached = getLocalCache();
+      setSimklCache(cached);
       if (!cached) return false;
       setSimkl(buildSimklHistoryFromCache(cached));
       setSimklStatus("ready");
@@ -132,6 +128,7 @@ export function HistoryTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | 
       void hydrateLocalCache()
         .then((next) => {
           if (cancelled || !next) return;
+          setSimklCache(next);
           setSimkl(buildSimklHistoryFromCache(next));
           setSimklStatus("ready");
         })
@@ -155,6 +152,7 @@ export function HistoryTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | 
     const unsub = subscribeSimklCache(() => {
       if (cancelled) return;
       const cached = getLocalCache();
+      setSimklCache(cached);
       setSimkl(cached ? buildSimklHistoryFromCache(cached) : []);
       if (cached) setSimklStatus("ready");
     });
@@ -164,7 +162,50 @@ export function HistoryTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | 
     };
   }, [simklConnected, reloadKey]);
 
-  const merged = useMemo(() => mergeHistory(stremio, trakt, simkl), [stremio, trakt, simkl]);
+  const bridgeCandidates = useMemo<BridgeCandidate[]>(() => {
+    const out: BridgeCandidate[] = stremio.map((i) => ({
+      id: i._id,
+      type: i.type === "movie" ? "movie" : "series",
+    }));
+    for (const h of trakt) {
+      if (h.type === "movie" && !h.imdb && h.tmdb != null) {
+        out.push({ id: `tmdb:movie:${h.tmdb}`, type: "movie" });
+      } else if (h.type === "episode" && !h.showImdb && h.showTmdb != null) {
+        out.push({ id: `tmdb:tv:${h.showTmdb}`, type: "series" });
+      }
+    }
+    return out;
+  }, [stremio, trakt]);
+  const idBridge = useLibraryIdBridge(bridgeCandidates, simklCache, settings.tmdbKey);
+  const merged = useMemo(
+    () => mergeHistory(stremio, trakt, simkl, idBridge),
+    [stremio, trakt, simkl, idBridge],
+  );
+
+  const handleRemove = useCallback(
+    async (stremioId: string) => {
+      if (!authKey) return;
+      const matched = merged.find(
+        (entry) => entry.stremioId === stremioId || entry.stremioIds?.includes(stremioId),
+      );
+      const idsToRemove = matched?.stremioIds?.length ? matched.stremioIds : [stremioId];
+      const idSet = new Set(idsToRemove);
+      setStremio((prev) => prev.filter((i) => !idSet.has(i._id)));
+      try {
+        const results = await Promise.allSettled(
+          idsToRemove.map((id) => removeStremioLibraryItem(authKey, id)),
+        );
+        if (results.some((r) => r.status === "rejected")) {
+          throw new Error("History removal failed");
+        }
+      } catch {
+        library(authKey)
+          .then((items) => setStremio(filterHistory(items)))
+          .catch(() => {});
+      }
+    },
+    [authKey, merged],
+  );
   const [type, setType] = useState<TypeKey>("all");
   const [query, setQuery] = useState("");
   const [flat, setFlat] = useState(() => localStorage.getItem("harbor.history.flat") === "1");

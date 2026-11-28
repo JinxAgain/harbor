@@ -55,6 +55,7 @@ export type SimklCache = {
   items: Record<string, SimklCacheItem>;
   imdbToSimkl: Record<string, number>;
   tmdbToSimkl: Record<string, number>;
+  tvdbToSimkl?: Record<string, number>;
   malToSimkl: Record<string, number>;
   kitsuToSimkl: Record<string, number>;
   anilistToSimkl?: Record<string, number>;
@@ -158,13 +159,27 @@ export function getLocalCache(): SimklCache | null {
   if (typeof localStorage !== "undefined") {
     try {
       const raw = localStorage.getItem(legacyCacheKey(profile));
-      if (raw) memoryCache = JSON.parse(raw) as SimklCache;
+      if (raw) memoryCache = ensureTvdbIndex(JSON.parse(raw) as SimklCache);
     } catch (e) {
       console.error("Failed to parse legacy SIMKL cache", e);
     }
   }
   memoryCacheLoaded = true;
   return memoryCache;
+}
+
+function ensureTvdbIndex(cache: SimklCache): SimklCache {
+  if (cache.tvdbToSimkl) return cache;
+  const tvdbToSimkl: Record<string, number> = {};
+  for (const item of Object.values(cache.items ?? {})) {
+    const tvdb = validNumId(item.ids?.tvdb);
+    if (tvdb) {
+      const ns = simklItemIsMovie(item) ? "movie" : "tv";
+      tvdbToSimkl[`${ns}:${tvdb}`] = item.simklId;
+    }
+  }
+  cache.tvdbToSimkl = tvdbToSimkl;
+  return cache;
 }
 
 function clearWriteTimer(): void {
@@ -244,7 +259,9 @@ export function hydrateLocalCache(): Promise<SimklCache | null> {
       if (activeProfileId() !== profile) return null;
       if (gen !== storeGeneration) return memoryCache;
       const fromIdb =
-        entry?.data && typeof entry.data === "object" ? (entry.data as SimklCache) : null;
+        entry?.data && typeof entry.data === "object"
+          ? ensureTvdbIndex(entry.data as SimklCache)
+          : null;
       if (fromIdb) {
         memoryCache = fromIdb;
         memoryCacheLoaded = true;
@@ -408,6 +425,7 @@ export function emptyCache(): SimklCache {
     items: {},
     imdbToSimkl: {},
     tmdbToSimkl: {},
+    tvdbToSimkl: {},
     malToSimkl: {},
     kitsuToSimkl: {},
     anilistToSimkl: {},
@@ -426,6 +444,10 @@ export function indexItem(cache: SimklCache, item: SimklCacheItem, ids: RawIds |
   if (ids.tmdb != null) {
     const tmdbKey = simklItemIsMovie(item) ? `movie:${ids.tmdb}` : `tv:${ids.tmdb}`;
     cache.tmdbToSimkl[tmdbKey] = simklId;
+  }
+  if (ids.tvdb != null) {
+    const tvdbKey = simklItemIsMovie(item) ? `movie:${ids.tvdb}` : `tv:${ids.tvdb}`;
+    (cache.tvdbToSimkl ??= {})[tvdbKey] = simklId;
   }
   if (ids.mal != null) {
     cache.malToSimkl[String(ids.mal)] = simklId;
@@ -454,6 +476,12 @@ export function pruneItem(cache: SimklCache, simklId: number) {
       if (cache.tmdbToSimkl[movieKey] === simklId) delete cache.tmdbToSimkl[movieKey];
       if (cache.tmdbToSimkl[tvKey] === simklId) delete cache.tmdbToSimkl[tvKey];
     }
+    if (item.ids.tvdb != null && cache.tvdbToSimkl) {
+      const movieKey = `movie:${item.ids.tvdb}`;
+      const tvKey = `tv:${item.ids.tvdb}`;
+      if (cache.tvdbToSimkl[movieKey] === simklId) delete cache.tvdbToSimkl[movieKey];
+      if (cache.tvdbToSimkl[tvKey] === simklId) delete cache.tvdbToSimkl[tvKey];
+    }
     if (item.ids.mal != null && cache.malToSimkl[String(item.ids.mal)] === simklId) {
       delete cache.malToSimkl[String(item.ids.mal)];
     }
@@ -473,6 +501,11 @@ export function pruneItem(cache: SimklCache, simklId: number) {
   }
   for (const key of Object.keys(cache.tmdbToSimkl)) {
     if (cache.tmdbToSimkl[key] === simklId) delete cache.tmdbToSimkl[key];
+  }
+  if (cache.tvdbToSimkl) {
+    for (const key of Object.keys(cache.tvdbToSimkl)) {
+      if (cache.tvdbToSimkl[key] === simklId) delete cache.tvdbToSimkl[key];
+    }
   }
   for (const key of Object.keys(cache.malToSimkl)) {
     if (cache.malToSimkl[key] === simklId) delete cache.malToSimkl[key];
@@ -544,6 +577,10 @@ export function simklItemAliasKeys(item: SimklCacheItem, cache?: SimklCache): st
     if (ids.imdb) keys.push(ids.imdb);
     const tmdb = validNumId(ids.tmdb);
     if (tmdb) keys.push(`tmdb:${isMovie ? "movie" : "tv"}:${tmdb}`);
+    const tvdb = validNumId(ids.tvdb);
+    if (tvdb) {
+      keys.push(`tvdb:${isMovie ? "movie" : "series"}:${tvdb}`);
+    }
     const mal = validNumId(ids.mal);
     if (mal) keys.push(`mal:${mal}`);
     const kitsu = validNumId(ids.kitsu);
@@ -559,11 +596,21 @@ export function simklItemAliasKeys(item: SimklCacheItem, cache?: SimklCache): st
     for (const [k, v] of Object.entries(cache.tmdbToSimkl)) {
       if (v === simklId) keys.push(`tmdb:${k}`);
     }
+    if (cache.tvdbToSimkl) {
+      for (const [k, v] of Object.entries(cache.tvdbToSimkl)) {
+        if (v !== simklId) continue;
+        const [kind, num] = k.split(":");
+        if (num) {
+          keys.push(`tvdb:${kind === "movie" ? "movie" : "series"}:${num}`);
+        }
+      }
+    }
     for (const [k, v] of Object.entries(cache.malToSimkl)) if (v === simklId) keys.push(`mal:${k}`);
     for (const [k, v] of Object.entries(cache.kitsuToSimkl))
       if (v === simklId) keys.push(`kitsu:${k}`);
   }
-  if (keys.length === 0) keys.push(`simkl:${item.simklId}`);
+  const simklKey = `simkl:${item.simklId}`;
+  if (!keys.includes(simklKey)) keys.push(simklKey);
   return keys;
 }
 

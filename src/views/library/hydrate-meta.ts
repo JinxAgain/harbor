@@ -1,13 +1,23 @@
 import { type Meta } from "@/lib/cinemeta";
 import { lruSet } from "@/lib/cache";
+import { isAddonBakedPosterUrl, normalizeMediaId } from "@/lib/library-id";
 import { resolveMeta } from "@/lib/meta-resource";
 import { readLocalEntries } from "@/lib/watchlist";
 import { readActiveStremioAuthKey } from "@/lib/auth";
 import { addonBasesForOrigin, fetchAddonMeta, gatherCatalogAddons } from "@/lib/addons";
+import { tmdbResolveTvdb } from "@/lib/providers/tmdb";
 import { tmdbLocalizedPoster } from "@/lib/providers/tmdb/tmdb-images";
 import { loadStoredSettings } from "@/lib/settings/load";
 
 const metaHydrateCache = new Map<string, Promise<Meta | null>>();
+
+function cleanHydratedMeta(meta: Meta | null): Meta | null {
+  if (!meta) return null;
+  if (!meta.addonOrigin && isAddonBakedPosterUrl(meta.poster)) {
+    return { ...meta, poster: undefined };
+  }
+  return meta;
+}
 
 export async function hydrateLibraryMeta(
   id: string,
@@ -15,10 +25,11 @@ export async function hydrateLibraryMeta(
   tmdbKey: string | null,
   origin?: Meta["addonOrigin"],
 ): Promise<Meta | null> {
+  const normId = normalizeMediaId(id, type) || id;
   const language = loadStoredSettings().tmdbLanguage || "en";
   const settings = loadStoredSettings();
   const imageLanguages = (settings.tmdbImageLangs ?? []).join(",");
-  const cacheKey = `${type}:${id}:${origin?.id ?? ""}:${language}:${imageLanguages}:${settings.translateTitles}:${settings.translateDescriptions}`;
+  const cacheKey = `${type}:${normId}:${origin?.id ?? ""}:${tmdbKey ? "1" : "0"}:${language}:${imageLanguages}:${settings.translateTitles}:${settings.translateDescriptions}`;
   const cached = metaHydrateCache.get(cacheKey);
   if (cached) return cached;
   const authKey = (() => {
@@ -41,21 +52,36 @@ export async function hydrateLibraryMeta(
         }
       }
     }
-    if (id.startsWith("tmdb:") && tmdbKey) {
-      const isTv = id.startsWith("tmdb:tv:") || id.startsWith("tmdb:series:");
+
+    let lookupId = normId;
+    if (lookupId.startsWith("tvdb:") && tmdbKey) {
+      const tvdbRes = await tmdbResolveTvdb(tmdbKey, lookupId, type).catch(() => null);
+      if (tvdbRes?.tmdbId) {
+        lookupId = tvdbRes.tmdbId;
+      }
+    }
+
+    const tmdbMatch = lookupId.match(/^tmdb:(?:(movie|tv|series):)?(\d+)$/i);
+    if (tmdbMatch && tmdbKey) {
+      const explicitKind = tmdbMatch[1]?.toLowerCase();
+      const isTv = explicitKind
+        ? explicitKind === "tv" || explicitKind === "series"
+        : type === "series";
       const tmdbType = isTv ? "tv" : "movie";
-      const tmdbId = id.replace(/^tmdb:(movie|tv|series):/, "");
+      const tmdbId = tmdbMatch[2];
       try {
         const r = await fetch(
           `https://api.themoviedb.org/3/${tmdbType}/${tmdbId}?api_key=${tmdbKey}&language=${encodeURIComponent(language)}`,
         );
         if (r.ok) {
           const j = await r.json();
-          const localizedPoster = await tmdbLocalizedPoster(tmdbKey, id, j.original_language).catch(
-            () => undefined,
-          );
+          const localizedPoster = await tmdbLocalizedPoster(
+            tmdbKey,
+            lookupId,
+            j.original_language,
+          ).catch(() => undefined);
           return {
-            id,
+            id: lookupId,
             type,
             name: settings.translateTitles
               ? j.title || j.name || ""
@@ -83,7 +109,12 @@ export async function hydrateLibraryMeta(
         /* fall through to addon resolve */
       }
     }
-    return (await resolveMeta(authKey, type, id).catch(() => null)) ?? null;
+    const resolved = await resolveMeta(authKey, type, lookupId).catch(() => null);
+    if (resolved) return cleanHydratedMeta(resolved);
+    if (lookupId !== id) {
+      return cleanHydratedMeta(await resolveMeta(authKey, type, id).catch(() => null));
+    }
+    return null;
   })();
   lruSet(metaHydrateCache, cacheKey, p, 400);
   return p;

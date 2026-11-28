@@ -29,6 +29,7 @@ export type SimklHistoryItem = {
   poster?: string | null;
   showImdb?: string;
   showTmdb?: number;
+  tvdb?: number;
   mal?: number;
   kitsu?: number;
   anilist?: number;
@@ -109,6 +110,7 @@ export function buildSimklHistoryFromCache(cache: SimklCache | null): SimklHisto
         poster: item.poster ?? null,
         imdb: ids?.imdb,
         tmdb: num(ids?.tmdb),
+        tvdb: num(ids?.tvdb),
         mal: num(ids?.mal),
         kitsu: num(ids?.kitsu),
         anilist: num(ids?.anilist),
@@ -170,6 +172,7 @@ export function buildSimklHistoryFromCache(cache: SimklCache | null): SimklHisto
       poster: item.poster ?? null,
       showImdb: ids?.imdb,
       showTmdb: num(ids?.tmdb),
+      tvdb: num(ids?.tvdb),
       mal: num(ids?.mal),
       kitsu: num(ids?.kitsu),
       anilist: num(ids?.anilist),

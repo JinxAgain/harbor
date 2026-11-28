@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Poster, usePosterChain } from "@/components/poster";
 import { WatchStateBadge } from "@/components/watch-state-badge";
 import { hasEmbeddedStreams, narrowMediaType, type Meta } from "@/lib/cinemeta";
-import { useTmdbImdbId } from "@/lib/providers/tmdb";
+import { isAddonBakedPosterUrl, normalizeMediaId } from "@/lib/library-id";
+import { tmdbImdbId, tmdbResolveTvdb, useTmdbImdbId, useTvdbResolved } from "@/lib/providers/tmdb";
 import { useSettings } from "@/lib/settings";
 import { useView } from "@/lib/view";
 import { useMetaWatchBadge } from "@/lib/watched-flag";
@@ -15,12 +16,21 @@ export function WatchlistCard({ meta, onRemove }: { meta: Meta; onRemove?: () =>
   const t = useT();
   const { openMeta } = useView();
   const { settings } = useSettings();
-  const inList = useInWatchlist(meta.id);
-  const resolvedImdb = useTmdbImdbId(settings.showWatchedBadge ? meta.id : undefined);
+  const mediaKind = narrowMediaType(meta.type);
+  const normalizedId = normalizeMediaId(meta.id, meta.type);
+  const tvdbRes = useTvdbResolved(settings.showWatchedBadge ? normalizedId : undefined, mediaKind);
+  const tmdbTarget = tvdbRes?.tmdbId ?? normalizedId;
+  const resolvedImdb =
+    useTmdbImdbId(settings.showWatchedBadge ? tmdbTarget : undefined, mediaKind) ?? tvdbRes?.imdbId;
+  const inList = useInWatchlist(meta.id, [
+    resolvedImdb,
+    normalizedId !== meta.id ? normalizedId : null,
+    tvdbRes?.tmdbId,
+  ]);
   const watchBadge = useMetaWatchBadge(
     settings.showWatchedBadge ? meta.id : undefined,
     meta.type,
-    resolvedImdb,
+    resolvedImdb ?? tvdbRes?.tmdbId,
   );
   const cardRef = useRef<HTMLDivElement>(null);
   const [hydrated, setHydrated] = useState<Meta | null>(null);
@@ -36,27 +46,51 @@ export function WatchlistCard({ meta, onRemove }: { meta: Meta; onRemove?: () =>
     posterFailedOnceRef.current = true;
     setPosterFailed(true);
   }, []);
+
+  const hasBakedRpdbPoster =
+    !settings.rpdbKey && !settings.posterBaseUrl && isAddonBakedPosterUrl(meta.poster);
+
   useEffect(() => {
     const needsAddonHydration = !!meta.addonOrigin && !hasEmbeddedStreams(meta.videos);
-    if (meta.poster && meta.name && !posterFailed && !needsAddonHydration) {
-      setHydrated(null);
+    const unresolvedBridge = normalizedId.startsWith("tvdb:")
+      ? tvdbRes === undefined
+      : resolvedImdb === undefined;
+    const needsIdBridge =
+      settings.showWatchedBadge &&
+      !!settings.tmdbKey &&
+      (normalizedId.startsWith("tmdb:") || normalizedId.startsWith("tvdb:")) &&
+      unresolvedBridge;
+    const needsMetaHydration =
+      !meta.poster || !meta.name || posterFailed || needsAddonHydration || hasBakedRpdbPoster;
+
+    if (!needsMetaHydration && !needsIdBridge) {
+      if (!hasBakedRpdbPoster) setHydrated(null);
       return;
     }
     const el = cardRef.current;
     if (!el) return;
     let cancelled = false;
     const run = () => {
-      hydrateLibraryMeta(
-        meta.id,
-        narrowMediaType(meta.type),
-        settings.tmdbKey ?? null,
-        meta.addonOrigin,
-      )
-        .then((full) => {
-          if (cancelled || !full) return;
-          setHydrated(full);
-        })
-        .catch(() => {});
+      if (needsIdBridge && settings.tmdbKey) {
+        if (normalizedId.startsWith("tvdb:")) {
+          void tmdbResolveTvdb(settings.tmdbKey, normalizedId, mediaKind).catch(() => null);
+        } else {
+          void tmdbImdbId(settings.tmdbKey, normalizedId, mediaKind).catch(() => null);
+        }
+      }
+      if (needsMetaHydration) {
+        hydrateLibraryMeta(
+          normalizedId || meta.id,
+          mediaKind,
+          settings.tmdbKey ?? null,
+          meta.addonOrigin,
+        )
+          .then((full) => {
+            if (cancelled || !full) return;
+            setHydrated(full);
+          })
+          .catch(() => {});
+      }
     };
     const io = new IntersectionObserver(
       (entries) => {
@@ -74,11 +108,16 @@ export function WatchlistCard({ meta, onRemove }: { meta: Meta; onRemove?: () =>
     };
   }, [
     meta.id,
-    meta.type,
+    normalizedId,
+    mediaKind,
     meta.poster,
     meta.name,
     settings.tmdbKey,
+    settings.showWatchedBadge,
+    resolvedImdb,
+    tvdbRes,
     posterFailed,
+    hasBakedRpdbPoster,
     meta.addonOrigin?.id,
     meta.addonOrigin?.base,
     meta.videos?.length,
@@ -87,12 +126,17 @@ export function WatchlistCard({ meta, onRemove }: { meta: Meta; onRemove?: () =>
     ? {
         ...meta,
         ...hydrated,
-        id: meta.id,
+        id: normalizedId || meta.id,
         type: meta.type,
+        poster: hydrated.poster ?? meta.poster,
         addonOrigin: meta.addonOrigin ?? hydrated.addonOrigin,
         videos: hydrated.videos ?? meta.videos,
       }
-    : meta;
+    : {
+        ...meta,
+        id: normalizedId || meta.id,
+        poster: meta.poster,
+      };
   const open = () => openMeta(display);
   const poster = usePosterChain(
     settings.rpdbKey,

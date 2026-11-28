@@ -27,7 +27,6 @@ import {
   RefreshButton,
   SortControl,
   sortedGroups,
-  type TypeKey,
   type WatchlistMerged,
   countByType,
   applyFilter,
@@ -198,7 +197,6 @@ export function SimklTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | nu
     return counts;
   }, [cache, subTab, activeFranchises]);
 
-  const [type, setType] = useState<TypeKey>("all");
   const [query, setQuery] = useState("");
 
   const filteredItems = useMemo<WatchlistMerged[]>(() => {
@@ -270,8 +268,8 @@ export function SimklTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | nu
 
   const counts = useMemo(() => countByType(filteredItems), [filteredItems]);
   const visible = useMemo(
-    () => applyFilter(filteredItems, type, query),
-    [filteredItems, type, query],
+    () => applyFilter(filteredItems, "all", query),
+    [filteredItems, query],
   );
   const groups = useMemo(
     () => sortedGroups(visible, settings.librarySort),
@@ -356,8 +354,8 @@ export function SimklTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | nu
 
       {filteredItems.length > 0 && (
         <FilterBar
-          type={type}
-          setType={setType}
+          type="all"
+          setType={() => {}}
           query={query}
           setQuery={setQuery}
           counts={counts}

@@ -275,7 +275,9 @@ test("buildSimklProgressFromCache and buildSimklHistoryFromCache handle timestam
 });
 
 test("mergeHistory and collectWatchEvents include Simkl records and deduplicate aliases", async () => {
+  const libraryId = compile("src/lib/library-id.ts", {});
   const historyMerge = compile("src/views/library/history-merge.ts", {
+    "@/lib/library-id": libraryId,
     "@/lib/stremio": {
       episodeFromVideoId: () => null,
       libraryMetaType: (t: string) => (t === "movie" ? "movie" : "series"),
@@ -620,7 +622,9 @@ test("regression: profile stats filter completed only, mergeHistory keeps in-pro
   assert.equal(statsRes.stats.totalCompleted, 1);
   assert.equal(statsRes.stats.lastWatchedAt, "2026-10-05T00:00:00Z");
 
+  const libraryId = compile("src/lib/library-id.ts", {});
   const historyMerge = compile("src/views/library/history-merge.ts", {
+    "@/lib/library-id": libraryId,
     "@/lib/stremio": {
       episodeFromVideoId: () => null,
       libraryMetaType: (t: string) => (t === "movie" ? "movie" : "series"),
@@ -910,7 +914,9 @@ test("series 3-state badges, optimistic episode transitions, 6h watching refresh
   store.saveLocalCache(withCaughtUp);
 
   // buildWatchingBuckets splits unwatched vs caughtUp, excludes hold/completed, and appends local CW
+  const libraryId = compile("src/lib/library-id.ts", {});
   const watchingMerge = compile("src/views/library/watching-merge.ts", {
+    "@/lib/library-id": libraryId,
     "@/lib/simkl/activities": store,
     "@/lib/stremio": { isCwMember: (i: any) => Boolean(i.state?.timeOffset) },
     "@/lib/watched-flag": { isWatchedFlagged: (id: string) => id === "tt9998" },
@@ -1433,7 +1439,9 @@ test("regression: failed unmark/remove has no cache corruption, mid-sync mutatio
 });
 
 test("regression: mergeHistory deduplicates Trakt+Simkl and resets stale progress on simklNewer; Wrapped deduplicates anime and skips addedAt", async () => {
+  const libraryId = compile("src/lib/library-id.ts", {});
   const historyMerge = compile("src/views/library/history-merge.ts", {
+    "@/lib/library-id": libraryId,
     "@/lib/stremio": {
       episodeFromVideoId: () => null,
       libraryMetaType: (t: string) => (t === "movie" ? "movie" : "series"),
@@ -1584,7 +1592,9 @@ test("regression: nextToWatch null does not mark shows caught_up when earlier ai
     "./store": store,
     "./gate": gateMod,
   });
+  const libraryId = compile("src/lib/library-id.ts", {});
   const watchingMerge = compile("src/views/library/watching-merge.ts", {
+    "@/lib/library-id": libraryId,
     "@/lib/simkl/activities": store,
     "@/lib/stremio": { isCwMember: () => false },
     "@/lib/watched-flag": { isWatchedFlagged: () => false },

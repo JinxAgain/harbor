@@ -1,3 +1,10 @@
+import {
+  normalizeMediaId,
+  pickPreferredPoster,
+  preferCanonicalId,
+  resolveLibraryIdentity,
+  type LibraryIdBridgeContext,
+} from "@/lib/library-id";
 import { episodeFromVideoId, libraryMetaType, type LibraryItem } from "@/lib/stremio";
 import type { SimklHistoryItem } from "@/lib/simkl/history";
 import type { HistoryItem } from "@/lib/trakt/history";
@@ -58,16 +65,19 @@ function simklHistoryIdentity(h: SimklHistoryItem): {
   if (isMovie) {
     if (h.imdb) aliases.push(h.imdb);
     if (h.tmdb != null) aliases.push(`tmdb:movie:${h.tmdb}`);
+    if (h.tvdb != null) aliases.push(`tvdb:movie:${h.tvdb}`);
   } else {
     if (h.showImdb) aliases.push(h.showImdb);
     if (h.showTmdb != null) aliases.push(`tmdb:tv:${h.showTmdb}`);
+    if (h.tvdb != null) aliases.push(`tvdb:series:${h.tvdb}`);
   }
   if (h.kitsu != null && !aliases.includes(`kitsu:${h.kitsu}`)) aliases.push(`kitsu:${h.kitsu}`);
   if (h.mal != null && !aliases.includes(`mal:${h.mal}`)) aliases.push(`mal:${h.mal}`);
   if (h.anilist != null && !aliases.includes(`anilist:${h.anilist}`))
     aliases.push(`anilist:${h.anilist}`);
   if (h.anidb != null && !aliases.includes(`anidb:${h.anidb}`)) aliases.push(`anidb:${h.anidb}`);
-  if (aliases.length === 0) aliases.push(`simkl:${h.simklId ?? h.id}`);
+  const simklKey = `simkl:${h.simklId ?? h.id}`;
+  if (!aliases.includes(simklKey)) aliases.push(simklKey);
   return {
     primary: aliases[0],
     aliases,
@@ -75,10 +85,17 @@ function simklHistoryIdentity(h: SimklHistoryItem): {
   };
 }
 
+function maxTs(a: number | null, b: number | null): number | null {
+  if (a == null) return b;
+  if (b == null) return a;
+  return Math.max(a, b);
+}
+
 export function mergeHistory(
   stremio: LibraryItem[],
   trakt: HistoryItem[],
   simkl: SimklHistoryItem[] = [],
+  bridge?: LibraryIdBridgeContext,
 ): HistoryEntry[] {
   const out = new Map<string, HistoryEntry>();
   const slotByAlias = new Map<string, string>();
@@ -88,47 +105,132 @@ export function mergeHistory(
     const off = item.state?.timeOffset ?? 0;
     const progress = dur > 0 ? Math.min(1, off / dur) : 0;
     const ep = item.type === "movie" ? null : episodeOf(item);
-    out.set(item._id, {
-      key: item._id,
+    const metaType = libraryMetaType(item.type);
+    const kind = metaType === "movie" ? "movie" : "series";
+    const identity = resolveLibraryIdentity(item._id, kind, bridge);
+    const itemDate = parseTs(item._mtime);
+    const itemWatchedAt = parseTs(item.state?.lastWatched ?? item._mtime);
+    const itemWatched =
+      (item.state?.flaggedWatched ?? 0) > 0 ||
+      (item.state?.timesWatched ?? 0) > 0 ||
+      progress >= 0.9;
+    const itemCanonical = identity.canonicalId || item._id;
+    const cleanItemPoster = pickPreferredPoster(identity.cleanPoster, item.poster, itemCanonical);
+
+    const matchedSlot = identity.aliases
+      .map((a) => slotByAlias.get(a))
+      .find((s) => s !== undefined);
+    if (matchedSlot) {
+      const existing = out.get(matchedSlot);
+      if (existing) {
+        const nextId = preferCanonicalId(existing.meta.id, identity.canonicalId);
+        const newerItem =
+          itemWatchedAt != null &&
+          (existing.watchedAt == null || itemWatchedAt > existing.watchedAt);
+        const nextStremioIds = Array.from(
+          new Set([
+            ...(existing.stremioIds ?? (existing.stremioId ? [existing.stremioId] : [])),
+            item._id,
+          ]),
+        );
+        out.set(matchedSlot, {
+          ...existing,
+          meta: {
+            ...existing.meta,
+            id: nextId,
+            poster: pickPreferredPoster(existing.meta.poster, cleanItemPoster, nextId),
+            background: existing.meta.background ?? item.background,
+            releaseInfo: existing.meta.releaseInfo ?? identity.year,
+          },
+          date: maxTs(existing.date, itemDate),
+          stremioId: existing.stremioId ?? item._id,
+          stremioIds: nextStremioIds,
+          season: newerItem ? (ep?.season ?? existing.season) : (existing.season ?? ep?.season),
+          episode: newerItem
+            ? (ep?.episode ?? existing.episode)
+            : (existing.episode ?? ep?.episode),
+          progress: newerItem ? progress : existing.progress,
+          watched: existing.watched || itemWatched,
+          durationMs: newerItem ? dur : existing.durationMs,
+          timeOffsetMs: newerItem ? off : existing.timeOffsetMs,
+          watchedAt: maxTs(existing.watchedAt, itemWatchedAt),
+          item: newerItem ? item : existing.item,
+        });
+      }
+      for (const a of identity.aliases) slotByAlias.set(a, matchedSlot);
+      continue;
+    }
+
+    const slot = identity.canonicalId || item._id;
+    out.set(slot, {
+      key: slot,
       meta: {
-        id: item._id,
-        type: libraryMetaType(item.type),
+        id: slot,
+        type: metaType,
         name: item.name,
-        poster: item.poster,
+        poster: cleanItemPoster,
         background: item.background,
+        releaseInfo: identity.year,
       },
-      date: parseTs(item._mtime),
+      date: itemDate,
       stremioId: item._id,
+      stremioIds: [item._id],
       season: ep?.season,
       episode: ep?.episode,
       progress,
-      watched:
-        (item.state?.flaggedWatched ?? 0) > 0 ||
-        (item.state?.timesWatched ?? 0) > 0 ||
-        progress >= 0.9,
+      watched: itemWatched,
       durationMs: dur,
       timeOffsetMs: off,
-      watchedAt: parseTs(item.state?.lastWatched ?? item._mtime),
+      watchedAt: itemWatchedAt,
       item,
     });
-    slotByAlias.set(item._id, item._id);
+    for (const a of identity.aliases) slotByAlias.set(a, slot);
   }
+
   for (const h of trakt) {
     const id = h.type === "movie" ? h.imdb : h.showImdb;
     const tmdb = h.type === "movie" ? h.tmdb : h.showTmdb;
     const tmdbKey = tmdb != null ? `tmdb:${h.type === "movie" ? "movie" : "tv"}:${tmdb}` : null;
-    if (!id) continue;
-    const existingSlot = slotByAlias.get(id) ?? (tmdbKey ? slotByAlias.get(tmdbKey) : undefined);
-    if (existingSlot || out.has(id)) {
-      if (tmdbKey && existingSlot) slotByAlias.set(tmdbKey, existingSlot);
+    const primary = id ?? tmdbKey;
+    if (!primary) continue;
+    const kind = h.type === "movie" ? "movie" : "series";
+    const identity = resolveLibraryIdentity(primary, kind, bridge);
+    const aliases = Array.from(
+      new Set([...identity.aliases, ...(id ? [id] : []), ...(tmdbKey ? [tmdbKey] : [])]),
+    );
+    const existingSlot = aliases.map((a) => slotByAlias.get(a)).find((s) => s !== undefined);
+    if (existingSlot || out.has(primary)) {
+      const slot = existingSlot ?? primary;
+      const existing = out.get(slot);
+      if (existing) {
+        const canonicalId = preferCanonicalId(
+          existing.meta.id,
+          id ? preferCanonicalId(identity.canonicalId, id) : identity.canonicalId,
+        );
+        if (canonicalId !== existing.meta.id || (!existing.meta.poster && identity.cleanPoster)) {
+          out.set(slot, {
+            ...existing,
+            meta: {
+              ...existing.meta,
+              id: canonicalId,
+              poster: pickPreferredPoster(existing.meta.poster, identity.cleanPoster, canonicalId),
+              releaseInfo: existing.meta.releaseInfo ?? identity.year,
+            },
+          });
+        }
+      }
+      for (const a of aliases) slotByAlias.set(a, slot);
       continue;
     }
-    out.set(id, {
-      key: id,
+    const slotId = id ?? identity.canonicalId ?? primary;
+    out.set(slotId, {
+      key: slotId,
       meta: {
-        id,
-        type: h.type === "movie" ? "movie" : "series",
+        id: slotId,
+        type: kind,
         name: h.title,
+        poster: identity.cleanPoster,
+        releaseInfo: identity.year,
       },
       date: parseTs(h.watchedAt),
       progress: 0,
@@ -137,14 +239,18 @@ export function mergeHistory(
       timeOffsetMs: 0,
       watchedAt: parseTs(h.watchedAt),
     });
-    slotByAlias.set(id, id);
-    if (tmdbKey) slotByAlias.set(tmdbKey, id);
+    for (const a of aliases) slotByAlias.set(a, slotId);
   }
+
   for (const h of simkl) {
     const { primary, aliases, mediaType } = simklHistoryIdentity(h);
     const poster = h.poster ? `https://simkl.in/posters/${h.poster}_m.jpg` : undefined;
     const simklTs = parseTs(h.watchedAt);
-    const matchedSlot = aliases.map((a) => slotByAlias.get(a)).find((s) => s !== undefined);
+    const preferAnimeNative = h.category === "anime" && mediaType === "series";
+    const expandedAliases = Array.from(
+      new Set([...aliases, ...aliases.map((a) => normalizeMediaId(a, mediaType)).filter(Boolean)]),
+    );
+    const matchedSlot = expandedAliases.map((a) => slotByAlias.get(a)).find((s) => s !== undefined);
     if (matchedSlot) {
       const existing = out.get(matchedSlot);
       if (existing) {
@@ -164,11 +270,13 @@ export function mergeHistory(
           : (existing.episode ?? h.number);
         const sameEpisode = nextSeason === existing.season && nextEpisode === existing.episode;
         const resetProgress = simklNewer && !keepInProgress;
+        const upgradedId = preferCanonicalId(existing.meta.id, primary, preferAnimeNative);
         out.set(matchedSlot, {
           ...existing,
           meta: {
             ...existing.meta,
-            poster: existing.meta.poster ?? poster,
+            id: upgradedId,
+            poster: pickPreferredPoster(existing.meta.poster, poster, upgradedId),
             releaseInfo: existing.meta.releaseInfo ?? (h.year ? String(h.year) : undefined),
           },
           season: nextSeason,
@@ -182,7 +290,7 @@ export function mergeHistory(
           date: bestDate,
         });
       }
-      for (const a of aliases) slotByAlias.set(a, matchedSlot);
+      for (const a of expandedAliases) slotByAlias.set(a, matchedSlot);
       continue;
     }
     out.set(primary, {
@@ -203,7 +311,7 @@ export function mergeHistory(
       timeOffsetMs: 0,
       watchedAt: simklTs,
     });
-    for (const a of aliases) slotByAlias.set(a, primary);
+    for (const a of expandedAliases) slotByAlias.set(a, primary);
   }
   return Array.from(out.values());
 }
@@ -213,12 +321,15 @@ export function historyItemsToDated(items: HistoryItem[]): WatchlistMerged[] {
   const out: WatchlistMerged[] = [];
   for (const h of items) {
     const id = h.type === "movie" ? h.imdb : h.showImdb;
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
+    const tmdb = h.type === "movie" ? h.tmdb : h.showTmdb;
+    const resolvedId =
+      id ?? (tmdb != null ? `tmdb:${h.type === "movie" ? "movie" : "tv"}:${tmdb}` : null);
+    if (!resolvedId || seen.has(resolvedId)) continue;
+    seen.add(resolvedId);
     out.push({
-      key: id,
+      key: resolvedId,
       meta: {
-        id,
+        id: resolvedId,
         type: h.type === "movie" ? "movie" : "series",
         name: h.title,
       },

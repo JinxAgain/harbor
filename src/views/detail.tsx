@@ -58,10 +58,13 @@ import { mergeBundledAwards } from "@/lib/awards-history";
 import {
   tmdbDetails,
   tmdbImdbId,
+  tmdbResolveTvdb,
+  tmdbSearchTitle,
   tmdbWatchProviders,
   type TmdbDetail,
   type WatchProvider,
 } from "@/lib/providers/tmdb";
+import { bareTmdbId, normalizeMediaId } from "@/lib/library-id";
 import { cinemetaDetails } from "@/lib/providers/cinemeta-details";
 import { useAuth } from "@/lib/auth";
 import { useSettings } from "@/lib/settings";
@@ -119,8 +122,10 @@ import { AddToMalButton } from "@/components/mal/add-to-mal-button";
 import { AddToSimklButton } from "./detail/add-to-simkl-button";
 import { isWatchedFlagged, subscribeWatchedFlag } from "@/lib/watched-flag";
 import {
+  getLocalCache,
   getSimklCacheVersion,
   isSimklMovieCompleted,
+  simklItemPrimaryId,
   subscribeSimklCache,
 } from "@/lib/simkl/activities";
 import { resolveSimklDetailId } from "@/lib/simkl/resolve-detail-id";
@@ -262,6 +267,11 @@ export function DetailView({
   const [detectingAnime, setDetectingAnime] = useState(false);
   const failedKitsu = useRef<number | null>(null);
   const addonMetaTriedRef = useRef<string | null>(null);
+  const unknownMetaTriedRef = useRef<string | null>(null);
+  const [unknownMetaState, setUnknownMetaState] = useState<{ id: string; settled: boolean }>({
+    id: "",
+    settled: false,
+  });
   const [streamers, setStreamers] = useState<KitsuStreamer[]>([]);
   const [backdrops, setBackdrops] = useState<string[]>([]);
   const [backdropIdx, setBackdropIdx] = useState(0);
@@ -358,11 +368,8 @@ export function DetailView({
   useScrollMemory(`meta:${meta.id}`, scrollRef, settings.resumeDetailScroll, true);
 
   useEffect(() => {
-    if (!meta.id.startsWith("simkl:")) return;
-
-    let cancelled = false;
-    void resolveSimklDetailId(meta.id, meta.type).then((resolvedId) => {
-      if (cancelled || !resolvedId) return;
+    const replaceNavId = (resolvedId: string) => {
+      if (!resolvedId || resolvedId === meta.id) return;
       setNavStack((stack) =>
         stack.map((frame) =>
           frame.kind === "meta" && frame.meta.id === meta.id
@@ -370,12 +377,56 @@ export function DetailView({
             : frame,
         ),
       );
-    });
-
-    return () => {
-      cancelled = true;
     };
-  }, [meta.id, meta.type, setNavStack]);
+
+    if (meta.id.startsWith("simkl:")) {
+      let cancelled = false;
+      void resolveSimklDetailId(meta.id, meta.type).then((resolvedId) => {
+        if (!cancelled && resolvedId) replaceNavId(resolvedId);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (meta.id.startsWith("tmdb:")) {
+      const normalized = normalizeMediaId(meta.id, meta.type);
+      if (normalized && normalized !== meta.id) {
+        replaceNavId(normalized);
+      }
+      return;
+    }
+
+    if (meta.id.startsWith("tvdb:")) {
+      const tvdbMatch = meta.id.match(/^tvdb:(?:(movie|tv|series):)?(\d+)$/i);
+      const tvdbNum = tvdbMatch?.[2];
+      if (!tvdbNum) return;
+      const cache = getLocalCache();
+      if (cache?.tvdbToSimkl) {
+        const ns = meta.type === "movie" ? "movie" : "tv";
+        const simklId = cache.tvdbToSimkl[`${ns}:${tvdbNum}`];
+        const simklItem = simklId != null ? cache.items[String(simklId)] : undefined;
+        if (simklItem) {
+          const primary = simklItemPrimaryId(simklItem, simklItem.type === "anime");
+          if (primary && !primary.startsWith("simkl:")) {
+            replaceNavId(primary);
+            return;
+          }
+        }
+      }
+      if (!settingsRef.current.tmdbKey) return;
+      let cancelled = false;
+      void tmdbResolveTvdb(settingsRef.current.tmdbKey, meta.id, narrowMediaType(meta.type)).then(
+        (res) => {
+          if (cancelled || !res) return;
+          replaceNavId(res.imdbId ?? res.tmdbId);
+        },
+      );
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [meta.id, meta.type, setNavStack, settings.tmdbKey]);
 
   const idAnime = /^(kitsu|mal|anilist|anidb):/.test(meta.id);
   const isAnime = idAnime || detectedKitsu != null;
@@ -453,6 +504,8 @@ export function DetailView({
     setDetectingAnime(false);
     failedKitsu.current = null;
     addonMetaTriedRef.current = null;
+    unknownMetaTriedRef.current = null;
+    setUnknownMetaState({ id: meta.id, settled: false });
     setStreamers([]);
     setBackdrops([]);
     setBackdropIdx(0);
@@ -513,7 +566,11 @@ export function DetailView({
 
   useEffect(() => {
     if (idAnime || detectedKitsu != null || addonNative) return;
-    const tmdbTv = meta.id.startsWith("tmdb:tv:") ? Number(meta.id.slice(8)) : null;
+    const tmdbTvMatch = meta.id.match(/^tmdb:(?:(tv|series):)?(\d+)$/i);
+    const tmdbTv =
+      tmdbTvMatch && (tmdbTvMatch[1] || meta.type === "series" || meta.type === "anime")
+        ? Number(tmdbTvMatch[2])
+        : null;
     const imdb = meta.id.startsWith("tt")
       ? meta.id
       : detail?.imdbId?.startsWith("tt")
@@ -665,7 +722,6 @@ export function DetailView({
   }, [meta.id, meta.type, meta.addonOrigin, addonNative, authKey, cinemetaFull?.videos?.length]);
 
   useEffect(() => {
-    if (meta.type !== "series") return;
     // A plugin's own item is answered by the provider, not by a metadata service, and its id names
     // no title one of them could resolve: `capstan:provider:url` is Cinemeta's 404, and a 404 here
     // is not harmless. It lands, sets state, and re-runs the effects below it, and each re-run
@@ -675,21 +731,45 @@ export function DetailView({
     // The origin check above covers an addon but not a plugin: a plugin's origin carries the base it
     // was installed from rather than a manifest, so `addonOrigin.base` is set for an addon and this
     // is what is left. `resolveMeta` has nothing to resolve for these ids either way.
-    if (meta.addonOrigin?.base) return;
-    if (isCapstanId(meta.id)) return;
-    if (/^(tt\d|tmdb:|kitsu:|mal:|anilist:|anidb:|simkl:)/.test(meta.id)) return;
-    if (cinemetaFull?.videos && cinemetaFull.videos.length > 0) return;
+    const isUnknownId =
+      !meta.addonOrigin?.base &&
+      !isCapstanId(meta.id) &&
+      !/^(tt\d|tmdb:|tvdb:|kitsu:|mal:|anilist:|anidb:|simkl:)/.test(meta.id);
+    if (!isUnknownId) {
+      setUnknownMetaState({ id: meta.id, settled: true });
+      return;
+    }
+    if (cinemetaFull && (cinemetaFull.id === meta.id || (cinemetaFull.videos?.length ?? 0) > 0)) {
+      setUnknownMetaState({ id: meta.id, settled: true });
+      return;
+    }
+    const attemptKey = `${meta.id}:${authKey ?? ""}`;
+    if (unknownMetaTriedRef.current === attemptKey) return;
+    unknownMetaTriedRef.current = attemptKey;
+    setUnknownMetaState({ id: meta.id, settled: false });
     let cancelled = false;
     resolveMeta(authKey, narrowMediaType(meta.type), meta.id)
       .then((full) => {
-        if (cancelled || !full?.videos?.length) return;
+        if (cancelled || !full) return;
         keepProviderListing(full);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setUnknownMetaState({ id: meta.id, settled: true });
+      });
     return () => {
       cancelled = true;
     };
-  }, [meta.id, meta.type, meta.addonOrigin?.base, authKey, cinemetaFull?.videos?.length]);
+  }, [meta.id, meta.type, meta.addonOrigin?.base, authKey]);
+
+  const resolvedAddonImdb = useMemo(() => {
+    const raw = cinemetaFull as (Meta & { imdb_id?: string }) | null;
+    if (raw?.imdb_id && /^tt\d+$/.test(raw.imdb_id)) return raw.imdb_id;
+    if (raw?.id && /^tt\d+$/.test(raw.id)) return raw.id;
+    const vidId = raw?.videos?.[0]?.id;
+    const m = typeof vidId === "string" ? vidId.match(/^(tt\d+):/) : null;
+    return m ? m[1] : null;
+  }, [cinemetaFull]);
 
   useEffect(() => {
     setLibraryItem(null);
@@ -701,6 +781,12 @@ export function DetailView({
       candidates.push(detail.imdbId);
     }
     if (!meta.id.startsWith("tt") && CLOUD_OK.test(meta.id)) candidates.push(meta.id);
+    const bare = bareTmdbId(meta.id);
+    if (bare && !candidates.includes(bare)) candidates.push(bare);
+    if (detail?.id != null) {
+      const bareFromDetail = `tmdb:${detail.id}`;
+      if (!candidates.includes(bareFromDetail)) candidates.push(bareFromDetail);
+    }
     if (candidates.length === 0) return;
     let cancelled = false;
     void (async () => {
@@ -777,9 +863,27 @@ export function DetailView({
     // The catalogue types a row from the first type its provider declares, which is wrong for any
     // provider that carries both movies and series. The bridge said which it returned, so the
     // record is asked for as that kind rather than as the guess.
-    const lookup = capstanCanonicalId
+    const lookupBase = capstanCanonicalId
       ? { ...meta, id: capstanCanonicalId, type: capstanMeta?.kind ?? meta.type }
       : meta;
+    const isStandardResolvable = /^(tt\d|tmdb:|tvdb:|kitsu:|mal:|anilist:|anidb:)/.test(
+      lookupBase.id,
+    );
+    const unknownSettledForMeta =
+      unknownMetaState.id === meta.id && unknownMetaState.settled;
+    if (
+      !isStandardResolvable &&
+      !resolvedAddonImdb &&
+      !unknownSettledForMeta &&
+      !meta.addonOrigin?.base &&
+      !isCapstanId(meta.id)
+    ) {
+      return;
+    }
+    const lookup =
+      !isStandardResolvable && resolvedAddonImdb
+        ? { ...lookupBase, id: resolvedAddonImdb }
+        : lookupBase;
     const work = isAnime
       ? animeDetails(
           settingsRef.current,
@@ -828,9 +932,32 @@ export function DetailView({
           setBackdrops(res.backdrops);
           return res.detail;
         })
-      : settingsRef.current.tmdbKey
-        ? tmdbDetails(settingsRef.current.tmdbKey, lookup).then((d) => d ?? cinemetaDetails(lookup))
-        : cinemetaDetails(lookup);
+      : (settingsRef.current.tmdbKey
+          ? tmdbDetails(settingsRef.current.tmdbKey, lookup).then(
+              (d) => d ?? cinemetaDetails(lookup),
+            )
+          : cinemetaDetails(lookup)
+        ).then(async (d) => {
+          if (d || cancelled) return d;
+          if (
+            !addonNative &&
+            !isCapstanId(meta.id) &&
+            (!isStandardResolvable || lookupBase.id.startsWith("tvdb:")) &&
+            settingsRef.current.tmdbKey &&
+            meta.name?.trim()
+          ) {
+            const hit = await tmdbSearchTitle(
+              settingsRef.current.tmdbKey,
+              narrowMediaType(meta.type),
+              meta.name.trim(),
+              parseYear(meta.releaseInfo) || undefined,
+            ).catch(() => null);
+            if (hit && titlesAgree(meta.name, hit.name)) {
+              return tmdbDetails(settingsRef.current.tmdbKey, hit);
+            }
+          }
+          return null;
+        });
     work
       .then((d) => {
         if (cancelled) return;
@@ -890,6 +1017,8 @@ export function DetailView({
     addonNative,
     detectedKitsu,
     capstanCanonicalId,
+    resolvedAddonImdb,
+    unknownMetaState,
   ]);
 
   useEffect(() => {
@@ -1191,7 +1320,7 @@ export function DetailView({
       isSimklMovieCompleted(meta.id, detail?.imdbId));
   const markThisMovieWatched = () => {
     const tmdb =
-      (meta.id.startsWith("tmdb:") ? meta.id.split(":")[2] : null) ??
+      (meta.id.match(/^tmdb:(?:(?:movie|tv|series):)?(\d+)$/i)?.[1] ?? null) ??
       (detail?.kind === "movie" ? detail.id : null);
     if (watchedMark) {
       setLibraryItem((prev) =>
@@ -1449,7 +1578,7 @@ export function DetailView({
           stream();
           return;
         }
-        const tmdbMatch = meta.id.match(/^tmdb:(?:movie|tv):(\d+)$/);
+        const tmdbMatch = meta.id.match(/^tmdb:(?:(?:movie|tv|series):)?(\d+)$/i);
         const identity = {
           tmdbId: tmdbMatch ? Number(tmdbMatch[1]) : undefined,
           imdbId: detail?.imdbId ?? (meta.id.startsWith("tt") ? meta.id : undefined),

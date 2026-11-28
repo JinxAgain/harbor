@@ -207,6 +207,43 @@ export async function tmdbDetails(key: string, meta: Meta, lang?: string): Promi
   } else if (meta.id.startsWith("tmdb:tv:")) {
     kind = "tv";
     id = meta.id.slice("tmdb:tv:".length);
+  } else if (meta.id.startsWith("tmdb:series:")) {
+    kind = "tv";
+    id = meta.id.slice("tmdb:series:".length);
+  } else if (/^tmdb:(\d+)$/.test(meta.id)) {
+    kind = meta.type === "movie" ? "movie" : "tv";
+    id = meta.id.slice("tmdb:".length);
+  } else if (/^tvdb:(?:(movie|tv|series):)?(\d+)$/i.test(meta.id)) {
+    const tvdbMatch = meta.id.match(/^tvdb:(?:(movie|tv|series):)?(\d+)$/i)!;
+    const tvdbNum = tvdbMatch[2];
+    const explicitKind = tvdbMatch[1]?.toLowerCase();
+    const preferKind = explicitKind
+      ? explicitKind === "movie"
+        ? "movie"
+        : "tv"
+      : meta.type === "movie"
+        ? "movie"
+        : "tv";
+    const findKey = `tvdb:${tvdbNum}:${preferKind}`;
+    const cached = findCache()[findKey];
+    if (cached) {
+      const cut = cached.indexOf(":");
+      kind = cached.slice(0, cut) as "movie" | "tv";
+      id = cached.slice(cut + 1);
+    } else {
+      const find = await get<any>(key, `find/${tvdbNum}`, { external_source: "tvdb_id" });
+      if (!find) return null;
+      if (preferKind === "movie" && find.movie_results?.[0]) {
+        kind = "movie";
+        id = String(find.movie_results[0].id);
+      } else if (preferKind === "tv" && find.tv_results?.[0]) {
+        kind = "tv";
+        id = String(find.tv_results[0].id);
+      } else {
+        return null;
+      }
+      rememberFind(findKey, `${kind}:${id}`);
+    }
   } else if (meta.id.startsWith("tt")) {
     const findKey = `${meta.id}:${meta.type}`;
     const cached = findCache()[findKey];

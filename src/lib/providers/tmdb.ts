@@ -7,6 +7,12 @@ export {
   subscribeImdbTmdb,
   useTmdbIdFromImdb,
   tmdbIdFromImdb,
+  tvdbResolvedCached,
+  subscribeTvdbResolve,
+  useTvdbResolved,
+  tmdbResolveTvdb,
+  readCachedIdBridge,
+  type TvdbResolution,
 } from "./tmdb/tmdb-imdb-resolve";
 
 export { useTmdbVote } from "./tmdb/tmdb-vote";

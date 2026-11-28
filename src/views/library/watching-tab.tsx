@@ -18,15 +18,30 @@ import { useReportFeatured } from "./featured-context";
 import {
   applyFilter,
   FilterBar,
+  FilterPill,
   Grid,
   GroupedGrid,
   RefreshButton,
   SortControl,
   sortedGroups,
-  type TypeKey,
   type WatchlistMerged,
 } from "./shared";
+import { useLibraryIdBridge, type BridgeCandidate } from "./use-library-id-bridge";
 import { buildWatchingBuckets } from "./watching-merge";
+
+type WatchingBucketFilter = "all" | "new" | "caught_up";
+
+const WATCHING_BUCKET_KEY = "harbor.library.watching.bucket";
+
+function readWatchingBucketFilter(): WatchingBucketFilter {
+  try {
+    const raw = localStorage.getItem(WATCHING_BUCKET_KEY);
+    if (raw === "new" || raw === "caught_up" || raw === "all") return raw;
+  } catch {
+    /* ignore */
+  }
+  return "all";
+}
 
 function sortSection(
   items: WatchlistMerged[],
@@ -127,46 +142,83 @@ export function WatchingTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement |
     [],
   );
 
+  const bridgeCandidates = useMemo<BridgeCandidate[]>(() => {
+    const out: BridgeCandidate[] = [];
+    for (const item of stremio) {
+      if (item.type === "series" || item.type === "anime") {
+        out.push({ id: item._id, type: "series" });
+      }
+    }
+    for (const cw of localCw) {
+      if (cw.type === "series") out.push({ id: cw.id, type: "series" });
+    }
+    for (const m of manualItems) {
+      if (m.type === "series") out.push({ id: m._id, type: "series" });
+    }
+    return out;
+  }, [stremio, localCw, manualItems]);
+
+  const idBridge = useLibraryIdBridge(bridgeCandidates, simklCache, settings.tmdbKey);
+
   const buckets = useMemo(() => {
     void watchedFlagVer;
-    return buildWatchingBuckets(simklCache, stremio, localCw, manualItems);
-  }, [simklCache, stremio, localCw, manualItems, watchedFlagVer]);
+    return buildWatchingBuckets(simklCache, stremio, localCw, manualItems, idBridge);
+  }, [simklCache, stremio, localCw, manualItems, watchedFlagVer, idBridge]);
 
-  const [type, setType] = useState<TypeKey>("all");
+  const [bucketFilter, setBucketFilter] = useState<WatchingBucketFilter>(readWatchingBucketFilter);
   const [query, setQuery] = useState("");
+
+  const selectBucket = useCallback(
+    (next: WatchingBucketFilter) => {
+      setBucketFilter(next);
+      try {
+        localStorage.setItem(WATCHING_BUCKET_KEY, next);
+      } catch {
+        /* ignore */
+      }
+      scrollRef?.current?.scrollTo({ top: 0 });
+    },
+    [scrollRef],
+  );
 
   const totalCount = buckets.unwatched.length + buckets.caughtUp.length;
   const visibleUnwatched = useMemo(
-    () => applyFilter(buckets.unwatched, type, query),
-    [buckets.unwatched, type, query],
+    () => applyFilter(buckets.unwatched, "all", query),
+    [buckets.unwatched, query],
   );
   const visibleCaughtUp = useMemo(
-    () => applyFilter(buckets.caughtUp, type, query),
-    [buckets.caughtUp, type, query],
+    () => applyFilter(buckets.caughtUp, "all", query),
+    [buckets.caughtUp, query],
   );
 
+  const showNew = bucketFilter === "all" || bucketFilter === "new";
+  const showCaughtUp = bucketFilter === "all" || bucketFilter === "caught_up";
+
   const featured = useMemo(
-    () => [...visibleUnwatched, ...visibleCaughtUp].map((item) => item.meta),
-    [visibleUnwatched, visibleCaughtUp],
+    () =>
+      [...(showNew ? visibleUnwatched : []), ...(showCaughtUp ? visibleCaughtUp : [])].map(
+        (item) => item.meta,
+      ),
+    [showNew, showCaughtUp, visibleUnwatched, visibleCaughtUp],
   );
   useReportFeatured(featured);
 
   const groups = useMemo(() => {
     const out: Array<{ label: string; items: WatchlistMerged[] }> = [];
-    if (visibleUnwatched.length > 0) {
+    if (showNew && visibleUnwatched.length > 0) {
       out.push({
         label: "New episodes",
         items: sortSection(visibleUnwatched, settings.librarySort),
       });
     }
-    if (visibleCaughtUp.length > 0) {
+    if (showCaughtUp && visibleCaughtUp.length > 0) {
       out.push({
         label: "Caught up",
         items: sortSection(visibleCaughtUp, settings.librarySort),
       });
     }
     return out;
-  }, [visibleUnwatched, visibleCaughtUp, settings.librarySort]);
+  }, [showNew, showCaughtUp, visibleUnwatched, visibleCaughtUp, settings.librarySort]);
 
   const anySyncing = stremioLoading || simklHydrating || (simklConnected && simklSyncState.syncing);
   const counts = useMemo(() => ({ all: totalCount, movie: 0, series: totalCount }), [totalCount]);
@@ -175,12 +227,30 @@ export function WatchingTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement |
     <section className="flex flex-col gap-4">
       {totalCount > 0 && (
         <FilterBar
-          type={type}
-          setType={setType}
+          type="all"
+          setType={() => {}}
           query={query}
           setQuery={setQuery}
           counts={counts}
           hideTypePills={true}
+          leading={
+            <div className="flex items-center gap-1 rounded-full bg-elevated/40 p-0.5 ring-1 ring-edge-soft/60">
+              <FilterPill active={bucketFilter === "all"} onClick={() => selectBucket("all")}>
+                {t("All")} <span className="ms-1 text-ink-subtle">{totalCount}</span>
+              </FilterPill>
+              <FilterPill active={bucketFilter === "new"} onClick={() => selectBucket("new")}>
+                {t("New episodes")}{" "}
+                <span className="ms-1 text-ink-subtle">{buckets.unwatched.length}</span>
+              </FilterPill>
+              <FilterPill
+                active={bucketFilter === "caught_up"}
+                onClick={() => selectBucket("caught_up")}
+              >
+                {t("Caught up")}{" "}
+                <span className="ms-1 text-ink-subtle">{buckets.caughtUp.length}</span>
+              </FilterPill>
+            </div>
+          }
           trailing={<SortControl />}
         />
       )}

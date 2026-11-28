@@ -11,6 +11,7 @@ import {
   fetchWatchlist as fetchSimklWatchlist,
 } from "@/lib/simkl/watchlist";
 import { useSimkl } from "@/lib/simkl/provider";
+import { normalizeMediaId } from "@/lib/library-id";
 import { setWatchlistAggregate } from "@/lib/watchlist";
 
 const STORE: { stremio: string[]; trakt: string[]; simkl: string[] } = {
@@ -31,6 +32,9 @@ function collectSimklWatchlistIds(
     if (it.ids.imdb) ids.push(it.ids.imdb);
     if (it.ids.tmdb != null) {
       ids.push(it.type === "movie" ? `tmdb:movie:${it.ids.tmdb}` : `tmdb:tv:${it.ids.tmdb}`);
+    }
+    if (it.ids.tvdb != null) {
+      ids.push(it.type === "movie" ? `tvdb:movie:${it.ids.tvdb}` : `tvdb:series:${it.ids.tvdb}`);
     }
     if (it.ids.kitsu != null) ids.push(`kitsu:${it.ids.kitsu}`);
     if (it.ids.mal != null) ids.push(`mal:${it.ids.mal}`);
@@ -58,7 +62,14 @@ export async function refreshWatchlistAggregates(
       library(authKey)
         .then((items) => {
           if (!isCurrent()) return;
-          nextStore.stremio = items.filter((i) => !i.removed && !i.temp).map((i) => i._id);
+          const ids = new Set<string>();
+          for (const i of items) {
+            if (i.removed || i.temp) continue;
+            if (!/^(?:tmdb|tvdb):\d+(?::\d+:\d+)?$/i.test(i._id)) ids.add(i._id);
+            const norm = normalizeMediaId(i._id, i.type);
+            if (norm) ids.add(norm);
+          }
+          nextStore.stremio = Array.from(ids);
         })
         .catch(() => {}),
     );
@@ -121,12 +132,14 @@ export function WatchlistSync() {
     library(authKey)
       .then((items) => {
         if (cancelled) return;
-        const ids: string[] = [];
+        const ids = new Set<string>();
         for (const it of items) {
           if (it.removed || it.temp) continue;
-          ids.push(it._id);
+          if (!/^(?:tmdb|tvdb):\d+(?::\d+:\d+)?$/i.test(it._id)) ids.add(it._id);
+          const norm = normalizeMediaId(it._id, it.type);
+          if (norm) ids.add(norm);
         }
-        STORE.stremio = ids;
+        STORE.stremio = Array.from(ids);
         pushAggregate();
       })
       .catch(() => {});

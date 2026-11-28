@@ -47,10 +47,16 @@ function fixture(initial: LibraryItem | null) {
     } },
     "@/lib/resume": { readResumeEntry: () => null, readResumeSource: () => undefined },
   });
+  const libraryId = load("src/lib/library-id.ts", {});
   const history = load("src/views/library/history-merge.ts", {
-    "@/lib/stremio": api, "./shared": { parseTs: Date.parse },
+    "@/lib/library-id": libraryId,
+    "@/lib/stremio": api,
+    "./shared": { parseTs: Date.parse },
   });
-  const tab = load("src/views/library/watchlist-tab.tsx", { "@/lib/stremio": api });
+  const tab = load("src/views/library/watchlist-tab.tsx", {
+    "@/lib/library-id": libraryId,
+    "@/lib/stremio": api,
+  });
   return {
     api, tab, history, writes,
     stored: () => stored!,
@@ -132,6 +138,8 @@ test("failed reads reject for caller recovery and missing titles make no writes"
   assert.equal(absent.writes.length, 0);
 });
 
+const libraryId = load("src/lib/library-id.ts");
+
 test("Library tab removal uses the bookmark operation and preserves History", async () => {
   const f = fixture(item());
   const source = ts.createSourceFile("watchlist-tab.tsx", read("src/views/library/watchlist-tab.tsx"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -148,11 +156,15 @@ test("Library tab removal uses the bookmark operation and preserves History", as
   const scope = {
     useCallback: (fn: unknown) => fn, authKey: "fixture-auth", guardSeq: { current: 0 }, pendingRemovals: { current: 0 },
     readLocalEntries: () => [], filmClosure: (ids: string[]) => new Set(ids), evictWatchlistAggregate() {},
-    setStremio() {}, setLocalEntries() {}, setTrakt() {}, setRawCount() {}, setRefreshSeq() {},
+    setStremio() {}, setLocalEntries() {}, setTrakt() {}, setSimkl() {}, setRawCount() {}, setRefreshSeq() {},
     stremioIdToTraktTarget: () => ({ ok: false }), simklConnected: () => false,
     removeStremioLibraryItem: f.api.removeStremioLibraryItem, removeStremioBookmark: f.api.removeStremioBookmark,
     removeFromWatchlist() {}, refreshWatchlistAggregates: async () => [],
-    settings: {}, mode: "library", stremio: [f.stored()], trakt: [], traktConnected: false,
+    settings: {}, mode: "library", stremio: [f.stored()], trakt: [], simkl: [], traktConnected: false,
+    merged: [], idBridge: { simklCache: null, resolved: new Map() },
+    normalizeMediaId: libraryId.normalizeMediaId,
+    resolveLibraryIdentity: libraryId.resolveLibraryIdentity,
+    preferCanonicalId: libraryId.preferCanonicalId,
   };
   const remove = new Function(...Object.keys(scope), `${code}\nreturn handleRemove;`)(...Object.values(scope));
   await remove("tt1");
