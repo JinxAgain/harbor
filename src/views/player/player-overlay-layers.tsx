@@ -9,6 +9,7 @@ import { XrayOverlay } from "@/components/player/xray/xray-overlay";
 import { BufferingIndicator } from "@/components/player/buffering-indicator";
 import { P2pStatusChip } from "@/components/player/p2p-status-chip";
 import type { VolumeHudPosition, VolumeIndicatorState } from "@/components/player/volume-indicator";
+import type { SpeedFeedbackReason, SpeedIndicatorState } from "@/components/player/speed-indicator";
 import type { ParentalCategory } from "@/lib/providers/harbor-imdb";
 import type { PlayerBridge, PlayerSnapshot } from "@/lib/player/bridge";
 import { writePlayerPrefs } from "@/lib/player-prefs";
@@ -55,6 +56,8 @@ export type PlayerOverlayLayersProps = {
   showHotkeys: boolean;
   onCloseHotkeys: () => void;
   holdSpeedActive: boolean;
+  speedIndicator: SpeedIndicatorState;
+  onSpeedFeedback?: (rate: number, reason?: SpeedFeedbackReason) => void;
   subtitleOffsetSec: number | null;
   volumeIndicator: VolumeIndicatorState;
   volumeHudPosition: VolumeHudPosition;
@@ -238,6 +241,7 @@ export const PlayerOverlayLayers = memo(function PlayerOverlayLayers(p: PlayerOv
         subAssNative={p.subAssNative}
         showStats={p.showStats}
         holdSpeedActive={p.holdSpeedActive}
+        speedIndicator={p.speedIndicator}
         subtitleOffsetSec={p.subtitleOffsetSec}
         volumeIndicator={p.volumeIndicator}
         volumeHudPosition={p.volumeHudPosition}
@@ -431,6 +435,7 @@ export const PlayerOverlayLayers = memo(function PlayerOverlayLayers(p: PlayerOv
           download={p.download}
           onOpenDvr={p.openDvr}
           sleep={p.sleep}
+          onSpeedFeedback={p.onSpeedFeedback}
           onVolumeFeedback={p.onVolumeFeedback}
           homeServerQualityControl={p.homeServerQualityControl}
         />

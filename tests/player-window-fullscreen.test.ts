@@ -10,10 +10,10 @@ const windowControlsSource = readFileSync(
   "utf8",
 );
 
-test("the player window control uses shared fullscreen unless maximize mode is selected", () => {
+test("the player window maximize button always maximizes or exits fullscreen rather than entering true fullscreen", () => {
   assert.match(
     windowControlsSource,
-    /import \{ toggleWindowFullscreen \} from "@\/lib\/fullscreen-state";/,
+    /import \{ exitWindowFullscreen \} from "@\/lib\/fullscreen-state";/,
   );
   assert.match(
     windowControlsSource,
@@ -27,13 +27,10 @@ test("the player window control uses shared fullscreen unless maximize mode is s
   assert.match(windowControlsSource, /const maximized = useMaximized\(\);/);
   assert.match(
     windowControlsSource,
-    /const maximizeInstead = settings\.fullscreenMode === "maximized";/,
+    /onClick=\{\(\) => void \(fullscreen \? exitWindowFullscreen\(\) : toggleMaximize\(\)\)\}/,
   );
-  assert.match(
-    windowControlsSource,
-    /onClick=\{maximizeInstead \? toggleMaximize : \(\) => void toggleWindowFullscreen\(\)\}/,
-  );
-  assert.match(windowControlsSource, /maximizeInstead[\s\S]*t\("chrome\.restore"\)/);
-  assert.match(windowControlsSource, /fullscreen[\s\S]*t\("Exit fullscreen"\)/);
-  assert.match(windowControlsSource, /fullscreen[\s\S]*t\("Fullscreen"\)/);
+  assert.doesNotMatch(windowControlsSource, /toggleWindowFullscreen/);
+  assert.match(windowControlsSource, /t\("chrome\.restore"\)/);
+  assert.match(windowControlsSource, /t\("chrome\.maximize"\)/);
+  assert.match(windowControlsSource, /t\("Exit fullscreen"\)/);
 });

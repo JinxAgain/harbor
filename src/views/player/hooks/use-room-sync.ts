@@ -6,6 +6,7 @@ import type { RoomSnapshot } from "@/lib/together/client";
 import type { EpisodeRef, SourceDescriptor, SyncState } from "@/lib/together/protocol";
 import type { PlayerSrc } from "@/lib/view";
 import type { RoomCommand } from "@/lib/together/protocol";
+import type { SpeedFeedbackReason } from "@/components/player/speed-indicator";
 import {
   HOST_HEARTBEAT_MS,
   SEEK_APPLY_DEBOUNCE_MS,
@@ -78,6 +79,7 @@ export function useRoomSync(params: {
   suppressOutgoingFor: (ms: number) => void;
   setForeignNotice: (n: ForeignNotice | null) => void;
   onHostExplicitSeek?: () => void;
+  onSpeedFeedback?: (rate: number, reason?: SpeedFeedbackReason) => void;
   syncSettings?: {
     togetherSlowOnDesync?: boolean;
     togetherRewindThresholdSec?: number;
@@ -126,6 +128,8 @@ export function useRoomSync(params: {
   resolvedStartSecRef.current = resolvedStartSec;
   const onHostExplicitSeekRef = useRef(params.onHostExplicitSeek);
   onHostExplicitSeekRef.current = params.onHostExplicitSeek;
+  const onSpeedFeedbackRef = useRef(params.onSpeedFeedback);
+  onSpeedFeedbackRef.current = params.onSpeedFeedback;
 
   let settingsCtx: { settings?: Record<string, any> } | null = null;
   try {
@@ -351,8 +355,10 @@ export function useRoomSync(params: {
       hasStartedRef.current = true;
     }
     if (!playing && hostSlowdownActiveRef.current) {
-      bridgeRef.current?.setRate(hostBaseRateRef.current || 1);
+      const base = hostBaseRateRef.current || 1;
+      bridgeRef.current?.setRate(base);
       hostSlowdownActiveRef.current = false;
+      onSpeedFeedbackRef.current?.(base, "sync-restored");
     }
     publishHostStateNow({ playing });
   };
@@ -372,8 +378,10 @@ export function useRoomSync(params: {
     lastHostPosRef.current = targetPos;
     lastHostTickAtRef.current = now;
     if (hostSlowdownActiveRef.current) {
-      bridgeRef.current?.setRate(hostBaseRateRef.current || 1);
+      const base = hostBaseRateRef.current || 1;
+      bridgeRef.current?.setRate(base);
       hostSlowdownActiveRef.current = false;
+      onSpeedFeedbackRef.current?.(base, "sync-restored");
     }
     publishHostStateNow({
       positionSeconds: targetPos,
@@ -512,6 +520,7 @@ export function useRoomSync(params: {
             if (hostSlowdownActiveRef.current) {
               b.setRate(baseRate);
               hostSlowdownActiveRef.current = false;
+              onSpeedFeedbackRef.current?.(baseRate, "sync-restored");
             }
             publishState({
               mediaId: src.meta.id,
@@ -545,12 +554,14 @@ export function useRoomSync(params: {
           if (Math.abs(rateRef.current - slowRate) > 0.01) {
             b.setRate(slowRate);
             hostSlowdownActiveRef.current = true;
+            onSpeedFeedbackRef.current?.(slowRate, "sync-slowdown");
             console.info(`[together] host-slowdown to ${slowRate.toFixed(3)} (drift ${hostDrift.toFixed(2)}s)`);
           }
         } else if (hostSlowdownActiveRef.current) {
           if (hostDrift <= SYNC_DRIFT_CONVERGED_S && !anyGuestBuffering) {
             b.setRate(baseRate);
             hostSlowdownActiveRef.current = false;
+            onSpeedFeedbackRef.current?.(baseRate, "sync-restored");
             console.info(`[together] host-slowdown converged (drift ${hostDrift.toFixed(2)}s)`);
           }
         }
@@ -558,6 +569,7 @@ export function useRoomSync(params: {
         b.setRate(baseRate);
         hostSlowdownActiveRef.current = false;
         hostBehindSinceRef.current = null;
+        onSpeedFeedbackRef.current?.(baseRate, "sync-restored");
       }
 
       publishState({
@@ -666,8 +678,10 @@ export function useRoomSync(params: {
         hostSeekGraceUntilRef.current = Date.now() + 5000;
         hostBehindSinceRef.current = null;
         if (hostSlowdownActiveRef.current) {
-          b.setRate(hostBaseRateRef.current || 1);
+          const base = hostBaseRateRef.current || 1;
+          b.setRate(base);
           hostSlowdownActiveRef.current = false;
+          onSpeedFeedbackRef.current?.(base, "sync-restored");
         }
         if (typeof command.seq === "number") {
           const last = seekSeqRef.current.get(from);
@@ -795,6 +809,7 @@ export function useRoomSync(params: {
               `[together] speed-adjust slow down to ${slowRate.toFixed(3)} (drift ${signedDrift.toFixed(2)}s)`,
             );
             b.setRate(slowRate);
+            onSpeedFeedbackRef.current?.(slowRate, "sync-slowdown");
           }
           syncSpeedAdjustedRef.current = 1;
         } else {
@@ -807,18 +822,22 @@ export function useRoomSync(params: {
             );
             b.setRate(rate);
             syncSpeedAdjustedRef.current = 0;
+            onSpeedFeedbackRef.current?.(rate, "sync-restored");
           } else if (syncSpeedAdjustedRef.current === 0 && Math.abs(rate - rateRef.current) > 0.01) {
             b.setRate(rate);
+            onSpeedFeedbackRef.current?.(rate, "manual");
           }
         }
       } else if (!state.playing || !isPlaying) {
         if (syncSpeedAdjustedRef.current !== 0) {
           b.setRate(rate);
           syncSpeedAdjustedRef.current = 0;
+          onSpeedFeedbackRef.current?.(rate, "sync-restored");
         }
       } else if (Math.abs(rate - rateRef.current) > 0.01) {
         syncSpeedAdjustedRef.current = 0;
         b.setRate(rate);
+        onSpeedFeedbackRef.current?.(rate, "manual");
       }
 
       // 2. Hard seek check:

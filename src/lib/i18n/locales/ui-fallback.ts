@@ -1193,6 +1193,9 @@ const uiFallback: Record<string, string> = {
     "Open or close the subtitle lines and live sync panel.",
   "No subtitle track is active. Pick a subtitle first, then try again.":
     "No subtitle track is active. Pick a subtitle first, then try again.",
+  Speed: "Speed",
+  "Syncing speed": "Syncing speed",
+  "Speed synced": "Speed synced",
 };
 
 export default uiFallback;

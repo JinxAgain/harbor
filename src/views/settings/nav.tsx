@@ -1695,23 +1695,6 @@ const SETTINGS_OPTIONS: SettingsOption[] = [
     ],
   },
   {
-    label: "What fullscreen does",
-    section: "player",
-    tab: "onscreen",
-    anchorTitle: "Fullscreen",
-    keywords: [
-      "maximize",
-      "maximized",
-      "fullscreen mode",
-      "hide taskbar",
-      "keep taskbar",
-      "windowed gaps",
-      "fill screen",
-      "multitasking",
-      "borderless",
-    ],
-  },
-  {
     label: "Only start the P2P engine when needed",
     section: "p2p",
     tab: "engine",

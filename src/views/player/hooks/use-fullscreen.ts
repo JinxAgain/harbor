@@ -4,7 +4,6 @@ import {
   enterWindowFullscreen,
   exitWindowFullscreenOnPlayerClose,
   getWindowFullscreen,
-  isBorderlessFullscreen,
   reassertFullscreenMode,
   setWindowFullscreen,
   subscribeFullscreen,
@@ -31,7 +30,6 @@ export function useFullscreen() {
 
   useEffect(() => {
     const onChange = () => {
-      if (isBorderlessFullscreen()) return;
       if (!document.fullscreenElement) setWindowFullscreen(false);
     };
     document.addEventListener("fullscreenchange", onChange);

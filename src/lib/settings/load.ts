@@ -647,6 +647,7 @@ export function parseStoredSettings(raw: string | null): Settings {
           : DEFAULT.pickerAddonFilter,
       pickerFacets: sanitizePickerFacets(parsed.pickerFacets),
       hotkeys: sanitizeHotkeys(parsed.hotkeys),
+      fullscreenMode: "fullscreen",
     };
   } catch {
     return DEFAULT;

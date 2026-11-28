@@ -62,6 +62,7 @@ import { useMpvEmbed } from "./player/hooks/use-mpv-embed";
 import { usePlayerBridge } from "./player/hooks/use-player-bridge";
 import { useTextSync } from "./player/hooks/use-text-sync";
 import { useT } from "@/lib/i18n";
+import type { SpeedFeedbackReason, SpeedIndicatorState } from "@/components/player/speed-indicator";
 import { useEpisodeNavigation } from "./player/hooks/use-episode-navigation";
 import { useAbLoop } from "./player/hooks/use-ab-loop";
 import { useAutoNextEpisode } from "./player/hooks/use-auto-next-episode";
@@ -768,6 +769,36 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
     !liveOverlay.isLive &&
     settings.playerEngine !== "auto";
 
+  const [speedIndicator, setSpeedIndicator] = useState<SpeedIndicatorState>({
+    visible: false,
+    rate: 1,
+    reason: "manual",
+  });
+  const speedIndicatorTimerRef = useRef<number | null>(null);
+  const showSpeedFeedback = useCallback(
+    (rate: number, reason: SpeedFeedbackReason = "manual") => {
+      if (speedIndicatorTimerRef.current != null) {
+        window.clearTimeout(speedIndicatorTimerRef.current);
+      }
+      setSpeedIndicator({ visible: true, rate, reason });
+      speedIndicatorTimerRef.current = window.setTimeout(
+        () => {
+          setSpeedIndicator((current) => ({ ...current, visible: false }));
+          speedIndicatorTimerRef.current = null;
+        },
+        reason === "sync-slowdown" ? 2400 : 1500,
+      );
+    },
+    [],
+  );
+  useEffect(() => {
+    return () => {
+      if (speedIndicatorTimerRef.current != null) {
+        window.clearTimeout(speedIndicatorTimerRef.current);
+      }
+    };
+  }, []);
+
   const {
     initialSyncDoneRef,
     notifyHostPlayPause,
@@ -799,6 +830,7 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
     suppressOutgoingFor,
     setForeignNotice,
     onHostExplicitSeek: clearResolvedStart,
+    onSpeedFeedback: showSpeedFeedback,
     cast: cast.sync,
   });
 
@@ -1133,6 +1165,7 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
       gif,
       clip,
       videoFill,
+      onSpeedFeedback: showSpeedFeedback,
       onVolumeFeedback: showVolumeFeedback,
     });
 
@@ -1431,6 +1464,8 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
     showHotkeys,
     onCloseHotkeys,
     holdSpeedActive: holdSpeedActive || mouseHoldSpeedActive,
+    speedIndicator,
+    onSpeedFeedback: showSpeedFeedback,
     subtitleOffsetSec,
     volumeIndicator,
     volumeHudPosition: settings.playerVolumeHudPosition,

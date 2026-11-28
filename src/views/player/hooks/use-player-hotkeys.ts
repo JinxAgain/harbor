@@ -7,6 +7,7 @@ import { useKeyboardShortcuts } from "./use-keyboard-shortcuts";
 import { useLiveChannelOverlay } from "./use-live-channel-overlay";
 import { useSleepTimer } from "./use-sleep-timer";
 import { useVideoFill, ZOOM_STEP } from "./use-video-fill";
+import type { SpeedFeedbackReason } from "@/components/player/speed-indicator";
 
 export function usePlayerHotkeys(params: {
   bridgeRef: RefObject<PlayerBridge | null>;
@@ -45,6 +46,7 @@ export function usePlayerHotkeys(params: {
   onRestartServer?: () => void;
   onSubDelay?: (sec: number) => void;
   toggleSubtitleLines?: () => void;
+  onSpeedFeedback?: (rate: number, reason?: SpeedFeedbackReason) => void;
   onVolumeFeedback?: (volume: number, muted: boolean) => void;
 }) {
   const {
@@ -84,6 +86,7 @@ export function usePlayerHotkeys(params: {
     onRestartServer,
     onSubDelay,
     toggleSubtitleLines,
+    onSpeedFeedback,
     onVolumeFeedback,
   } = params;
 
@@ -136,6 +139,7 @@ export function usePlayerHotkeys(params: {
     onSubDelay,
     toggleSubtitleLines,
     onFrameStep: (dir) => bridgeRef.current?.frameStep?.(dir),
+    onSpeedFeedback,
     onVolumeFeedback,
   });
 

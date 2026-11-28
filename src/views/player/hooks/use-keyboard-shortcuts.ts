@@ -12,6 +12,7 @@ import { isAnyFullscreen, exitAnyFullscreen } from "@/lib/fullscreen-state";
 import { isBigPictureActive } from "@/lib/big-picture";
 import { getLeaveConfirm, openLeaveConfirm } from "@/lib/player/leave-confirm";
 import { isPlayerInteractionLocked } from "@/lib/player/interaction-lock";
+import type { SpeedFeedbackReason } from "@/components/player/speed-indicator";
 import { round2 } from "../player-utils";
 import { SFX } from "@/lib/sfx";
 
@@ -57,6 +58,7 @@ export function useKeyboardShortcuts(params: {
   onRestartServer?: () => void;
   onSubDelay?: (sec: number) => void;
   toggleSubtitleLines?: () => void;
+  onSpeedFeedback?: (rate: number, reason?: SpeedFeedbackReason) => void;
   onVolumeFeedback?: (volume: number, muted: boolean) => void;
 }) {
   const {
@@ -100,6 +102,7 @@ export function useKeyboardShortcuts(params: {
     onRestartServer,
     onSubDelay,
     toggleSubtitleLines,
+    onSpeedFeedback,
     onVolumeFeedback,
   } = params;
   const { settings, update } = useSettings();
@@ -427,6 +430,7 @@ export function useKeyboardShortcuts(params: {
         const r = Math.max(0.25, +(snap.rate - 0.25).toFixed(2));
         bridgeRef.current?.setRate(r);
         writePlayerPrefs(metaId, { rate: r });
+        onSpeedFeedback?.(r, "manual");
         return;
       }
       if (match("playerSpeedUp")) {
@@ -434,6 +438,7 @@ export function useKeyboardShortcuts(params: {
         const r = Math.min(3, +(snap.rate + 0.25).toFixed(2));
         bridgeRef.current?.setRate(r);
         writePlayerPrefs(metaId, { rate: r });
+        onSpeedFeedback?.(r, "manual");
         return;
       }
       if (match("playerSubDelayDown") || match("playerSubDelayUp")) {
@@ -619,6 +624,7 @@ export function useKeyboardShortcuts(params: {
     onSubDelay,
     toggleSubtitleLines,
     onFrameStep,
+    onSpeedFeedback,
     onVolumeFeedback,
     settings.playerEscExitsFullscreen,
     settings.playerConfirmLeave,

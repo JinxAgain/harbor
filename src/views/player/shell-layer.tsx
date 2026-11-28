@@ -6,6 +6,7 @@ import { writePlayerPrefs } from "@/lib/player-prefs";
 import { rememberedChoiceFromLoad, type SubChoiceInput } from "@/lib/subtitles/subtitle-memory";
 import { writePlayerVolume } from "@/lib/player-volume";
 import type { useVideoDownload } from "./hooks/use-video-download";
+import type { SpeedFeedbackReason } from "@/components/player/speed-indicator";
 
 export const ShellLayer = memo(function ShellLayer({
   shellId,
@@ -64,6 +65,7 @@ export const ShellLayer = memo(function ShellLayer({
   download,
   onOpenDvr,
   sleep,
+  onSpeedFeedback,
   onVolumeFeedback,
   homeServerQualityControl,
 }: {
@@ -123,6 +125,7 @@ export const ShellLayer = memo(function ShellLayer({
   download?: ReturnType<typeof useVideoDownload>;
   onOpenDvr?: () => void;
   sleep: PlayerShellProps["sleep"];
+  onSpeedFeedback?: (rate: number, reason?: SpeedFeedbackReason) => void;
   onVolumeFeedback?: (volume: number, muted: boolean) => void;
   homeServerQualityControl?: PlayerShellProps["homeServerQualityControl"];
 }) {
@@ -197,6 +200,7 @@ export const ShellLayer = memo(function ShellLayer({
       onRate={(r) => {
         bridgeRef.current?.setRate(r);
         writePlayerPrefs(metaId, { rate: r });
+        onSpeedFeedback?.(r, "manual");
       }}
       cropMode={cropMode}
       onCropMode={onCropMode}

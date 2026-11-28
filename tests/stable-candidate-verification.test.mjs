@@ -21,7 +21,7 @@ function load(path, dependencies, globals = {}) {
   return module.exports;
 }
 
-async function fullscreenHarness(mode, maximized = false) {
+async function fullscreenHarness(mode) {
   const calls = [];
   const settings = {
     fullscreenMode: mode,
@@ -30,16 +30,10 @@ async function fullscreenHarness(mode, maximized = false) {
   };
   const win = {
     isFullscreen: async () => false,
-    isMaximized: async () => maximized,
+    isMaximized: async () => false,
     toggleMaximize: async () => {
-      maximized = !maximized;
-      calls.push(["maximize", maximized]);
+      calls.push(["maximize"]);
     },
-    outerPosition: async () => ({ x: 120, y: 80 }),
-    innerSize: async () => ({ width: 960, height: 540 }),
-    setPosition: async (p) => calls.push(["position", p.x, p.y]),
-    setSize: async (s) => calls.push(["size", s.width, s.height]),
-    setDecorations: async (v) => calls.push(["decorations", v]),
   };
   const api = load(
     "src/lib/fullscreen-state.ts",
@@ -48,22 +42,6 @@ async function fullscreenHarness(mode, maximized = false) {
       "@tauri-apps/api/core": { invoke: async (command) => calls.push(["invoke", command]) },
       "@tauri-apps/api/window": {
         getCurrentWindow: () => win,
-        currentMonitor: async () => ({
-          position: { x: 1920, y: 0 },
-          size: { width: 1920, height: 1080 },
-        }),
-        PhysicalPosition: class {
-          constructor(x, y) {
-            this.x = x;
-            this.y = y;
-          }
-        },
-        PhysicalSize: class {
-          constructor(width, height) {
-            this.width = width;
-            this.height = height;
-          }
-        },
       },
     },
     { window: { __TAURI_INTERNALS__: {} }, document: {} },
@@ -72,47 +50,41 @@ async function fullscreenHarness(mode, maximized = false) {
   return { api, calls, settings };
 }
 
-test("borderless exit executes restoration even through exitAnyFullscreen", async () => {
-  const { api, calls } = await fullscreenHarness("borderless");
-  await api.enterWindowFullscreen();
-  assert.equal(api.isBorderlessFullscreen(), true);
-  assert.ok(calls.some((c) => c[0] === "size" && c[1] === 1920 && c[2] === 1080));
-  await api.exitAnyFullscreen();
-  assert.equal(api.isBorderlessFullscreen(), false);
-  assert.equal(api.getWindowFullscreen(), false);
-  assert.ok(calls.some((c) => c[0] === "position" && c[1] === 120 && c[2] === 80));
-  assert.ok(calls.some((c) => c[0] === "size" && c[1] === 960 && c[2] === 540));
-  assert.ok(calls.some((c) => c[0] === "decorations" && c[1] === true));
-});
-
-test("borderless restores maximized state without restoring unsafe geometry", async () => {
-  const { api, calls } = await fullscreenHarness("borderless", true);
-  await api.enterWindowFullscreen();
-  await api.exitAnyFullscreen();
-  assert.deepEqual(
-    calls.filter((c) => c[0] === "maximize"),
-    [
-      ["maximize", false],
-      ["maximize", true],
-    ],
-  );
-  assert.equal(calls.filter((c) => c[0] === "size").length, 1);
+test("legacy borderless and maximized preferences normalize to native true fullscreen", async () => {
+  for (const legacyMode of ["borderless", "maximized"]) {
+    const { api, calls } = await fullscreenHarness(legacyMode);
+    assert.equal(api.fullscreenMode(), "fullscreen");
+    await api.enterWindowFullscreen();
+    assert.equal(api.getWindowFullscreen(), true);
+    await api.exitAnyFullscreen();
+    assert.deepEqual(
+      calls.filter((c) => c[0] === "invoke"),
+      [
+        ["invoke", "window_fullscreen_enter"],
+        ["invoke", "window_fullscreen_exit"],
+      ],
+    );
+    assert.equal(calls.filter((c) => c[0] === "maximize").length, 0);
+    assert.equal(api.getWindowFullscreen(), false);
+  }
 });
 
 test("closing the player obeys the stay-fullscreen preference", async () => {
-  const { api, settings } = await fullscreenHarness("borderless");
+  const { api, settings } = await fullscreenHarness("fullscreen");
   await api.enterWindowFullscreen();
   settings.keepFullscreenOnExit = true;
   await api.exitWindowFullscreenOnPlayerClose();
-  assert.equal(api.isBorderlessFullscreen(), true);
+  assert.equal(api.getWindowFullscreen(), true);
   settings.keepFullscreenOnExit = false;
   await api.exitWindowFullscreenOnPlayerClose();
-  assert.equal(api.isBorderlessFullscreen(), false);
+  assert.equal(api.getWindowFullscreen(), false);
 });
 
-test("true fullscreen enter/exit calls the native lifecycle", async () => {
+test("true fullscreen enter/exit calls the native lifecycle and skips duplicate reassert while entering", async () => {
   const { api, calls } = await fullscreenHarness("fullscreen");
-  await api.enterWindowFullscreen();
+  const enterPromise = api.enterWindowFullscreen();
+  await api.reassertFullscreenMode();
+  await enterPromise;
   await api.exitAnyFullscreen();
   assert.deepEqual(
     calls.filter((c) => c[0] === "invoke"),

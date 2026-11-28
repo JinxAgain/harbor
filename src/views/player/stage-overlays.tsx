@@ -12,6 +12,7 @@ import {
   type VolumeHudPosition,
   type VolumeIndicatorState,
 } from "@/components/player/volume-indicator";
+import { SpeedIndicator, type SpeedIndicatorState } from "@/components/player/speed-indicator";
 import type { PlayerSnapshot } from "@/lib/player/bridge";
 import type { ParentalCategory } from "@/lib/providers/harbor-imdb";
 import {
@@ -31,6 +32,7 @@ export const StageOverlays = memo(function StageOverlays({
   showStats,
   subtitleOffsetSec,
   holdSpeedActive,
+  speedIndicator,
   volumeIndicator,
   volumeHudPosition,
   videoFillPill,
@@ -50,6 +52,7 @@ export const StageOverlays = memo(function StageOverlays({
   showStats: boolean;
   subtitleOffsetSec: number | null;
   holdSpeedActive: boolean;
+  speedIndicator: SpeedIndicatorState;
   volumeIndicator: VolumeIndicatorState;
   volumeHudPosition: VolumeHudPosition;
   videoFillPill: string | null;
@@ -106,6 +109,9 @@ export const StageOverlays = memo(function StageOverlays({
         </div>
       )}
       {!holdSpeedActive && !pipMode && (
+        <SpeedIndicator state={speedIndicator} topOffset={topVolumeShowing} />
+      )}
+      {!holdSpeedActive && !pipMode && (
         <VolumeIndicator
           state={{ ...volumeIndicator, visible: showVolumeIndicator }}
           allowBoost={engine === "mpv"}
@@ -114,6 +120,7 @@ export const StageOverlays = memo(function StageOverlays({
       )}
       {videoFillPill &&
         !holdSpeedActive &&
+        !speedIndicator.visible &&
         !pipMode &&
         !(showVolumeIndicator && volumeHudPosition === "top") && (
           <div

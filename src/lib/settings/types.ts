@@ -303,7 +303,7 @@ export type Settings = {
   instantPlaybackPreparation: boolean;
   autoNextStreamOnStall: boolean;
   autoNextStreamOnStallSec: number;
-  fullscreenMode: "fullscreen" | "borderless" | "maximized";
+  fullscreenMode: "fullscreen";
   seasonSourceLock: boolean;
   rememberLastStream: boolean;
   keepSourceNextEpisode: boolean;

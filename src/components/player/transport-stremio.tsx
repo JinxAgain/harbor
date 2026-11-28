@@ -292,9 +292,16 @@ export function TransportStremio(p: TransportStremioProps) {
           visible ? "opacity-100" : "opacity-0"
         }`}
       >
-        <div className="pointer-events-auto flex min-w-0 flex-1 items-center gap-3">
+        <div className="pointer-events-auto flex min-w-0 items-center gap-3">
           {renderSlot("top-left")}
         </div>
+        <div
+          aria-hidden
+          data-tauri-drag-region={fullscreen ? undefined : ""}
+          className={`relative min-w-0 flex-1 self-stretch ${
+            visible && !fullscreen ? "pointer-events-auto" : "pointer-events-none"
+          }`}
+        />
         <div className="flex items-center gap-1">
           <div className="pointer-events-auto flex items-center gap-1">
             {renderSlot("top-right")}

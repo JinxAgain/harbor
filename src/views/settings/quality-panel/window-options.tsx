@@ -1,9 +1,7 @@
 import { useSettings } from "@/lib/settings";
 import { useT } from "@/lib/i18n";
-import { normalizeFullscreenMode, type FullscreenMode } from "@/lib/fullscreen-state";
 import { SettingRow, SettingsWorkbench } from "../kit";
 import { Section, Segmented, ToggleRow } from "../shared";
-import { Anchored } from "../player-panel/choice";
 import { FullscreenPreview } from "../fullscreen-preview";
 import { VolumeHudPreview } from "../player-panel/volume-hud-preview";
 
@@ -13,23 +11,7 @@ export function PlayerWindowOptions() {
   return (
     <>
       <Section title={t("Fullscreen")}>
-        <SettingsWorkbench compact preview={<FullscreenPreview mode={normalizeFullscreenMode(settings.fullscreenMode)} />}>
-          <Anchored id="set-what-fullscreen-does">
-            <Anchored id="set-fullscreen-mode">
-              <SettingRow wide label={t("What fullscreen does")}>
-                <select
-                  aria-label={t("What fullscreen does")}
-                  value={normalizeFullscreenMode(settings.fullscreenMode)}
-                  onChange={(event) => update({ fullscreenMode: event.target.value as FullscreenMode })}
-                  className="h-11 w-full max-w-[300px] rounded-[8px] border border-edge-soft bg-elevated px-3 text-[15px] text-ink"
-                >
-                  <option value="fullscreen">{t("True fullscreen")}</option>
-                  <option value="borderless">{t("Borderless window")}</option>
-                  <option value="maximized">{t("Maximize")}</option>
-                </select>
-              </SettingRow>
-            </Anchored>
-          </Anchored>
+        <SettingsWorkbench compact preview={<FullscreenPreview />}>
           <ToggleRow
             label={t("Stay in fullscreen after closing the player")}
             sub={t("Keep Harbor fullscreen when you close the player.")}

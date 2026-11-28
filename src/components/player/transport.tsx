@@ -447,6 +447,13 @@ export function Transport({
             <Fragment key={c.id}>{renderFadedControl(c.id)}</Fragment>
           ))}
         </div>
+        <div
+          aria-hidden
+          data-tauri-drag-region={fullscreen ? undefined : ""}
+          className={`relative min-w-0 flex-1 self-stretch ${
+            visible && !fullscreen ? "pointer-events-auto" : "pointer-events-none"
+          }`}
+        />
         <div className="relative flex items-start gap-2">
           <div className="pointer-events-auto flex items-start gap-2">
             {controlsInSlot(chromeConfig, "top-right").map((c) => (

@@ -14,6 +14,119 @@ struct SavedWindowState {
     // window are owned by the OS and cannot be read via the window API.
     maximized: bool,
     geometry: Option<SavedGeometry>,
+    #[cfg(windows)]
+    orig_normal_position: Option<(i32, i32, i32, i32)>,
+}
+
+#[cfg(windows)]
+mod win_fs {
+    use tauri::WebviewWindow;
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO,
+        MONITOR_DEFAULTTOPRIMARY, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowPlacement, SetWindowPlacement, SetWindowPos, SWP_FRAMECHANGED, SWP_NOZORDER,
+        SW_SHOWMAXIMIZED, WINDOWPLACEMENT,
+    };
+
+    pub fn window_hwnd(main: &WebviewWindow) -> Option<HWND> {
+        main.hwnd().ok()
+    }
+
+    pub fn set_dwm_transitions_disabled(hwnd: HWND, disabled: bool) {
+        let val: u32 = u32::from(disabled);
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                (&raw const val).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+
+    pub fn monitor_rects(hwnd: HWND) -> Option<(RECT, RECT)> {
+        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+            return None;
+        }
+        Some((info.rcMonitor, info.rcWork))
+    }
+
+    pub fn primary_work_origin() -> (i32, i32) {
+        let primary = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetMonitorInfoW(primary, &mut info) }.as_bool() {
+            (info.rcWork.left, info.rcWork.top)
+        } else {
+            (0, 0)
+        }
+    }
+
+    pub fn get_window_placement(hwnd: HWND) -> Option<WINDOWPLACEMENT> {
+        let mut placement = WINDOWPLACEMENT {
+            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        unsafe { GetWindowPlacement(hwnd, &mut placement).ok()? };
+        Some(placement)
+    }
+
+    pub fn set_window_placement(hwnd: HWND, placement: &WINDOWPLACEMENT) {
+        unsafe {
+            let _ = SetWindowPlacement(hwnd, placement);
+        }
+    }
+
+    pub fn work_placement_for_rect(base: WINDOWPLACEMENT, rc_work: RECT) -> WINDOWPLACEMENT {
+        let (ox, oy) = primary_work_origin();
+        let mut next = base;
+        next.showCmd = SW_SHOWMAXIMIZED.0 as u32;
+        next.rcNormalPosition = RECT {
+            left: rc_work.left - ox,
+            top: rc_work.top - oy,
+            right: rc_work.right - ox,
+            bottom: rc_work.bottom - oy,
+        };
+        next
+    }
+
+    pub fn restore_normal_placement(hwnd: HWND, normal: (i32, i32, i32, i32)) {
+        if let Some(mut placement) = get_window_placement(hwnd) {
+            placement.showCmd = SW_SHOWMAXIMIZED.0 as u32;
+            placement.rcNormalPosition = RECT {
+                left: normal.0,
+                top: normal.1,
+                right: normal.2,
+                bottom: normal.3,
+            };
+            set_window_placement(hwnd, &placement);
+        }
+    }
+
+    pub fn snap_to_monitor(hwnd: HWND, rc_monitor: RECT) {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                rc_monitor.left,
+                rc_monitor.top,
+                rc_monitor.right - rc_monitor.left,
+                rc_monitor.bottom - rc_monitor.top,
+                SWP_NOZORDER | SWP_FRAMECHANGED,
+            );
+        }
+    }
 }
 
 pub struct FullscreenState {
@@ -67,6 +180,50 @@ fn enter_fullscreen(
         // The OS owns a maximized window's restored bounds. Save its mode before
         // unmaximizing instead of capturing the maximized dimensions.
         let maximized = main.is_maximized().unwrap_or(false);
+
+        #[cfg(windows)]
+        let mut orig_normal_position: Option<(i32, i32, i32, i32)> = None;
+
+        #[cfg(windows)]
+        if maximized {
+            if let Some(hwnd) = win_fs::window_hwnd(main) {
+                win_fs::set_dwm_transitions_disabled(hwnd, true);
+                let orig_placement = win_fs::get_window_placement(hwnd);
+                if let Some(p) = orig_placement {
+                    let r = p.rcNormalPosition;
+                    orig_normal_position = Some((r.left, r.top, r.right, r.bottom));
+                    if let Some((_, rc_work)) = win_fs::monitor_rects(hwnd) {
+                        // Set rcNormalPosition to the maximized work area before unmaximizing so
+                        // ShowWindow(SW_RESTORE) clears WS_MAXIMIZE without shrinking to small bounds.
+                        let work_placement = win_fs::work_placement_for_rect(p, rc_work);
+                        win_fs::set_window_placement(hwnd, &work_placement);
+                    }
+                }
+                let _ = main.unmaximize();
+                let mut saved_guard = saved.lock().unwrap();
+                saved_guard.get_or_insert(SavedWindowState {
+                    maximized: true,
+                    geometry: None,
+                    orig_normal_position,
+                });
+                drop(saved_guard);
+
+                let fs_res = main
+                    .set_fullscreen(true)
+                    .map_err(|e| format!("set_fullscreen(true): {}", e));
+                if fs_res.is_ok() {
+                    if let Some((rc_monitor, _)) = win_fs::monitor_rects(hwnd) {
+                        win_fs::snap_to_monitor(hwnd, rc_monitor);
+                    }
+                    let _ = main.set_focus();
+                }
+                win_fs::set_dwm_transitions_disabled(hwnd, false);
+                fs_res?;
+                let _ = main.app_handle().emit_to("main", "fs://entered", ());
+                return Ok(());
+            }
+        }
+
         if maximized {
             let _ = main.unmaximize();
         }
@@ -85,7 +242,12 @@ fn enter_fullscreen(
         let mut saved = saved.lock().unwrap();
         // Preserve the original snapshot if the OS temporarily drops fullscreen
         // and the player reasserts it before the user has actually exited.
-        saved.get_or_insert(SavedWindowState { maximized, geometry });
+        saved.get_or_insert(SavedWindowState {
+            maximized,
+            geometry,
+            #[cfg(windows)]
+            orig_normal_position,
+        });
         main.set_fullscreen(true)
             .map_err(|e| format!("set_fullscreen(true): {}", e))?;
         let _ = main.set_focus();
@@ -112,16 +274,43 @@ fn exit_fullscreen(
     restore_position: bool,
 ) -> Result<(), String> {
     let is_fs = main.is_fullscreen().unwrap_or(false);
+    // Restore even when the window is already unfullscreen'd: frontend paths
+    // like exitAnyFullscreen call setFullscreen(false) directly before this
+    // command runs, and the saved geometry must still be applied.
+    let saved_state = saved.lock().unwrap().take();
+
+    #[cfg(windows)]
+    if let Some(ref state) = saved_state {
+        if state.maximized {
+            if let Some(hwnd) = win_fs::window_hwnd(main) {
+                win_fs::set_dwm_transitions_disabled(hwnd, true);
+                let fs_res = if is_fs {
+                    main.set_fullscreen(false)
+                        .map_err(|e| format!("set_fullscreen(false): {}", e))
+                } else {
+                    Ok(())
+                };
+                if fs_res.is_ok() {
+                    let _ = main.maximize();
+                    if let Some(orig_normal) = state.orig_normal_position {
+                        win_fs::restore_normal_placement(hwnd, orig_normal);
+                    }
+                    let _ = main.set_focus();
+                }
+                win_fs::set_dwm_transitions_disabled(hwnd, false);
+                fs_res?;
+                let _ = main.app_handle().emit_to("main", "fs://exited", ());
+                return Ok(());
+            }
+        }
+    }
+
     if is_fs {
         main.set_fullscreen(false)
             .map_err(|e| format!("set_fullscreen(false): {}", e))?;
     }
 
-    // Restore even when the window is already unfullscreen'd: frontend paths
-    // like exitAnyFullscreen call setFullscreen(false) directly before this
-    // command runs, and the saved geometry must still be applied.
-    let saved = saved.lock().unwrap().take();
-    if let Some(saved) = saved {
+    if let Some(saved) = saved_state {
         if saved.maximized {
             let _ = main.maximize();
         } else if let Some(geo) = saved.geometry {
