@@ -82,8 +82,8 @@ export function TopDock() {
         data-tv-focus-scope={editing || undefined}
         data-tv-top-chrome
         aria-hidden={chromeHidden}
-        className={`fixed inset-x-0 top-0 z-[60] flex h-20 items-center px-4 transition-opacity duration-300 ${
-          chromeHidden ? "pointer-events-none opacity-0" : "opacity-100"
+        className={`pointer-events-none fixed inset-x-0 top-0 z-[60] flex h-20 items-center px-4 transition-opacity duration-300 ${
+          chromeHidden ? "opacity-0" : "opacity-100"
         }`}
       >
         <div

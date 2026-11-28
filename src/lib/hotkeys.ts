@@ -43,6 +43,7 @@ export type HotkeyId =
   | "playerSubPosUp"
   | "playerSubSizeUp"
   | "playerSubSizeDown"
+  | "playerSubtitleLines"
   | "playerStreamSwitcher"
   | "playerEpisodePanel"
   | "playerTvGuide"
@@ -148,7 +149,7 @@ export const HOTKEYS: HotkeyDef[] = [
     group: "Playback",
     label: "Lock player controls",
     description: "Block mouse and keyboard input until you unlock the player.",
-    defaultBinding: "ctrl+l",
+    defaultBinding: "ctrl+alt+l",
   },
   {
     id: "playerStats",
@@ -289,7 +290,7 @@ export const HOTKEYS: HotkeyDef[] = [
     group: "Seeking",
     label: "Seek back 30s",
     description: "Jump back thirty seconds.",
-    defaultBinding: ",",
+    defaultBinding: "ctrl+ArrowLeft",
   },
   {
     id: "playerSeekForward30",
@@ -297,7 +298,7 @@ export const HOTKEYS: HotkeyDef[] = [
     group: "Seeking",
     label: "Seek forward 30s",
     description: "Jump forward thirty seconds.",
-    defaultBinding: ".",
+    defaultBinding: "ctrl+ArrowRight",
   },
   {
     id: "playerFrameBack",
@@ -379,7 +380,7 @@ export const HOTKEYS: HotkeyDef[] = [
     group: "Tracks",
     label: "Subtitle delay −0.1s",
     description: "Shift subtitle timing earlier (Shift for fine steps).",
-    defaultBinding: "z",
+    defaultBinding: ".",
   },
   {
     id: "playerSubDelayUp",
@@ -387,7 +388,7 @@ export const HOTKEYS: HotkeyDef[] = [
     group: "Tracks",
     label: "Subtitle delay +0.1s",
     description: "Shift subtitle timing later (Shift for fine steps).",
-    defaultBinding: "x",
+    defaultBinding: ",",
   },
   {
     id: "playerSubPosUp",
@@ -421,6 +422,14 @@ export const HOTKEYS: HotkeyDef[] = [
     description: "Make subtitles smaller during playback.",
     defaultBinding: "alt+PageDown",
   },
+  {
+    id: "playerSubtitleLines",
+    scope: "Player",
+    group: "Tracks",
+    label: "Show subtitle lines",
+    description: "Open or close the subtitle lines and live sync panel.",
+    defaultBinding: "ctrl+l",
+  },
 
   {
     id: "playerNextEpisode",
@@ -453,7 +462,7 @@ export const HOTKEYS: HotkeyDef[] = [
     group: "Speed",
     label: "Speed down",
     description: "Slow playback by 0.25x.",
-    defaultBinding: "[",
+    defaultBinding: "z",
   },
   {
     id: "playerSpeedUp",
@@ -461,7 +470,7 @@ export const HOTKEYS: HotkeyDef[] = [
     group: "Speed",
     label: "Speed up",
     description: "Speed playback up by 0.25x.",
-    defaultBinding: "]",
+    defaultBinding: "x",
   },
 
   {

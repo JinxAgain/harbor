@@ -5,12 +5,12 @@ import { useWindowFullscreen } from "@/lib/use-window-fullscreen";
 const IS_TAURI = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 const EDGES: Array<{ dir: ResizeDir; cls: string }> = [
-  { dir: "North", cls: "inset-x-0 top-0 h-2 cursor-ns-resize" },
-  { dir: "South", cls: "inset-x-0 bottom-0 h-2 cursor-ns-resize" },
-  { dir: "NorthWest", cls: "left-0 top-0 h-5 w-5 cursor-nwse-resize" },
-  { dir: "NorthEast", cls: "right-0 top-0 h-5 w-5 cursor-nesw-resize" },
-  { dir: "SouthWest", cls: "bottom-0 left-0 h-5 w-5 cursor-nesw-resize" },
-  { dir: "SouthEast", cls: "bottom-0 right-0 h-5 w-5 cursor-nwse-resize" },
+  { dir: "North", cls: "left-3 right-3 top-0 h-1 cursor-ns-resize" },
+  { dir: "South", cls: "left-3 right-3 bottom-0 h-1 cursor-ns-resize" },
+  { dir: "NorthWest", cls: "left-0 top-0 h-3 w-3 cursor-nwse-resize" },
+  { dir: "NorthEast", cls: "right-0 top-0 h-1 w-3 cursor-nesw-resize" },
+  { dir: "SouthWest", cls: "bottom-0 left-0 h-3 w-3 cursor-nesw-resize" },
+  { dir: "SouthEast", cls: "bottom-0 right-0 h-1 w-3 cursor-nwse-resize" },
 ];
 
 export function WindowResizeEdges() {

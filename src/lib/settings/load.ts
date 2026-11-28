@@ -43,6 +43,7 @@ import type { Settings } from "./types";
 import { adoptLegacyPlaylists, readPlaylists } from "@/lib/iptv/playlists-store";
 import { sanitizeDisplaySelection } from "@/lib/monitors";
 import { clampGlassOpacity } from "@/lib/liquid-glass";
+import { HOTKEY_MAP, type HotkeyId } from "@/lib/hotkeys";
 
 function sanitizeAutoSyncMode(value: unknown): Settings["autoSyncMode"] {
   return value === "quick" || value === "thorough" ? value : DEFAULT.autoSyncMode;
@@ -645,10 +646,24 @@ export function parseStoredSettings(raw: string | null): Settings {
           ? parsed.pickerAddonFilter
           : DEFAULT.pickerAddonFilter,
       pickerFacets: sanitizePickerFacets(parsed.pickerFacets),
+      hotkeys: sanitizeHotkeys(parsed.hotkeys),
     };
   } catch {
     return DEFAULT;
   }
+}
+
+function sanitizeHotkeys(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ...DEFAULT.hotkeys };
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v !== "string" || v.length === 0) continue;
+    if (HOTKEY_MAP[k as HotkeyId]?.defaultBinding === v) continue;
+    out[k] = v;
+  }
+  return out;
 }
 
 const VALID_PICKER_FACET_KEYS = new Set([

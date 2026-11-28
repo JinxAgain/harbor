@@ -36,7 +36,7 @@ header.fixed.top-0.h-20.items-center.px-4::after {
 header.fixed.top-0.h-20.items-center.px-4 > div {
   height: auto !important;
   min-height: 0 !important;
-  width: 100% !important;
+  width: calc(100% - 12px) !important;
   padding-block: 6px !important;
   padding-inline: 18px !important;
   gap: 12px !important;

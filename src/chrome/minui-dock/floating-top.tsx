@@ -38,10 +38,17 @@ export function FloatingTop() {
   return (
     <div
       aria-hidden={chromeHidden}
-      data-tauri-drag-region
-      className={`fixed inset-x-0 top-0 z-[55] flex h-14 items-center gap-2 px-5 transition-opacity duration-300 ${chromeHidden ? "pointer-events-none opacity-0" : "opacity-100"}`}
+      className={`pointer-events-none fixed inset-x-0 top-0 z-[55] flex h-14 items-center gap-2 px-5 transition-opacity duration-300 ${chromeHidden ? "opacity-0" : "opacity-100"}`}
     >
-      <div className="relative z-10 flex shrink-0 items-center gap-2">
+      {!chromeHidden && (
+        <div
+          aria-hidden
+          data-tauri-drag-region
+          onContextMenu={openEmptyMenu}
+          className="pointer-events-auto absolute inset-y-0 start-0 end-3 z-0"
+        />
+      )}
+      <div className="pointer-events-auto relative z-10 flex shrink-0 items-center gap-2">
         <button
           type="button"
           onClick={() => setView("home")}
@@ -71,7 +78,7 @@ export function FloatingTop() {
 
       {/* Absolutely centered search box - remains strictly in the window center regardless of left/right widths */}
       <div
-        className="pointer-events-none absolute inset-x-0 top-0 flex h-full items-center justify-center px-4"
+        className="pointer-events-none absolute inset-y-0 start-0 end-3 flex items-center justify-center px-4"
         data-tauri-drag-region
         onContextMenu={openEmptyMenu}
       >

@@ -136,7 +136,7 @@ export function Topbar({ connecting = false }: { connecting?: boolean } = {}) {
       <div
         {...dragProps}
         data-harbor-topbar-content
-        className={`relative z-10 grid h-full grid-cols-[1fr_auto_1fr] items-center gap-3 px-4 sm:px-8 ${
+        className={`relative z-10 me-3 grid h-full grid-cols-[1fr_auto_1fr] items-center gap-3 ps-4 pe-1 sm:ps-8 sm:pe-5 ${
           hybridBar ? "pt-11" : ""
         }`}
       >
@@ -178,7 +178,7 @@ export function Topbar({ connecting = false }: { connecting?: boolean } = {}) {
         <div
           {...dragProps}
           data-harbor-topbar-actions
-          className="pointer-events-auto flex h-full items-center justify-end gap-2"
+          className="pointer-events-auto flex h-full min-w-0 items-center justify-end gap-2"
         >
           {!inSettings && (
             <div className="hidden items-center gap-2 min-[900px]:flex">

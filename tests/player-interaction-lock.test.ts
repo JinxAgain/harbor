@@ -20,7 +20,7 @@ const playerLayout = read("src/views/settings/player-layout-panel/index.tsx");
 
 test("player lock is configurable and has a deliberate default shortcut", () => {
   assert.match(hotkeys, /id: "playerScreenLock"/);
-  assert.match(hotkeys, /defaultBinding: "ctrl\+l"/);
+  assert.match(hotkeys, /defaultBinding: "ctrl\+alt\+l"/);
   assert.match(lockHook, /effectiveBinding\("playerScreenLock"/);
   assert.match(defaults, /playerScreenLockEnabled: false/);
   assert.match(playerLayout, /value=\{settings\.playerScreenLockEnabled\}/);

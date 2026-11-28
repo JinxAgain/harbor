@@ -56,6 +56,7 @@ export function useKeyboardShortcuts(params: {
   onReloadSource?: () => void;
   onRestartServer?: () => void;
   onSubDelay?: (sec: number) => void;
+  toggleSubtitleLines?: () => void;
   onVolumeFeedback?: (volume: number, muted: boolean) => void;
 }) {
   const {
@@ -98,6 +99,7 @@ export function useKeyboardShortcuts(params: {
     onReloadSource,
     onRestartServer,
     onSubDelay,
+    toggleSubtitleLines,
     onVolumeFeedback,
   } = params;
   const { settings, update } = useSettings();
@@ -385,6 +387,11 @@ export function useKeyboardShortcuts(params: {
         cycleSubtitles();
         return;
       }
+      if (match("playerSubtitleLines") && toggleSubtitleLines) {
+        e.preventDefault();
+        if (!e.repeat) toggleSubtitleLines();
+        return;
+      }
       if (match("playerNextEpisode") && hasNextEp && onNextEp) {
         e.preventDefault();
         onNextEp();
@@ -610,6 +617,7 @@ export function useKeyboardShortcuts(params: {
     onReloadSource,
     onRestartServer,
     onSubDelay,
+    toggleSubtitleLines,
     onFrameStep,
     onVolumeFeedback,
     settings.playerEscExitsFullscreen,

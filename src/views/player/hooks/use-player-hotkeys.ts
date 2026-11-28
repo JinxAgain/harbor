@@ -44,6 +44,7 @@ export function usePlayerHotkeys(params: {
   onReloadSource?: () => void;
   onRestartServer?: () => void;
   onSubDelay?: (sec: number) => void;
+  toggleSubtitleLines?: () => void;
   onVolumeFeedback?: (volume: number, muted: boolean) => void;
 }) {
   const {
@@ -82,6 +83,7 @@ export function usePlayerHotkeys(params: {
     onReloadSource,
     onRestartServer,
     onSubDelay,
+    toggleSubtitleLines,
     onVolumeFeedback,
   } = params;
 
@@ -132,6 +134,7 @@ export function usePlayerHotkeys(params: {
     onReloadSource,
     onRestartServer,
     onSubDelay,
+    toggleSubtitleLines,
     onFrameStep: (dir) => bridgeRef.current?.frameStep?.(dir),
     onVolumeFeedback,
   });

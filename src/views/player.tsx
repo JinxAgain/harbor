@@ -864,10 +864,19 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
       );
     };
   }, [showSyncToast, t]);
+  const loaderActiveRef = useRef(false);
   const handleEnterSync = useCallback(() => {
     suspendAutoSyncForManualTiming();
     void textSync.enter(activeMediaSrc.url, activeMediaSrc.headers);
   }, [textSync.enter, activeMediaSrc.url, activeMediaSrc.headers, suspendAutoSyncForManualTiming]);
+  const toggleSubtitleLines = useCallback(() => {
+    if (loaderActiveRef.current) return;
+    if (textSync.syncMode !== "idle") {
+      textSync.discard();
+      return;
+    }
+    handleEnterSync();
+  }, [textSync.syncMode, textSync.discard, handleEnterSync]);
 
   const handleManualSubDelay = useCallback(
     (sec: number) => {
@@ -1120,6 +1129,7 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
       onReloadSource: reloadSource,
       onRestartServer: restartStreamServer,
       onSubDelay: handleManualSubDelay,
+      toggleSubtitleLines,
       gif,
       clip,
       videoFill,
@@ -1330,6 +1340,7 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
     swappingEp,
     swapResolvingKey,
   });
+  loaderActiveRef.current = loaderActive;
   const [loaderShowing, setLoaderShowing] = useState(false);
   // The desktop play-picker is a mouse surface, so while it is up the ten-foot
   // chrome stands aside rather than layering a D-pad surface over something a

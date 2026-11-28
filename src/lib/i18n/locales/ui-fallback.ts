@@ -1188,6 +1188,11 @@ const uiFallback: Record<string, string> = {
   "{label}, sync options": "{label}, sync options",
   "Auto synced": "Auto synced",
   "Re-sync": "Re-sync",
+  "Show subtitle lines": "Show subtitle lines",
+  "Open or close the subtitle lines and live sync panel.":
+    "Open or close the subtitle lines and live sync panel.",
+  "No subtitle track is active. Pick a subtitle first, then try again.":
+    "No subtitle track is active. Pick a subtitle first, then try again.",
 };
 
 export default uiFallback;

@@ -82,8 +82,8 @@ export function CinematicOverlay() {
         data-tv-focus-scope={editing || undefined}
         data-tv-top-chrome
         aria-hidden={chromeHidden}
-        className={`fixed inset-x-0 top-0 z-[60] flex h-24 items-start px-6 pt-3 transition-opacity duration-300 ${
-          chromeHidden ? "pointer-events-none opacity-0" : "opacity-100"
+        className={`pointer-events-none fixed inset-x-0 top-0 z-[60] flex h-24 items-start px-6 pt-3 transition-opacity duration-300 ${
+          chromeHidden ? "opacity-0" : "opacity-100"
         }`}
       >
         <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/85 via-black/45 to-transparent" />

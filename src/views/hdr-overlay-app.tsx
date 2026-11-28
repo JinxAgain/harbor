@@ -192,7 +192,7 @@ function HdrOverlayChrome() {
   usePlayerInteractionBlocker({
     enabled: payload?.screenLockEnabled ?? false,
     locked: payload?.screenLocked ?? false,
-    binding: payload?.screenLockBinding ?? "ctrl+l",
+    binding: payload?.screenLockBinding ?? "ctrl+alt+l",
     onToggle: toggleLock,
     onLockedActivity: reportLockedActivity,
   });

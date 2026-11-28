@@ -129,6 +129,16 @@ export function useTextSync(
       sourceTrack = s.subtitleTracks.find((track) => track.selected) ?? null;
     });
     unsub();
+    if (!sourceTrack) {
+      setState({
+        ...INITIAL,
+        syncMode: "active",
+        baseOffset,
+        sourceTrack: null,
+        error: "no-subtitle",
+      });
+      return;
+    }
     setState({ ...INITIAL, syncMode: "loading", baseOffset, sourceTrack });
     const res = await getCuesAnySource(b, sourceUrl, headers);
     if (session !== sessionGeneration.current || b !== bridgeRef.current) return;
@@ -140,7 +150,7 @@ export function useTextSync(
     b.subscribe((s) => {
       selectedId = s.subtitleTracks.find((track) => track.selected)?.id ?? null;
     })();
-    if (selectedId !== (sourceTrack as TrackInfo | null)?.id) {
+    if (selectedId !== ((sourceTrack as TrackInfo | null)?.id ?? null)) {
       setState(INITIAL);
       return;
     }

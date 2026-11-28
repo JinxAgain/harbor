@@ -4,6 +4,8 @@ import { Search } from "@/components/icons/search-icon";
 import { findActiveCue } from "@/lib/subtitles/parser";
 import { applyLinear, deltaFn } from "@/lib/subtitles/text-sync";
 import { usePlaybackPosition } from "@/lib/player/playback-clock";
+import { effectiveBinding, eventToBinding, isTypingTarget } from "@/lib/hotkeys";
+import { useSettings } from "@/lib/settings";
 import { useT } from "@/lib/i18n";
 import type { useTextSync } from "./hooks/use-text-sync";
 import { TextSyncList } from "./text-sync-list";
@@ -20,6 +22,8 @@ export function TextSyncOverlay({
   onPlayPause: () => void;
 }) {
   const t = useT();
+  const { settings } = useSettings();
+  const toggleBinding = effectiveBinding("playerSubtitleLines", settings.hotkeys ?? {});
   const position = usePlaybackPosition();
   const [sectionMode, setSectionMode] = useState(false);
   const [query, setQuery] = useState("");
@@ -41,11 +45,20 @@ export function TextSyncOverlay({
       if (e.key === "Escape") {
         e.stopPropagation();
         api.discard();
+        return;
+      }
+      if (
+        eventToBinding(e) === toggleBinding &&
+        (!isTypingTarget(e) || e.ctrlKey || e.metaKey || e.altKey)
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) api.discard();
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [api]);
+  }, [api, toggleBinding]);
 
   const correctedCues = useMemo(() => {
     if (!cues) return null;
@@ -112,7 +125,9 @@ export function TextSyncOverlay({
             className="flex flex-1 flex-col items-center justify-center gap-4 px-8 py-20 text-center"
           >
             <span className="text-[14px] leading-relaxed text-ink-muted">
-              {t("Could not read this subtitle track. Pick a different subtitle, then try again.")}
+              {api.error === "no-subtitle"
+                ? t("No subtitle track is active. Pick a subtitle first, then try again.")
+                : t("Could not read this subtitle track. Pick a different subtitle, then try again.")}
             </span>
             <button
               type="button"
@@ -130,7 +145,6 @@ export function TextSyncOverlay({
               <div className="flex items-center gap-2.5 rounded-2xl bg-elevated px-3.5 ring-1 ring-edge-soft">
                 <Search size={16} className="shrink-0 text-ink-subtle" />
                 <input
-                  autoFocus
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder={t("Search a line by its words")}

@@ -1145,6 +1145,10 @@ const playback: Record<string, string> = {
   "{label}, sync options": "{label}，同步选项",
   "Auto synced": "已自动同步",
   "Re-sync": "重新同步",
+  "Show subtitle lines": "显示字幕",
+  "Open or close the subtitle lines and live sync panel.": "打开或关闭字幕列表与实时同步面板。",
+  "No subtitle track is active. Pick a subtitle first, then try again.":
+    "当前未启用字幕轨。请先选择一条字幕后再试。",
   "Cloud file is waking up": "云端文件正在激活中",
   "This file hasn't been accessed for a while and the cloud drive is restoring it from archive storage. This usually takes 1–3 minutes.":
     "该视频长时间未访问，云盘正在从冷存储重新激活文件，通常需要 1–3 分钟。",

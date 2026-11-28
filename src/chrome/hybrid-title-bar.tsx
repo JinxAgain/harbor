@@ -17,19 +17,21 @@ export function HybridTitleBar({ suppressed = false }: { suppressed?: boolean })
   if (suppressed || fullscreen) return null;
   const mac = osClass() === "macos";
   return (
-    <div
-      data-tauri-drag-region
-      className="fixed inset-x-0 top-0 z-[140] h-9 select-none border-b border-edge-soft/70 bg-canvas/80 backdrop-blur-md"
-    >
-      <div className="absolute left-0 top-0 flex h-full items-center">
+    <div className="pointer-events-none fixed inset-x-0 top-0 z-[140] h-9 select-none border-b border-edge-soft/70 bg-canvas/80 backdrop-blur-md">
+      <div
+        aria-hidden
+        data-tauri-drag-region
+        className={`pointer-events-auto absolute inset-y-0 start-0 ${mac ? "end-3" : "end-0"}`}
+      />
+      <div className="pointer-events-auto absolute left-0 top-0 flex h-full items-center">
         {mac && <MacDots />}
         <HybridMenuBar />
       </div>
-      <div className="absolute left-1/2 top-0 flex h-full -translate-x-1/2 items-center">
+      <div className="pointer-events-auto absolute left-1/2 top-0 flex h-full -translate-x-1/2 items-center">
         <BarSearch />
       </div>
       {!mac && (
-        <div className="absolute right-0 top-0 flex h-full items-stretch">
+        <div className="pointer-events-auto absolute right-0 top-0 flex h-full items-stretch">
           <WinControls />
         </div>
       )}

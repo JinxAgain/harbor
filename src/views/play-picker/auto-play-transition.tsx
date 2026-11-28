@@ -77,7 +77,7 @@ export function AutoPlayTransition({
     <main
       className={`harbor-connecting fixed inset-0 z-[120] overflow-hidden ${kid ? "bg-[#0c4a6e]" : "bg-black"}`}
     >
-      <div data-tauri-drag-region className="absolute inset-x-0 top-0 z-20 h-16" />
+      <div data-tauri-drag-region className="absolute start-0 end-6 top-0 z-20 h-16" />
       {backdrop && (
         <img
           src={backdrop}
