@@ -1553,3 +1553,140 @@ test("regression: mergeHistory deduplicates Trakt+Simkl and resets stale progres
   assert.equal(wrappedRes.events.length, 1);
   assert.equal(wrappedRes.events[0].type, "anime");
 });
+
+test("regression: nextToWatch null does not mark shows caught_up when earlier aired episodes remain unwatched", () => {
+  const ls = new Map<string, string>();
+  const store = compile(
+    "src/lib/simkl/activities/store.ts",
+    {
+      "@/lib/active-profile-id": { activeProfileId: () => "u1" },
+      "@/lib/storage-recovery": { setItemWithRecovery: () => true },
+      "@/lib/idb-cache": {
+        idbCacheGet: async () => null,
+        idbCacheSet: async () => {},
+        idbCacheDelete: async () => {},
+      },
+    },
+    {
+      localStorage: {
+        getItem: (k: string) => ls.get(k) ?? null,
+        setItem: (k: string, v: string) => ls.set(k, v),
+        removeItem: (k: string) => ls.delete(k),
+      },
+    },
+  );
+  const gateMod = {
+    registerSimklUnifiedBridge: () => {},
+    subscribeActivitiesMutation: () => () => {},
+    getSimklUnifiedBridge: () => null,
+  };
+  const targets = compile("src/lib/simkl/activities/targets.ts", {
+    "./store": store,
+    "./gate": gateMod,
+  });
+  const watchingMerge = compile("src/views/library/watching-merge.ts", {
+    "@/lib/simkl/activities": store,
+    "@/lib/stremio": { isCwMember: () => false },
+    "@/lib/watched-flag": { isWatchedFlagged: () => false },
+    "./shared": { parseTs: (s: string | null | undefined) => (s ? Date.parse(s) : null) },
+  });
+
+  const c = store.emptyCache();
+  // 1) Ended/full show where user watched final season but skipped earlier seasons:
+  // Simkl sets nextToWatch: null because nothing follows the finale, while aired > watchedCount.
+  c.items["601"] = {
+    simklId: 601,
+    type: "show",
+    title: "Curb Your Enthusiasm",
+    year: 2000,
+    status: "watching",
+    userRating: null,
+    watchedAt: "2026-11-24T00:00:00Z",
+    lastWatchedAt: "2026-11-24T00:00:00Z",
+    nextToWatch: null,
+    totalEpisodesCount: 120,
+    notAiredEpisodesCount: 0,
+    watchedEpisodesCount: 20,
+    watchedEpisodes: ["12:1", "12:10"],
+    ids: { simkl: 601, imdb: "tt0601" },
+  };
+  // 2) Ongoing show where user watched latest aired episode but skipped earlier episodes.
+  c.items["602"] = {
+    simklId: 602,
+    type: "show",
+    title: "Ongoing With Skipped Episodes",
+    year: 2024,
+    status: "watching",
+    userRating: null,
+    watchedAt: "2026-11-24T00:00:00Z",
+    nextToWatch: null,
+    totalEpisodesCount: 12,
+    notAiredEpisodesCount: 2,
+    watchedEpisodesCount: 6,
+    ids: { simkl: 602, imdb: "tt0602" },
+  };
+  // 3) Genuinely caught-up ongoing show.
+  c.items["603"] = {
+    simklId: 603,
+    type: "show",
+    title: "Genuinely Caught Up",
+    year: 2025,
+    status: "watching",
+    userRating: null,
+    watchedAt: "2026-11-24T00:00:00Z",
+    nextToWatch: null,
+    totalEpisodesCount: 12,
+    notAiredEpisodesCount: 2,
+    watchedEpisodesCount: 10,
+    ids: { simkl: 603, imdb: "tt0603" },
+  };
+  // 4) Sparse nextToWatch: null entry without watchedEpisodesCount or watchedEpisodes.
+  c.items["604"] = {
+    simklId: 604,
+    type: "show",
+    title: "Sparse Caught Up",
+    year: 2025,
+    status: "watching",
+    userRating: null,
+    watchedAt: "2026-11-24T00:00:00Z",
+    nextToWatch: null,
+    totalEpisodesCount: 12,
+    notAiredEpisodesCount: 2,
+    ids: { simkl: 604, imdb: "tt0604" },
+  };
+  // 5) Fallback to watchedEpisodes array excluding Season 0 specials when watchedEpisodesCount is absent.
+  c.items["605"] = {
+    simklId: 605,
+    type: "show",
+    title: "Fallback Watched Episodes",
+    year: 2020,
+    status: "watching",
+    userRating: null,
+    watchedAt: "2026-11-24T00:00:00Z",
+    nextToWatch: null,
+    totalEpisodesCount: 120,
+    notAiredEpisodesCount: 0,
+    watchedEpisodes: ["0:1", "12:1", "12:2"],
+    ids: { simkl: 605, imdb: "tt0605" },
+  };
+  for (const item of Object.values(c.items) as any[]) {
+    store.indexItem(c, item, item.ids);
+  }
+  store.saveLocalCache(c);
+
+  assert.deepEqual(store.getSimklSeriesBadge("tt0601"), { kind: "watching", remaining: 100 });
+  const buckets = watchingMerge.buildWatchingBuckets(store.getLocalCache(), [], [], []);
+  assert.ok(buckets.unwatched.some((e: any) => e.meta.id === "tt0601"));
+  assert.ok(!buckets.caughtUp.some((e: any) => e.meta.id === "tt0601"));
+  assert.ok(buckets.caughtUp.some((e: any) => e.meta.id === "tt0603"));
+
+  targets.addCachedEpisodesByTarget({ imdb: "tt0601" }, 3, [1], 5000);
+  assert.deepEqual(store.getSimklSeriesBadge("tt0601"), { kind: "watching", remaining: 99 });
+
+  assert.deepEqual(store.getSimklSeriesBadge("tt0602"), { kind: "watching", remaining: 4 });
+  assert.deepEqual(store.getSimklSeriesBadge("tt0603"), { kind: "caught_up" });
+  assert.deepEqual(store.getSimklSeriesBadge("tt0604"), { kind: "caught_up" });
+  assert.deepEqual(store.getSimklSeriesBadge("tt0605"), { kind: "watching", remaining: 118 });
+
+  store.resetForProfile();
+});

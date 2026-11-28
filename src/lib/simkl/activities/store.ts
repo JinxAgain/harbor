@@ -581,19 +581,28 @@ export function computeSimklItemBadge(item: SimklCacheItem): SimklSeriesBadgeSta
   const watchedCount =
     typeof item.watchedEpisodesCount === "number"
       ? item.watchedEpisodesCount
-      : (item.watchedEpisodes?.filter((k) => Number(k.split(":")[0]) > 0).length ?? 0);
+      : item.watchedEpisodes
+        ? item.watchedEpisodes.filter((k) => Number(k.split(":")[0]) > 0).length
+        : null;
 
-  if (item.nextToWatch === null) {
-    return { kind: "caught_up" };
-  }
   if (typeof item.nextToWatch === "string" && item.nextToWatch.length > 0) {
-    const remaining = aired != null ? Math.max(1, aired - watchedCount) : null;
+    const remaining =
+      aired != null && watchedCount != null ? Math.max(1, aired - watchedCount) : null;
     return { kind: "watching", remaining };
   }
-  if (aired != null && aired > 0 && watchedCount >= aired) {
+  if (item.nextToWatch === null) {
+    // Simkl sets next_to_watch to null once the latest aired episode is watched,
+    // even when earlier episodes were skipped. Only mark caught_up when no aired
+    // regular episodes remain unwatched.
+    if (aired != null && watchedCount != null && aired > watchedCount) {
+      return { kind: "watching", remaining: aired - watchedCount };
+    }
     return { kind: "caught_up" };
   }
-  if (aired != null && aired > watchedCount) {
+  if (aired != null && watchedCount != null && aired > 0 && watchedCount >= aired) {
+    return { kind: "caught_up" };
+  }
+  if (aired != null && watchedCount != null && aired > watchedCount) {
     return { kind: "watching", remaining: aired - watchedCount };
   }
   return { kind: "watching", remaining: null };
