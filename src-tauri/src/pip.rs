@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use serde::{Deserialize, Serialize};
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewUrl,
-    WebviewWindowBuilder,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
+    State, WebviewUrl, WebviewWindowBuilder,
 };
 use tokio::sync::Mutex;
 
@@ -12,10 +12,10 @@ const PIP_LABEL: &str = "harbor-pip";
 
 #[derive(Debug, Clone)]
 struct WindowSnapshot {
-    width: f64,
-    height: f64,
-    x: f64,
-    y: f64,
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
     always_on_top: bool,
     maximized: bool,
 }
@@ -184,13 +184,11 @@ pub async fn window_pip_enter(app: AppHandle, state: State<'_, PipState>) -> Res
 
     let scale = main.scale_factor().unwrap_or(1.0);
     let size = main
-        .outer_size()
-        .map_err(|e| format!("outer_size: {}", e))?
-        .to_logical::<f64>(scale);
+        .inner_size()
+        .map_err(|e| format!("inner_size: {}", e))?;
     let pos = main
         .outer_position()
-        .map_err(|e| format!("outer_position: {}", e))?
-        .to_logical::<f64>(scale);
+        .map_err(|e| format!("outer_position: {}", e))?;
     let on_top = main.is_always_on_top().unwrap_or(false);
     let maximized = main.is_maximized().unwrap_or(false);
 
@@ -288,8 +286,14 @@ pub async fn window_pip_exit(app: AppHandle, state: State<'_, PipState>) -> Resu
             let _ = main.set_min_size(Some(LogicalSize::new(960.0, 600.0)));
             let _ = main.maximize();
         } else {
-            let _ = main.set_size(LogicalSize::new(s.width.max(960.0), s.height.max(600.0)));
-            let _ = main.set_position(LogicalPosition::new(s.x, s.y));
+            let scale = main.scale_factor().unwrap_or(1.0);
+            let min_w = (960.0 * scale).round() as u32;
+            let min_h = (600.0 * scale).round() as u32;
+            let _ = main.set_size(PhysicalSize::new(
+                s.width.max(min_w),
+                s.height.max(min_h),
+            ));
+            let _ = main.set_position(PhysicalPosition::new(s.x, s.y));
             let _ = main.set_min_size(Some(LogicalSize::new(960.0, 600.0)));
         }
     } else {

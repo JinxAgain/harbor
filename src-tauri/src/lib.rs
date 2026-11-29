@@ -870,6 +870,30 @@ pub fn run() {
                 use tauri::Manager;
                 use tauri_plugin_window_state::{StateFlags, WindowExt};
                 if let Some(window) = app.get_webview_window("main") {
+                    // Force WM_NCCALCSIZE before restore_state so tao's set_inner_size
+                    // sees the undecorated frame insets rather than the initial caption
+                    // height, which otherwise adds the caption height on every restart.
+                    if let Ok(hwnd) = window.hwnd() {
+                        use windows::Win32::UI::WindowsAndMessaging::{
+                            SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+                            SWP_NOSIZE, SWP_NOZORDER,
+                        };
+                        unsafe {
+                            let _ = SetWindowPos(
+                                hwnd,
+                                None,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_FRAMECHANGED
+                                    | SWP_NOMOVE
+                                    | SWP_NOSIZE
+                                    | SWP_NOZORDER
+                                    | SWP_NOACTIVATE,
+                            );
+                        }
+                    }
                     if let Err(error) = window.restore_state(
                         StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED,
                     ) {
