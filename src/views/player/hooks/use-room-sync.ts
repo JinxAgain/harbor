@@ -33,14 +33,17 @@ function syncRate(state: SyncState): number {
 
 export function syncExpectedPosition(state: SyncState, duration: number): number {
   const age = Math.min(SYNC_MAX_AGE_S, Math.max(0, (Date.now() - state.updatedAt) / 1000));
-  const expected = state.positionSeconds + (state.playing && !state.buffering ? age * syncRate(state) : 0);
+  const expected =
+    state.positionSeconds + (state.playing && !state.buffering ? age * syncRate(state) : 0);
   return duration > 0 ? Math.min(expected, Math.max(0, duration - 0.25)) : expected;
 }
 
 export function syncTarget(state: SyncState, duration: number): number {
   const age = Math.min(SYNC_MAX_AGE_S, Math.max(0, (Date.now() - state.updatedAt) / 1000));
   // Age and lookahead are wall-clock seconds; project them at the host's rate.
-  const target = state.positionSeconds + (state.playing && !state.buffering ? (age + SYNC_PLAY_LOOKAHEAD_S) * syncRate(state) : 0);
+  const target =
+    state.positionSeconds +
+    (state.playing && !state.buffering ? (age + SYNC_PLAY_LOOKAHEAD_S) * syncRate(state) : 0);
   return duration > 0 ? Math.min(target, Math.max(0, duration - 0.25)) : target;
 }
 
@@ -313,9 +316,7 @@ export function useRoomSync(params: {
       pos = 0;
     }
     let isPlaying =
-      typeof opts?.playing === "boolean"
-        ? opts.playing
-        : statusRef.current === "playing";
+      typeof opts?.playing === "boolean" ? opts.playing : statusRef.current === "playing";
     if (
       opts?.playing == null &&
       hostPendingPlayRef.current &&
@@ -452,6 +453,7 @@ export function useRoomSync(params: {
         if (hostSlowdownActiveRef.current) {
           bridgeRef.current?.setRate(baseRate);
           hostSlowdownActiveRef.current = false;
+          onSpeedFeedbackRef.current?.(baseRate, "sync-restored");
         }
       }
       lastHostPosRef.current = pos;
@@ -479,7 +481,7 @@ export function useRoomSync(params: {
         if (r.positionSeconds <= 2) continue;
         if (!r.playing && !r.buffering) continue;
         const rtt = typeof r.rtt === "number" && r.rtt > 0 ? r.rtt : 0;
-        const transit = (rtt / 2) / 1000;
+        const transit = rtt / 2 / 1000;
         const age = Math.max(0, (now - r.receivedAt) / 1000) + transit;
         const guestPos = r.positionSeconds + (r.playing && !r.buffering ? age * baseRate : 0);
         matchingGuestPositions.push(guestPos);
@@ -511,7 +513,9 @@ export function useRoomSync(params: {
           if (hostBehindSinceRef.current == null) {
             hostBehindSinceRef.current = now;
           } else if (now - hostBehindSinceRef.current >= SYNC_BEHIND_SUSTAINED_MS) {
-            console.info(`[together] host-rewind to ${minBufferingPos.toFixed(2)}s (drift ${bufferingDrift.toFixed(2)}s)`);
+            console.info(
+              `[together] host-rewind to ${minBufferingPos.toFixed(2)}s (drift ${bufferingDrift.toFixed(2)}s)`,
+            );
             b.seek(minBufferingPos);
             lastHostPosRef.current = minBufferingPos;
             lastHostTickAtRef.current = now;
@@ -526,7 +530,11 @@ export function useRoomSync(params: {
               mediaId: src.meta.id,
               mediaTitle: src.meta.name ?? null,
               episode: src.episode
-                ? { season: src.episode.season, episode: src.episode.episode, name: src.episode.name }
+                ? {
+                    season: src.episode.season,
+                    episode: src.episode.episode,
+                    name: src.episode.name,
+                  }
                 : null,
               posterUrl: src.meta.poster ?? null,
               positionSeconds: minBufferingPos,
@@ -555,7 +563,9 @@ export function useRoomSync(params: {
             b.setRate(slowRate);
             hostSlowdownActiveRef.current = true;
             onSpeedFeedbackRef.current?.(slowRate, "sync-slowdown");
-            console.info(`[together] host-slowdown to ${slowRate.toFixed(3)} (drift ${hostDrift.toFixed(2)}s)`);
+            console.info(
+              `[together] host-slowdown to ${slowRate.toFixed(3)} (drift ${hostDrift.toFixed(2)}s)`,
+            );
           }
         } else if (hostSlowdownActiveRef.current) {
           if (hostDrift <= SYNC_DRIFT_CONVERGED_S && !anyGuestBuffering) {
@@ -823,7 +833,10 @@ export function useRoomSync(params: {
             b.setRate(rate);
             syncSpeedAdjustedRef.current = 0;
             onSpeedFeedbackRef.current?.(rate, "sync-restored");
-          } else if (syncSpeedAdjustedRef.current === 0 && Math.abs(rate - rateRef.current) > 0.01) {
+          } else if (
+            syncSpeedAdjustedRef.current === 0 &&
+            Math.abs(rate - rateRef.current) > 0.01
+          ) {
             b.setRate(rate);
             onSpeedFeedbackRef.current?.(rate, "manual");
           }
@@ -881,7 +894,11 @@ export function useRoomSync(params: {
           lastSeekTargetRef.current != null &&
           now - lastSeekAtRef.current < 300 &&
           Math.abs(lastSeekTargetRef.current - target) < 0.5;
-        if (!inCooldown && !isDuplicateSeek && (!bufferingRef.current || absDrift >= SYNC_SEEK_JUMP_S)) {
+        if (
+          !inCooldown &&
+          !isDuplicateSeek &&
+          (!bufferingRef.current || absDrift >= SYNC_SEEK_JUMP_S)
+        ) {
           console.info(
             `[together] hard-seek to ${target.toFixed(2)}s (drift ${signedDrift.toFixed(2)}s, doSeek: ${state.doSeek === true})`,
           );
@@ -891,6 +908,7 @@ export function useRoomSync(params: {
           if (syncSpeedAdjustedRef.current !== 0) {
             b.setRate(rate);
             syncSpeedAdjustedRef.current = 0;
+            onSpeedFeedbackRef.current?.(rate, "sync-restored");
           }
           behindSinceRef.current = null;
           behindResetUntilRef.current = now + 3000;
@@ -939,10 +957,15 @@ export function useRoomSync(params: {
       const playStateChanged = state.playing !== playing;
       const driftTooBig = drift >= togetherRewindThresholdSec;
       if (!playStateChanged && !driftTooBig) return;
-      if (!playStateChanged && drift < SYNC_SEEK_JUMP_S && Date.now() - lastSeekAtRef.current < SYNC_SEEK_COOLDOWN_MS) {
+      if (
+        !playStateChanged &&
+        drift < SYNC_SEEK_JUMP_S &&
+        Date.now() - lastSeekAtRef.current < SYNC_SEEK_COOLDOWN_MS
+      ) {
         return;
       }
-      const shouldCastSeek = driftTooBig || (playStateChanged && (togetherSyncOnPause || driftTooBig));
+      const shouldCastSeek =
+        driftTooBig || (playStateChanged && (togetherSyncOnPause || driftTooBig));
       suppressOutgoingFor(SYNC_SUPPRESS_MS);
       if (shouldCastSeek) {
         void cast.seek(target);
@@ -971,7 +994,11 @@ export function useRoomSync(params: {
       const playing = cast.isPlaying();
       if (durationRef.current <= 0) return;
       if (pos <= 0 && playing) return;
-      publishedRef.current = { status: playing ? "playing" : "paused", positionSec: pos, at: Date.now() };
+      publishedRef.current = {
+        status: playing ? "playing" : "paused",
+        positionSec: pos,
+        at: Date.now(),
+      };
       publishState({
         mediaId: src.meta.id,
         mediaTitle: src.meta.name ?? null,
@@ -988,7 +1015,16 @@ export function useRoomSync(params: {
     publishCast();
     const id = window.setInterval(publishCast, 3000);
     return () => window.clearInterval(id);
-  }, [inRoom, isHost, cast, publishState, src.meta.id, src.meta.name, src.meta.poster, src.episode]);
+  }, [
+    inRoom,
+    isHost,
+    cast,
+    publishState,
+    src.meta.id,
+    src.meta.name,
+    src.meta.poster,
+    src.episode,
+  ]);
 
   useEffect(() => {
     selfFrameReadyRef.current = false;
@@ -1071,9 +1107,7 @@ export function useRoomSync(params: {
       Math.abs(getPlaybackPosition() - seed.positionSeconds) > 1.5
     ) {
       const safeTarget =
-        seed.positionSeconds >= Math.max(0, snap.durationSec - 20)
-          ? 0
-          : seed.positionSeconds;
+        seed.positionSeconds >= Math.max(0, snap.durationSec - 20) ? 0 : seed.positionSeconds;
       const now = Date.now();
       const isDuplicateSeek =
         lastSeekTargetRef.current != null &&
@@ -1197,9 +1231,7 @@ export function useRoomSync(params: {
     initialSyncDoneRef.current = true;
     const target = syncTarget(state, durationRef.current);
     suppressOutgoingFor(SYNC_SUPPRESS_MS);
-    console.info(
-      `[together] initial-sync to ${target.toFixed(2)}s (rate ${syncRate(state)})`,
-    );
+    console.info(`[together] initial-sync to ${target.toFixed(2)}s (rate ${syncRate(state)})`);
     b.setRate(syncRate(state));
     const now = Date.now();
     lastSeekAtRef.current = now;
@@ -1241,7 +1273,16 @@ export function useRoomSync(params: {
     reportState();
     const id = window.setInterval(reportState, HOST_HEARTBEAT_MS);
     return () => window.clearInterval(id);
-  }, [inRoom, isHost, hasStarted, sendCommand, src.meta.id, src.episode, snap.firstFrameReady, selfFrameReadyRef]);
+  }, [
+    inRoom,
+    isHost,
+    hasStarted,
+    sendCommand,
+    src.meta.id,
+    src.episode,
+    snap.firstFrameReady,
+    selfFrameReadyRef,
+  ]);
 
   useEffect(() => {
     if (!inRoom || isHost || !hasStarted) return;
@@ -1257,7 +1298,17 @@ export function useRoomSync(params: {
       episode: src.episode ? { season: src.episode.season, episode: src.episode.episode } : null,
       updatedAt: Date.now(),
     });
-  }, [inRoom, isHost, hasStarted, sendCommand, snap.buffering, src.meta.id, src.episode, snap.firstFrameReady, selfFrameReadyRef]);
+  }, [
+    inRoom,
+    isHost,
+    hasStarted,
+    sendCommand,
+    snap.buffering,
+    src.meta.id,
+    src.episode,
+    snap.firstFrameReady,
+    selfFrameReadyRef,
+  ]);
 
   useEffect(() => {
     if (!inRoom) return;
@@ -1268,11 +1319,8 @@ export function useRoomSync(params: {
       return;
     }
     const audioChanged =
-      prevAudioIdRef.current !== undefined &&
-      prevAudioIdRef.current !== selectedAudioId;
-    const subChanged =
-      prevSubIdRef.current !== undefined &&
-      prevSubIdRef.current !== selectedSubId;
+      prevAudioIdRef.current !== undefined && prevAudioIdRef.current !== selectedAudioId;
+    const subChanged = prevSubIdRef.current !== undefined && prevSubIdRef.current !== selectedSubId;
 
     prevAudioIdRef.current = selectedAudioId;
     prevSubIdRef.current = selectedSubId;

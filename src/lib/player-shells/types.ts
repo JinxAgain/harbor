@@ -69,6 +69,12 @@ export type PlayerShellProps = {
   onOpenDvr?: () => void;
   sleep?: import("@/views/player/hooks/use-sleep-timer").SleepTimerState;
   homeServerQualityControl?: ReactNode;
+  isHdrOverlay?: boolean;
+  maximized?: boolean;
+  onWindowMinimize?: () => void;
+  onWindowMaximize?: () => void;
+  onWindowExitFullscreen?: () => void;
+  onWindowClose?: () => void;
 };
 
 export type PlayerShellMeta = {

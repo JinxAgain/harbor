@@ -2,7 +2,7 @@ import { openUrl as tauriOpenUrl } from "@tauri-apps/plugin-opener";
 import { getCurrentWindow, type Window } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
-import { getWindowFullscreen } from "@/lib/fullscreen-state";
+import { getWindowFullscreen, toggleWindowFullscreen } from "@/lib/fullscreen-state";
 import { isMacDesktop } from "@/lib/platform";
 import {
   openExternalUrlStrict as dispatchExternalUrlStrict,
@@ -24,8 +24,7 @@ export const minimize = () => win?.minimize();
 export const toggleMaximize = async () => {
   if (!win) return;
   if (IS_MAC) {
-    const fs = await win.isFullscreen().catch(() => false);
-    await win.setFullscreen(!fs).catch(() => {});
+    await toggleWindowFullscreen().catch(() => {});
     return;
   }
   await win.toggleMaximize().catch(() => {});

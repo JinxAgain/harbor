@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { Meta } from "@/lib/cinemeta";
+import { narrowMediaType, type Meta } from "@/lib/cinemeta";
 import { useAuth } from "@/lib/auth";
 import { useSettings } from "@/lib/settings";
 import { peekBpEnrich } from "./use-bp-enrich";
@@ -10,6 +10,9 @@ import { tmdbWatchProviders, type WatchProvider } from "@/lib/providers/tmdb/tmd
 import { readBpMeta } from "./bp-focus-meta";
 import { parseBpMetaId as parseId } from "./bp-logic";
 import { resolveSimklDetailId } from "@/lib/simkl/resolve-detail-id";
+import { normalizeMediaId } from "@/lib/library-id";
+import { getLocalCache, simklItemPrimaryId } from "@/lib/simkl/activities";
+import { tmdbResolveTvdb } from "@/lib/providers/tmdb";
 
 export { parseBpMetaId } from "./bp-logic";
 
@@ -50,12 +53,42 @@ export function useBpDetail(metaId: string): BpDetailData {
     if (base?.id === id) setMeta(base);
 
     (async () => {
-      const effectiveId = id.startsWith("simkl:")
-        ? ((await resolveSimklDetailId(id, type).catch(() => null)) ?? id)
-        : id;
+      let effectiveId = id;
+      if (id.startsWith("simkl:")) {
+        effectiveId = (await resolveSimklDetailId(id, type).catch(() => null)) ?? id;
+      } else if (id.startsWith("tmdb:")) {
+        effectiveId = normalizeMediaId(id, type) ?? id;
+      } else if (id.startsWith("tvdb:")) {
+        const tvdbMatch = id.match(/^tvdb:(?:(movie|tv|series):)?(\d+)$/i);
+        const tvdbNum = tvdbMatch?.[2];
+        const explicitKind = tvdbMatch?.[1]?.toLowerCase();
+        if (tvdbNum) {
+          const cache = getLocalCache();
+          const ns =
+            explicitKind === "movie"
+              ? "movie"
+              : explicitKind === "tv" || explicitKind === "series"
+                ? "tv"
+                : type === "movie"
+                  ? "movie"
+                  : "tv";
+          const simklId = cache?.tvdbToSimkl?.[`${ns}:${tvdbNum}`];
+          const simklItem = simklId != null ? cache?.items[String(simklId)] : undefined;
+          const primary = simklItem
+            ? simklItemPrimaryId(simklItem, simklItem.type === "anime")
+            : null;
+          if (primary && !primary.startsWith("simkl:")) {
+            effectiveId = primary;
+          } else if (settings.tmdbKey) {
+            const res = await tmdbResolveTvdb(settings.tmdbKey, id, narrowMediaType(type)).catch(
+              () => null,
+            );
+            if (res) effectiveId = res.imdbId ?? res.tmdbId;
+          }
+        }
+      }
       if (!alive) return;
-      const effectiveStart: Meta =
-        effectiveId !== id ? { ...start, id: effectiveId } : start;
+      const effectiveStart: Meta = effectiveId !== id ? { ...start, id: effectiveId } : start;
       if (effectiveId !== id) {
         setMeta((prev) => ({ ...(prev ?? effectiveStart), id: effectiveId }));
       }

@@ -93,13 +93,13 @@ export function dynamicRangeRank(
   let secondary = 0;
   if (policy.matchPreviousDynamicRange && hasPrevHdr && (candHdr ?? null) === prevHdr) {
     secondary = 0;
+  } else if (policy.matchPreviousDynamicRange && prevBucket != null && candBucket === prevBucket) {
+    secondary = 1;
   } else if (candBucket === "dv") {
     const hdrPreferredOverDv =
       (policy.matchPreviousDynamicRange && prevBucket === "hdr") ||
       priority.indexOf("hdr") < priority.indexOf("dv");
     secondary = hdrPreferredOverDv ? (isHybridDvHdr(candHdr) ? 0 : 1) : 0;
-  } else if (policy.matchPreviousDynamicRange && prevBucket != null && candBucket === prevBucket) {
-    secondary = 1;
   }
 
   return [primary, secondary];

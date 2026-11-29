@@ -92,7 +92,7 @@ export function CinematicOverlay() {
           data-harbor-glass="dock"
           data-glass-tier="enhanced"
           onContextMenu={openEmptyMenu}
-          className="pointer-events-auto relative flex h-14 w-full items-center gap-2 px-1"
+          className={`${chromeHidden ? "pointer-events-none" : "pointer-events-auto"} relative flex h-14 w-full items-center gap-2 px-1`}
         >
           <button
             type="button"

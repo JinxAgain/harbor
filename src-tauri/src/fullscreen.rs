@@ -24,8 +24,8 @@ mod win_fs {
     use windows::Win32::Foundation::{HWND, POINT, RECT};
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO,
-        MONITOR_DEFAULTTOPRIMARY, MONITOR_DEFAULTTONEAREST,
+        GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, MonitorFromWindow, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindowPlacement, SetWindowPlacement, SetWindowPos, SWP_FRAMECHANGED, SWP_NOZORDER,
@@ -89,19 +89,38 @@ mod win_fs {
     }
 
     pub fn work_placement_for_rect(base: WINDOWPLACEMENT, rc_work: RECT) -> WINDOWPLACEMENT {
-        let (ox, oy) = primary_work_origin();
+        let origin = primary_work_origin();
+        let (left, top, right, bottom) = super::work_rect_to_normal(
+            (rc_work.left, rc_work.top, rc_work.right, rc_work.bottom),
+            origin,
+        );
         let mut next = base;
         next.showCmd = SW_SHOWMAXIMIZED.0 as u32;
         next.rcNormalPosition = RECT {
-            left: rc_work.left - ox,
-            top: rc_work.top - oy,
-            right: rc_work.right - ox,
-            bottom: rc_work.bottom - oy,
+            left,
+            top,
+            right,
+            bottom,
         };
         next
     }
 
     pub fn restore_normal_placement(hwnd: HWND, normal: (i32, i32, i32, i32)) {
+        // Verify the saved normal rect still maps to the window's current monitor so
+        // SetWindowPlacement cannot pull a window back to another monitor after moving.
+        let origin = primary_work_origin();
+        let (sl, st, sr, sb) = super::normal_to_screen_rect(normal, origin);
+        let screen_rect = RECT {
+            left: sl,
+            top: st,
+            right: sr,
+            bottom: sb,
+        };
+        let target_monitor = unsafe { MonitorFromRect(&screen_rect, MONITOR_DEFAULTTONEAREST) };
+        let current_monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        if target_monitor != current_monitor {
+            return;
+        }
         if let Some(mut placement) = get_window_placement(hwnd) {
             placement.showCmd = SW_SHOWMAXIMIZED.0 as u32;
             placement.rcNormalPosition = RECT {
@@ -216,6 +235,12 @@ fn enter_fullscreen(
                         win_fs::snap_to_monitor(hwnd, rc_monitor);
                     }
                     let _ = main.set_focus();
+                } else {
+                    let _ = main.maximize();
+                    if let Some(orig_normal) = orig_normal_position {
+                        win_fs::restore_normal_placement(hwnd, orig_normal);
+                    }
+                    saved.lock().unwrap().take();
                 }
                 win_fs::set_dwm_transitions_disabled(hwnd, false);
                 fs_res?;
@@ -331,4 +356,47 @@ fn exit_fullscreen(
     }
     let _ = main.app_handle().emit_to("main", "fs://exited", ());
     Ok(())
+}
+
+#[allow(dead_code)]
+fn work_rect_to_normal(rc_work: (i32, i32, i32, i32), origin: (i32, i32)) -> (i32, i32, i32, i32) {
+    (
+        rc_work.0 - origin.0,
+        rc_work.1 - origin.1,
+        rc_work.2 - origin.0,
+        rc_work.3 - origin.1,
+    )
+}
+
+#[allow(dead_code)]
+fn normal_to_screen_rect(normal: (i32, i32, i32, i32), origin: (i32, i32)) -> (i32, i32, i32, i32) {
+    (
+        normal.0 + origin.0,
+        normal.1 + origin.1,
+        normal.2 + origin.0,
+        normal.3 + origin.1,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{normal_to_screen_rect, work_rect_to_normal};
+
+    #[test]
+    fn workspace_and_screen_rect_conversion_handles_taskbar_offsets() {
+        let origin = (0, 40);
+        let work_rect = (1920, 40, 3840, 1080);
+        let normal = work_rect_to_normal(work_rect, origin);
+        assert_eq!(normal, (1920, 0, 3840, 1040));
+        assert_eq!(normal_to_screen_rect(normal, origin), work_rect);
+    }
+
+    #[test]
+    fn workspace_and_screen_rect_conversion_handles_negative_secondary_monitor() {
+        let origin = (100, 0);
+        let work_rect = (-1920, 0, 0, 1040);
+        let normal = work_rect_to_normal(work_rect, origin);
+        assert_eq!(normal, (-2020, 0, -100, 1040));
+        assert_eq!(normal_to_screen_rect(normal, origin), work_rect);
+    }
 }

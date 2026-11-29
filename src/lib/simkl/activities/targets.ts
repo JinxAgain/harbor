@@ -110,7 +110,7 @@ export function updateCachedStatus(
     const clearEpisodes = status === "plantowatch";
     const item: SimklCacheItem = {
       simklId,
-      type,
+      type: existing?.type ?? type,
       animeType: existing?.animeType ?? null,
       title: title || existing?.title || "",
       year: year ?? existing?.year ?? null,
@@ -194,11 +194,15 @@ export function addCachedEpisodesByTarget(
   }
   const addedCount = set.size - prevSize;
   const nextWatchedCount =
-    season > 0 && addedCount > 0 && typeof existing.watchedEpisodesCount === "number"
+    !writeTvdbOnly &&
+    season > 0 &&
+    addedCount > 0 &&
+    typeof existing.watchedEpisodesCount === "number"
       ? existing.watchedEpisodesCount + addedCount
       : undefined;
   let nextToWatch = existing.nextToWatch;
   if (
+    !writeTvdbOnly &&
     season > 0 &&
     addedCount > 0 &&
     nextWatchedCount != null &&
@@ -233,27 +237,40 @@ export function removeCachedEpisodesByTarget(ids: RawIds, season: number, episod
   if (episodes.length === 0) return;
   const cache = getLocalCache();
   if (!cache) return;
-  const simklId = resolveCachedId(cache, ids, "show")?.simklId;
+  const resolved = resolveCachedId(cache, ids, "show");
+  const simklId = resolved?.simklId;
   if (simklId == null) return;
 
   const existing = cache.items[String(simklId)];
   if (!existing) return;
   if (!existing.watchedEpisodes && !existing.tvdbEpisodes) return;
 
+  // When an anime is unmarked via a shared franchise IMDb/TMDB key, only strip tvdbEpisodes
+  // so native season-1 coordinates and progress on an arbitrary season are not corrupted.
+  const tvdbOnly = existing.type === "anime" && resolved?.viaFranchise === true;
   const removeKeys = new Set(episodes.map((ep) => `${season}:${ep}`));
   const actuallyRemoved = new Set<number>();
   for (const ep of episodes) {
     const k = `${season}:${ep}`;
-    if (existing.watchedEpisodes?.includes(k) || existing.tvdbEpisodes?.includes(k)) {
+    const present = tvdbOnly
+      ? existing.tvdbEpisodes?.includes(k)
+      : existing.watchedEpisodes?.includes(k) || existing.tvdbEpisodes?.includes(k);
+    if (present) {
       actuallyRemoved.add(ep);
     }
   }
   const removedCount = actuallyRemoved.size;
-  const nextEpisodes = existing.watchedEpisodes
-    ? existing.watchedEpisodes.filter((k) => !removeKeys.has(k))
-    : undefined;
-  const nextTimes = existing.episodeWatchedAt ? { ...existing.episodeWatchedAt } : undefined;
-  if (nextTimes) {
+  const nextEpisodes = tvdbOnly
+    ? existing.watchedEpisodes
+    : existing.watchedEpisodes
+      ? existing.watchedEpisodes.filter((k) => !removeKeys.has(k))
+      : undefined;
+  const nextTimes = tvdbOnly
+    ? existing.episodeWatchedAt
+    : existing.episodeWatchedAt
+      ? { ...existing.episodeWatchedAt }
+      : undefined;
+  if (!tvdbOnly && nextTimes) {
     for (const k of removeKeys) delete nextTimes[k];
   }
   const nextTvdbEpisodes = existing.tvdbEpisodes
@@ -265,7 +282,7 @@ export function removeCachedEpisodesByTarget(ids: RawIds, season: number, episod
   if (nextTvdbTimes) {
     for (const k of removeKeys) delete nextTvdbTimes[k];
   }
-  const regularUpdate = season > 0 && removedCount > 0;
+  const regularUpdate = !tvdbOnly && season > 0 && removedCount > 0;
   // Downgrade completed shows to watching when any regular episode is unmarked so the
   // card immediately leaves completed/caught_up instead of staying green.
   const nextStatus =

@@ -86,6 +86,12 @@ export type TransportStremioProps = {
   onOpenDvr?: () => void;
   sleep?: import("@/views/player/hooks/use-sleep-timer").SleepTimerState;
   homeServerQualityControl?: import("react").ReactNode;
+  isHdrOverlay?: boolean;
+  maximized?: boolean;
+  onWindowMinimize?: () => void;
+  onWindowMaximize?: () => void;
+  onWindowExitFullscreen?: () => void;
+  onWindowClose?: () => void;
 };
 
 export function TransportStremio(p: TransportStremioProps) {
@@ -150,6 +156,12 @@ export function TransportStremio(p: TransportStremioProps) {
     onOpenDvr,
     sleep,
     homeServerQualityControl,
+    isHdrOverlay,
+    maximized,
+    onWindowMinimize,
+    onWindowMaximize,
+    onWindowExitFullscreen,
+    onWindowClose,
   } = p;
 
   const playing = snap.status === "playing";
@@ -223,6 +235,12 @@ export function TransportStremio(p: TransportStremioProps) {
     onCycleTimeFormat,
     volumeStyle: config.options.volumeStyle,
     fullscreen,
+    isHdrOverlay,
+    maximized,
+    onWindowMinimize,
+    onWindowMaximize,
+    onWindowExitFullscreen,
+    onWindowClose,
     title,
     subtitle,
     resolution,
@@ -287,7 +305,7 @@ export function TransportStremio(p: TransportStremioProps) {
     <>
       <SongIdToast />
       <div
-        data-tauri-drag-region={fullscreen ? undefined : ""}
+        data-tauri-drag-region={fullscreen || isHdrOverlay ? undefined : ""}
         className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex h-[88px] items-center justify-between bg-gradient-to-b from-black/35 via-black/15 to-transparent px-6 transition-opacity duration-200 ${
           visible ? "opacity-100" : "opacity-0"
         }`}
@@ -297,9 +315,9 @@ export function TransportStremio(p: TransportStremioProps) {
         </div>
         <div
           aria-hidden
-          data-tauri-drag-region={fullscreen ? undefined : ""}
+          data-tauri-drag-region={fullscreen || isHdrOverlay ? undefined : ""}
           className={`relative min-w-0 flex-1 self-stretch ${
-            visible && !fullscreen ? "pointer-events-auto" : "pointer-events-none"
+            visible && !fullscreen && !isHdrOverlay ? "pointer-events-auto" : "pointer-events-none"
           }`}
         />
         <div className="flex items-center gap-1">
@@ -316,18 +334,28 @@ export function TransportStremio(p: TransportStremioProps) {
           visible ? "opacity-100" : "opacity-0"
         }`}
       >
-        <div className={`flex h-6 items-center ${drawMode ? "pointer-events-none" : "pointer-events-auto"}`}>
+        <div
+          className={`flex h-6 items-center ${drawMode ? "pointer-events-none" : "pointer-events-auto"}`}
+        >
           {isLiveChannel ? (
             <>
               <LiveBadge />
               <div className="flex-1">
-                <LiveSeekBar durationSec={snap.durationSec} onSeek={onSeek} active={visible && !drawMode} />
+                <LiveSeekBar
+                  durationSec={snap.durationSec}
+                  onSeek={onSeek}
+                  active={visible && !drawMode}
+                />
               </div>
               <GoToLive durationSec={snap.durationSec} onSeek={onSeek} />
             </>
           ) : (
             <div className="min-w-0 flex-1">
-              <SeekBar durationSec={snap.durationSec} onSeek={onSeek} active={visible && !drawMode} />
+              <SeekBar
+                durationSec={snap.durationSec}
+                onSeek={onSeek}
+                active={visible && !drawMode}
+              />
             </div>
           )}
         </div>

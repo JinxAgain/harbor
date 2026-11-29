@@ -11,7 +11,7 @@ import { fetchWatchedHistory as fetchTraktHistory } from "@/lib/trakt/history";
 import { isDetectedAnime } from "@/lib/anime-detect";
 import type { WatchEvent, WatchType, WrappedSource } from "./types";
 
-const isAnimeId = (id: string) => /^(kitsu|mal|anilist|anidb|simkl):/.test(id);
+const isAnimeId = (id: string) => /^(kitsu|mal|anilist|anidb):/.test(id);
 
 function isAnime(id: string, imdb?: string): boolean {
   return isAnimeId(id) || isDetectedAnime(id) || (imdb != null && isDetectedAnime(imdb));

@@ -225,7 +225,7 @@ export function PlayModePanel() {
           value={settings.keepSourceNextEpisode}
           onChange={(v) => update({ keepSourceNextEpisode: v })}
         />
-        {settings.keepSourceNextEpisode && (
+        {(settings.keepSourceNextEpisode || settings.seasonSourceLock) && (
           <Nested>
             <ToggleRow
               label={t("Match previous episode's format first")}

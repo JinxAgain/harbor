@@ -1700,3 +1700,218 @@ test("regression: nextToWatch null does not mark shows caught_up when earlier ai
 
   store.resetForProfile();
 });
+
+test("audit regressions: in-flight /sync/activities mutations, resolveSimklDetailId isolation, anime type preservation, alias map identity, purge epoch & idb-cache", async () => {
+  let profile = "p1";
+  let session: { accessToken: string } | null = { accessToken: "tok1" };
+  const ls = new Map<string, string>();
+  let idbShouldFail = false;
+  let releasePendingIdbWrite!: () => void;
+  const idbWritePaused = new Promise<void>((r) => {
+    releasePendingIdbWrite = r;
+  });
+
+  const store = compile(
+    "src/lib/simkl/activities/store.ts",
+    {
+      "@/lib/active-profile-id": { activeProfileId: () => profile },
+      "@/lib/storage-recovery": {
+        setItemWithRecovery: (k: string, v: string) => {
+          ls.set(k, v);
+          return true;
+        },
+      },
+      "@/lib/idb-cache": {
+        idbCacheGet: async () => null,
+        idbCacheSet: async () => {},
+        idbCacheSetVerified: async () => {
+          await idbWritePaused;
+          return !idbShouldFail;
+        },
+        idbCacheDelete: async () => {},
+      },
+    },
+    {
+      indexedDB: {},
+      localStorage: {
+        getItem: (k: string) => ls.get(k) ?? null,
+        setItem: (k: string, v: string) => ls.set(k, v),
+        removeItem: (k: string) => ls.delete(k),
+      },
+    },
+  );
+  const gateMod = compile("src/lib/simkl/activities/gate.ts", {
+    "../session": {
+      getSession: () => session,
+      subscribeSession: () => () => {},
+      removePendingWatchesByIds: () => {},
+    },
+    "../client": { simklRequest: async () => null },
+  });
+  const targets = compile("src/lib/simkl/activities/targets.ts", {
+    "./gate": gateMod,
+    "./store": store,
+  });
+
+  let releaseActivities!: () => void;
+  const activitiesEntered = new Promise<void>((r) => {
+    releaseActivities = r;
+  });
+  let finishActivities!: () => void;
+  const activitiesGate = new Promise<void>((r) => {
+    finishActivities = r;
+  });
+
+  const sync = compile("src/lib/simkl/activities/sync.ts", {
+    "@/lib/active-profile-id": { activeProfileId: () => profile },
+    "../session": { getSession: () => session },
+    "./gate": gateMod,
+    "./store": store,
+    "./targets": targets,
+    "../client": {
+      simklRequest: async (path: string) => {
+        if (path === "/sync/activities") {
+          releaseActivities();
+          await activitiesGate;
+          return { all: "2026-11-29T00:00:00Z" };
+        }
+        return {};
+      },
+    },
+  });
+
+  // C1: Local mutation made while /sync/activities is in flight must survive.
+  const seed = store.emptyCache();
+  seed.lastSync = "2026-11-29T00:00:00Z";
+  seed.lastWatchingRefresh = new Date().toISOString();
+  seed.items["10"] = {
+    simklId: 10,
+    type: "anime",
+    animeType: "tv",
+    title: "Anime S2",
+    year: 2025,
+    status: "watching",
+    userRating: null,
+    watchedAt: "2026-11-28T00:00:00Z",
+    watchedEpisodes: ["1:1"],
+    episodeWatchedAt: { "1:1": 1000 },
+    tvdbEpisodes: ["2:1"],
+    tvdbEpisodeWatchedAt: { "2:1": 1000 },
+    watchedEpisodesCount: 1,
+    totalEpisodesCount: 12,
+    notAiredEpisodesCount: 0,
+    ids: { simkl: 10, imdb: "tt9999", kitsu: 8888, mal: 8889 },
+  };
+  store.indexItem(seed, seed.items["10"], seed.items["10"].ids);
+  store.saveLocalCache(seed);
+
+  const inFlightSync = sync.syncWatchlistCache();
+  await activitiesEntered;
+  targets.addCachedEpisodesByTarget({ kitsu: 8888 }, 1, [2], 2000);
+  finishActivities();
+  const afterSync = await inFlightSync;
+  assert.ok(afterSync.items["10"].watchedEpisodes.includes("1:2"));
+
+  // I1: updateCachedStatusByTarget preserves existing anime type.
+  targets.updateCachedStatusByTarget({ kind: "show", ids: { kitsu: 8888 } }, "hold");
+  assert.equal(store.getLocalCache().items["10"].type, "anime");
+
+  // I2: removeCachedEpisodesByTarget via franchise imdb key only removes tvdbEpisodes,
+  // preserving native season watchedEpisodes and watchedEpisodesCount.
+  targets.removeCachedEpisodesByTarget({ imdb: "tt9999" }, 2, [1]);
+  const afterFranchiseUnmark = store.getLocalCache().items["10"];
+  assert.deepEqual(afterFranchiseUnmark.tvdbEpisodes, []);
+  assert.deepEqual(afterFranchiseUnmark.watchedEpisodes, ["1:1", "1:2"]);
+  assert.equal(afterFranchiseUnmark.watchedEpisodesCount, 2);
+
+  // I3: buildSimklProgressFromCache shares watchedAt Map reference across alias keys.
+  const listStatus = compile("src/lib/simkl/list-status.ts", {
+    "@/lib/active-profile-id": { activeProfileId: () => profile },
+    "./client": { simklRequest: async () => ({}) },
+    "./session": { getSession: () => session, subscribeSession: () => () => {} },
+    "./activities/gate": gateMod,
+    "./ids": { simklTargetIds: () => ({}) },
+  });
+  const progress = listStatus.buildSimklProgressFromCache(store.getLocalCache());
+  assert.ok(progress.watchedAt.get("kitsu:8888"));
+  assert.equal(progress.watchedAt.get("kitsu:8888"), progress.watchedAt.get("mal:8889"));
+
+  // I6: Switching profile via getLocalCache invalidates derivedCache.
+  assert.equal(store.getSimklSeriesStatus("kitsu:8888"), "hold");
+  profile = "p2";
+  assert.equal(store.getSimklSeriesStatus("kitsu:8888"), null);
+
+  // I7: Failed async IDB write after purgeProfileCache cannot resurrect legacy backup.
+  profile = "p1";
+  store.saveLocalCache(seed);
+  // Force flush while IDB write fails after purge
+  idbShouldFail = true;
+  store.resetForProfile();
+  store.purgeProfileCache("p1");
+  releasePendingIdbWrite();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(ls.get("harbor.simkl.cache.v2.p1"), undefined);
+
+  // C2: resolveSimklDetailId aborts cache write on profile switch & uses movie namespace for anime movie.
+  let releaseDetail!: () => void;
+  const detailEntered = new Promise<void>((r) => {
+    releaseDetail = r;
+  });
+  let finishDetail!: () => void;
+  const detailGate = new Promise<void>((r) => {
+    finishDetail = r;
+  });
+  const resolveDetail = compile("src/lib/simkl/resolve-detail-id.ts", {
+    "@/lib/active-profile-id": { activeProfileId: () => profile },
+    "./session": { getSession: () => session },
+    "./activities/store": store,
+    "./client": {
+      simklRequest: async () => {
+        releaseDetail();
+        await detailGate;
+        return { anime_type: "movie", ids: { tmdb: 5555 } };
+      },
+    },
+  });
+  profile = "p1";
+  store.saveLocalCache(store.emptyCache());
+  const detailPromise = resolveDetail.resolveSimklDetailId("simkl:777", "anime");
+  await detailEntered;
+  profile = "p2";
+  store.saveLocalCache(store.emptyCache());
+  finishDetail();
+  const resolvedMovieId = await detailPromise;
+  assert.equal(resolvedMovieId, "tmdb:movie:5555");
+  assert.equal(store.getLocalCache().tmdbToSimkl["movie:5555"], undefined);
+
+  // idb-cache.ts verified commit vs error
+  const idbMod = compile(
+    "src/lib/idb-cache.ts",
+    {},
+    {
+      indexedDB: {
+        open: () => {
+          const req: any = {};
+          queueMicrotask(() => {
+            req.result = {
+              objectStoreNames: { contains: () => true },
+              transaction: () => {
+                const tx: any = {
+                  objectStore: () => ({ put: () => ({}) }),
+                };
+                queueMicrotask(() => tx.oncomplete?.());
+                return tx;
+              },
+              close: () => {},
+            };
+            req.onsuccess?.();
+          });
+          return req;
+        },
+      },
+    },
+  );
+  assert.equal(await idbMod.idbCacheSetResult("k", { at: 1, data: {} }), true);
+
+  store.resetForProfile();
+});

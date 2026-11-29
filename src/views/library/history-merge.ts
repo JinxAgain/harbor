@@ -56,6 +56,10 @@ function simklHistoryIdentity(h: SimklHistoryItem): {
 } {
   const isMovie = h.type === "movie";
   const aliases: string[] = [];
+  const isNativeAnimeSeason =
+    h.category === "anime" &&
+    !isMovie &&
+    (h.kitsu != null || h.mal != null || h.anilist != null || h.anidb != null);
   if (h.category === "anime") {
     if (h.kitsu != null) aliases.push(`kitsu:${h.kitsu}`);
     if (h.mal != null) aliases.push(`mal:${h.mal}`);
@@ -66,7 +70,7 @@ function simklHistoryIdentity(h: SimklHistoryItem): {
     if (h.imdb) aliases.push(h.imdb);
     if (h.tmdb != null) aliases.push(`tmdb:movie:${h.tmdb}`);
     if (h.tvdb != null) aliases.push(`tvdb:movie:${h.tvdb}`);
-  } else {
+  } else if (!isNativeAnimeSeason) {
     if (h.showImdb) aliases.push(h.showImdb);
     if (h.showTmdb != null) aliases.push(`tmdb:tv:${h.showTmdb}`);
     if (h.tvdb != null) aliases.push(`tvdb:series:${h.tvdb}`);
@@ -91,6 +95,47 @@ function maxTs(a: number | null, b: number | null): number | null {
   return Math.max(a, b);
 }
 
+function combineHistorySlots(
+  a: HistoryEntry,
+  b: HistoryEntry,
+  preferAnimeNative = false,
+): HistoryEntry {
+  const nextId = preferCanonicalId(a.meta.id, b.meta.id, preferAnimeNative);
+  const bNewer = b.watchedAt != null && (a.watchedAt == null || b.watchedAt > a.watchedAt);
+  const stremioIds = Array.from(
+    new Set([
+      ...(a.stremioIds ?? (a.stremioId ? [a.stremioId] : [])),
+      ...(b.stremioIds ?? (b.stremioId ? [b.stremioId] : [])),
+    ]),
+  );
+  const preferB = nextId === b.meta.id && nextId !== a.meta.id;
+  const poster = preferB
+    ? pickPreferredPoster(b.meta.poster, a.meta.poster, nextId)
+    : pickPreferredPoster(a.meta.poster, b.meta.poster, nextId);
+  return {
+    ...a,
+    meta: {
+      ...a.meta,
+      id: nextId,
+      name: a.meta.name && a.meta.name !== a.meta.id ? a.meta.name : b.meta.name || nextId,
+      poster,
+      background: a.meta.background ?? b.meta.background,
+      releaseInfo: a.meta.releaseInfo ?? b.meta.releaseInfo,
+    },
+    date: maxTs(a.date, b.date),
+    stremioId: a.stremioId ?? b.stremioId,
+    ...(stremioIds.length > 0 ? { stremioIds } : {}),
+    season: bNewer ? (b.season ?? a.season) : (a.season ?? b.season),
+    episode: bNewer ? (b.episode ?? a.episode) : (a.episode ?? b.episode),
+    progress: bNewer ? b.progress : a.progress,
+    watched: a.watched || b.watched,
+    durationMs: bNewer ? b.durationMs : a.durationMs,
+    timeOffsetMs: bNewer ? b.timeOffsetMs : a.timeOffsetMs,
+    watchedAt: maxTs(a.watchedAt, b.watchedAt),
+    item: bNewer ? (b.item ?? a.item) : (a.item ?? b.item),
+  };
+}
+
 export function mergeHistory(
   stremio: LibraryItem[],
   trakt: HistoryItem[],
@@ -99,6 +144,35 @@ export function mergeHistory(
 ): HistoryEntry[] {
   const out = new Map<string, HistoryEntry>();
   const slotByAlias = new Map<string, string>();
+
+  const collapseSlots = (
+    aliases: Iterable<string>,
+    preferAnimeNative = false,
+  ): string | undefined => {
+    const matched = new Set<string>();
+    for (const a of aliases) {
+      const s = slotByAlias.get(a);
+      if (s !== undefined) matched.add(s);
+    }
+    if (matched.size === 0) return undefined;
+    const primarySlot = matched.values().next().value!;
+    if (matched.size > 1) {
+      let combined = out.get(primarySlot);
+      for (const s of matched) {
+        if (s === primarySlot) continue;
+        const other = out.get(s);
+        if (other) {
+          combined = combined ? combineHistorySlots(combined, other, preferAnimeNative) : other;
+          out.delete(s);
+        }
+      }
+      if (combined) out.set(primarySlot, combined);
+      for (const [alias, prevSlot] of slotByAlias) {
+        if (matched.has(prevSlot)) slotByAlias.set(alias, primarySlot);
+      }
+    }
+    return primarySlot;
+  };
 
   for (const item of stremio) {
     const dur = item.state?.duration ?? 0;
@@ -117,9 +191,7 @@ export function mergeHistory(
     const itemCanonical = identity.canonicalId || item._id;
     const cleanItemPoster = pickPreferredPoster(identity.cleanPoster, item.poster, itemCanonical);
 
-    const matchedSlot = identity.aliases
-      .map((a) => slotByAlias.get(a))
-      .find((s) => s !== undefined);
+    const matchedSlot = collapseSlots(identity.aliases);
     if (matchedSlot) {
       const existing = out.get(matchedSlot);
       if (existing) {
@@ -198,9 +270,9 @@ export function mergeHistory(
     const aliases = Array.from(
       new Set([...identity.aliases, ...(id ? [id] : []), ...(tmdbKey ? [tmdbKey] : [])]),
     );
-    const existingSlot = aliases.map((a) => slotByAlias.get(a)).find((s) => s !== undefined);
-    if (existingSlot || out.has(primary)) {
-      const slot = existingSlot ?? primary;
+    const existingSlot = collapseSlots(aliases) ?? (out.has(primary) ? primary : undefined);
+    if (existingSlot) {
+      const slot = existingSlot;
       const existing = out.get(slot);
       if (existing) {
         const canonicalId = preferCanonicalId(
@@ -250,7 +322,7 @@ export function mergeHistory(
     const expandedAliases = Array.from(
       new Set([...aliases, ...aliases.map((a) => normalizeMediaId(a, mediaType)).filter(Boolean)]),
     );
-    const matchedSlot = expandedAliases.map((a) => slotByAlias.get(a)).find((s) => s !== undefined);
+    const matchedSlot = collapseSlots(expandedAliases, preferAnimeNative);
     if (matchedSlot) {
       const existing = out.get(matchedSlot);
       if (existing) {

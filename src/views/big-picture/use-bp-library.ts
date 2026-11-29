@@ -45,7 +45,9 @@ import { useCustomLists } from "@/lib/custom-lists";
 import { useMediaFavorites } from "@/lib/media-favorites";
 import { useCharacterFavorites } from "@/lib/character-favorites";
 import { useMangaFavorites } from "@/lib/manga-favorites";
+import type { LibraryMediaKind } from "@/lib/library-id";
 import { parseTs, sortedGroups, type SortKey } from "@/views/library/shared";
+import { useLibraryIdBridge } from "@/views/library/use-library-id-bridge";
 import { filterLibrary, mergeWatchlist } from "@/views/library/watchlist-tab";
 import { filterHistory, historyItemsToDated, mergeHistory } from "@/views/library/history-merge";
 import { buildWatchingBuckets } from "@/views/library/watching-merge";
@@ -405,6 +407,30 @@ export function useBpLibraryFeed(
     [stremio.items, hideAnime],
   );
 
+  const bridgeCandidates = useMemo(
+    () =>
+      stremioTab
+        ? [
+            ...keep.map((i) => ({
+              id: i._id,
+              type: (i.type === "movie" ? "movie" : "series") as LibraryMediaKind,
+            })),
+            ...saved.map((e) => ({
+              id: e.id,
+              type: (e.type === "movie" ? "movie" : "series") as LibraryMediaKind,
+            })),
+            ...(tab === "watching"
+              ? [
+                  ...localCw.map((c) => ({ id: c.id, type: "series" as LibraryMediaKind })),
+                  ...manualItems.map((m) => ({ id: m._id, type: "series" as LibraryMediaKind })),
+                ]
+              : []),
+          ]
+        : [],
+    [stremioTab, tab, keep, saved, localCw, manualItems],
+  );
+  const idBridge = useLibraryIdBridge(bridgeCandidates, simkl.cache, settings.tmdbKey);
+
   const feed = useMemo<BpLibFeed>(() => {
     const isAnimeId = (id: string) => /^(kitsu|mal|anilist|anidb):/.test(id);
     const simklLibrary = hideAnime
@@ -423,6 +449,7 @@ export function useBpLibraryFeed(
         filterLibrary(keep, settings.libraryBookmarkedOnly, tab),
         trakt.watchlist,
         tab === "library" ? simklLibrary : simklWatchlist,
+        idBridge,
       );
       return {
         entries: merged.map((m) => ({ key: m.key, meta: m.meta, date: m.date })),
@@ -436,7 +463,7 @@ export function useBpLibraryFeed(
         ? localCw.filter((cw) => !cw.isAnime && !isAnimeId(cw.id))
         : localCw;
       const filteredManual = hideAnime ? manualItems.filter((m) => !isAnimeCwItem(m)) : manualItems;
-      const buckets = buildWatchingBuckets(simkl.cache, keep, filteredCw, filteredManual);
+      const buckets = buildWatchingBuckets(simkl.cache, keep, filteredCw, filteredManual, idBridge);
       const filterBucket = (items: typeof buckets.unwatched) =>
         hideAnime
           ? items.filter((m) => {
@@ -469,7 +496,7 @@ export function useBpLibraryFeed(
     }
 
     if (tab === "history") {
-      const merged = mergeHistory(filterHistory(keep), trakt.history, simklHistory);
+      const merged = mergeHistory(filterHistory(keep), trakt.history, simklHistory, idBridge);
       return {
         entries: merged.map((e) => ({ key: e.key, meta: e.meta, date: e.date, item: e.item })),
         status: worst(worst(stremio.status, trakt.status), simkl.status),
@@ -567,6 +594,7 @@ export function useBpLibraryFeed(
     hideAnime,
     stremio.status,
     settings.libraryBookmarkedOnly,
+    idBridge,
   ]);
 
   return { ...feed, refresh, signedIn: stremio.signedIn || trakt.connected || simkl.connected };

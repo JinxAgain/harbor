@@ -790,10 +790,13 @@ export function DetailView({
     if (candidates.length === 0) return;
     let cancelled = false;
     void (async () => {
+      const expectedKind = narrowMediaType(meta.type);
       for (const cid of candidates) {
         const item = await libraryGetOne(authKey, cid).catch(() => null);
         if (cancelled) return;
         if (item) {
+          const itemKind = item.type === "movie" ? "movie" : "series";
+          if (cid.startsWith("tmdb:") && itemKind !== expectedKind) continue;
           setLibraryItem(item);
           return;
         }
@@ -802,7 +805,7 @@ export function DetailView({
     return () => {
       cancelled = true;
     };
-  }, [authKey, meta.id, detail?.imdbId]);
+  }, [authKey, meta.id, meta.type, detail?.id, detail?.imdbId]);
 
   const [stremioWatched, setStremioWatched] = useState<Set<string>>(new Set());
   useEffect(() => {
@@ -869,8 +872,7 @@ export function DetailView({
     const isStandardResolvable = /^(tt\d|tmdb:|tvdb:|kitsu:|mal:|anilist:|anidb:)/.test(
       lookupBase.id,
     );
-    const unknownSettledForMeta =
-      unknownMetaState.id === meta.id && unknownMetaState.settled;
+    const unknownSettledForMeta = unknownMetaState.id === meta.id && unknownMetaState.settled;
     if (
       !isStandardResolvable &&
       !resolvedAddonImdb &&
@@ -1320,7 +1322,8 @@ export function DetailView({
       isSimklMovieCompleted(meta.id, detail?.imdbId));
   const markThisMovieWatched = () => {
     const tmdb =
-      (meta.id.match(/^tmdb:(?:(?:movie|tv|series):)?(\d+)$/i)?.[1] ?? null) ??
+      meta.id.match(/^tmdb:(?:(?:movie|tv|series):)?(\d+)$/i)?.[1] ??
+      null ??
       (detail?.kind === "movie" ? detail.id : null);
     if (watchedMark) {
       setLibraryItem((prev) =>

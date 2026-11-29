@@ -407,13 +407,11 @@ export function WatchlistTab({
       const e = all.find((x) => x.id === localId);
       if (!e) return;
       guardSeq.current += 1;
-      const closure = filmClosure(
-        e.imdbId ? [e.id, e.imdbId] : [e.id],
-        all,
-        trakt,
-        simkl,
-        e.type,
+      const resolved = resolveLibraryIdentity(e.id, e.type, idBridge);
+      const seedIds = Array.from(
+        new Set([...resolved.aliases, e.id, ...(e.imdbId ? [e.imdbId] : [])]),
       );
+      const closure = filmClosure(seedIds, all, trakt, simkl, e.type);
       evictWatchlistAggregate(closure);
       setLocalEntries((prev) => prev.filter((x) => !closure.has(x.id)));
       setStremio((prev) =>
@@ -426,15 +424,16 @@ export function WatchlistTab({
         }),
       );
       setSimkl((prev) => prev.filter((s) => !simklItemAliases(s).some((k) => closure.has(k))));
+      const imdbId = e.imdbId ?? resolved.aliases.find((a) => /^tt\d+$/.test(a)) ?? null;
       toggleWatchlist({
-        id: e.id,
+        id: resolved.canonicalId || e.id,
         type: e.type,
         name: e.name,
         poster: e.poster,
-        imdbId: e.imdbId ?? null,
+        imdbId,
       });
     },
-    [trakt, simkl],
+    [trakt, simkl, idBridge],
   );
 
   const [type, setType] = useState<TypeKey>("all");
@@ -775,11 +774,11 @@ export function mergeWatchlist(
       seenIds.add(entry.meta.id);
       return true;
     }
-    // Same type+name+year: prefer the canonical (IMDb tt) id, but only when the
-    // year matches — a tt id must never evict a different-year title.
+    // Same type+name+year: merge entries without losing localId, stremioIds, poster, or
+    // newer timestamps, unless two distinct IMDb tt IDs collide.
     const existingTt = existing.meta.id.startsWith("tt");
     const incomingTt = entry.meta.id.startsWith("tt");
-    if (year !== null && incomingTt && !existingTt) {
+    if (year !== null && !(existingTt && incomingTt && existing.meta.id !== entry.meta.id)) {
       byKey.set(key, combineWatchlistEntries(existing, entry, preferAnimeNative));
       seenIds.add(entry.meta.id);
       return true;

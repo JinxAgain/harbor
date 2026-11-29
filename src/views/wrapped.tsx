@@ -48,14 +48,12 @@ export function WrappedView({ active }: { active: boolean }) {
             ? aggregateWrapped(events, source, null)
             : yearStats;
         if (cancelled) return;
-        if (resolved.source !== "empty") {
-          loadedKeyRef.current = loadKey;
-        }
         setStats(resolved);
         if (resolved.source !== "empty" && resolved.topTitles.length > 0) {
           void enrichTopTitles(resolved.topTitles, settings.tmdbKey).then(
             ({ genres, posters, actors }) => {
               if (cancelled) return;
+              loadedKeyRef.current = loadKey;
               setStats((prev) =>
                 prev
                   ? {
@@ -68,6 +66,8 @@ export function WrappedView({ active }: { active: boolean }) {
               );
             },
           );
+        } else if (resolved.source !== "empty") {
+          loadedKeyRef.current = loadKey;
         }
       } catch {
         if (!cancelled) setStats(null);

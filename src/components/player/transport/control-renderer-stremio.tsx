@@ -87,6 +87,12 @@ export type StremioRenderCtx = {
   onCycleTimeFormat?: () => void;
   volumeStyle?: VolumeStyle;
   fullscreen?: boolean;
+  isHdrOverlay?: boolean;
+  maximized?: boolean;
+  onWindowMinimize?: () => void;
+  onWindowMaximize?: () => void;
+  onWindowExitFullscreen?: () => void;
+  onWindowClose?: () => void;
   title?: string;
   subtitle?: string;
   resolution?: string | null;
@@ -511,7 +517,17 @@ export function RenderedStremioControl({
         </Tooltip>
       );
     case "window-controls":
-      return <WindowControlButtons t={tr} />;
+      return (
+        <WindowControlButtons
+          t={tr}
+          fullscreen={ctx.fullscreen}
+          maximized={ctx.maximized}
+          onMinimize={ctx.onWindowMinimize}
+          onMaximize={ctx.onWindowMaximize}
+          onExitFullscreen={ctx.onWindowExitFullscreen}
+          onClose={ctx.onWindowClose}
+        />
+      );
     default:
       return null;
   }

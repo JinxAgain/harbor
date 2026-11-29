@@ -63,6 +63,7 @@ export function HistoryTab({ scrollRef }: { scrollRef?: RefObject<HTMLElement | 
   useEffect(() => {
     if (!authKey) {
       setStremio([]);
+      setStremioLoading(false);
       return;
     }
     let cancelled = false;

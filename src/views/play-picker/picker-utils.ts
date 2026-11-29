@@ -19,8 +19,20 @@ import {
   isPromoCard,
 } from "@/lib/streams/cached";
 import type { PlayEpisode } from "@/lib/view";
+import { engineP2pEligible } from "@/lib/torrent/stremio-stream";
 import { parseKitsuId } from "@/lib/providers/kitsu";
 import { splitFranchiseDisplaySeason } from "@/lib/streams/anime-identity-core";
+
+export function canAutoAttemptUncachedStream(
+  s: ScoredStream,
+  opts: { hasDebrids: boolean; p2pAutoConsent: boolean },
+): boolean {
+  return (
+    Boolean(s.url) ||
+    (Boolean(s.infoHash) &&
+      ((opts.hasDebrids && !hasUncachedMarker(s)) || (opts.p2pAutoConsent && engineP2pEligible(s))))
+  );
+}
 
 export async function cinemetaImdbFallback(
   name: string,

@@ -113,6 +113,12 @@ import { PlayerInteractionLockControls } from "@/components/player/player-intera
 import { usePlayerInteractionLock } from "./player/hooks/use-player-interaction-lock";
 import { isNextAired } from "@/lib/cw-resurface";
 import { exitAnyFullscreen } from "@/lib/fullscreen-state";
+import {
+  close as closeMainWindow,
+  minimize as minimizeMainWindow,
+  toggleMaximize as toggleMainMaximize,
+  useMaximized,
+} from "@/lib/window";
 
 let hdrFallbackNoticeShown = false;
 
@@ -198,6 +204,7 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
   const bridgeRef = useRef<PlayerBridge | null>(null);
   const selfFrameReadyRef = useRef(false);
   const { fullscreen, toggleFullscreen } = useFullscreen();
+  const maximized = useMaximized();
   const { snap, engine, bridgeReady, bridgeKey, embedActive, svpActive } = usePlayerBridge({
     bridgeRef,
     videoMountRef,
@@ -775,22 +782,19 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
     reason: "manual",
   });
   const speedIndicatorTimerRef = useRef<number | null>(null);
-  const showSpeedFeedback = useCallback(
-    (rate: number, reason: SpeedFeedbackReason = "manual") => {
-      if (speedIndicatorTimerRef.current != null) {
-        window.clearTimeout(speedIndicatorTimerRef.current);
-      }
-      setSpeedIndicator({ visible: true, rate, reason });
-      speedIndicatorTimerRef.current = window.setTimeout(
-        () => {
-          setSpeedIndicator((current) => ({ ...current, visible: false }));
-          speedIndicatorTimerRef.current = null;
-        },
-        reason === "sync-slowdown" ? 2400 : 1500,
-      );
-    },
-    [],
-  );
+  const showSpeedFeedback = useCallback((rate: number, reason: SpeedFeedbackReason = "manual") => {
+    if (speedIndicatorTimerRef.current != null) {
+      window.clearTimeout(speedIndicatorTimerRef.current);
+    }
+    setSpeedIndicator({ visible: true, rate, reason });
+    speedIndicatorTimerRef.current = window.setTimeout(
+      () => {
+        setSpeedIndicator((current) => ({ ...current, visible: false }));
+        speedIndicatorTimerRef.current = null;
+      },
+      reason === "sync-slowdown" ? 2400 : 1500,
+    );
+  }, []);
   useEffect(() => {
     return () => {
       if (speedIndicatorTimerRef.current != null) {
@@ -1780,6 +1784,8 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
           engine,
           visible: showChrome,
           fullscreen,
+          maximized,
+          speedIndicator,
           resolvedImdbId,
           tmdbKey: settings.tmdbKey ?? null,
           canChangeEpisode,
@@ -1795,6 +1801,15 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
         handlers={{
           playPause: playPauseToggle,
           fullscreen: toggleFullscreen,
+          windowMinimize: () => {
+            void minimizeMainWindow();
+          },
+          windowMaximize: () => {
+            void toggleMainMaximize();
+          },
+          windowClose: () => {
+            void closeMainWindow();
+          },
           seek: seekTo,
           seekStep,
           rememberSub: rememberSubChoice,

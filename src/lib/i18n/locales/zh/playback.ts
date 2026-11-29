@@ -1168,6 +1168,15 @@ const playback: Record<string, string> = {
     "服务器接受了请求，但在发送视频数据前关闭了连接。请重试或更换其他来源。",
   "Empty stream": "空数据流",
   "via {host}": "经由 {host}",
+  "Match previous episode's format first": "优先匹配上一集的动态范围格式",
+  "Prefer the same dynamic range (SDR, HDR, or Dolby Vision) you just watched before using the priority order below.":
+    "在应用下方的优先级顺序前，优先选择与上一集相同的动态范围格式（SDR、HDR 或杜比视界）。",
+  "Dynamic range priority": "动态范围优先级",
+  "When matching the same release group and resolution, pick SDR, HDR, or Dolby Vision in this order. Hybrid DV+HDR10 streams rank ahead of pure DV whenever HDR is placed above DV.":
+    "在匹配相同发布组与分辨率时，按此顺序选择 SDR、HDR 或杜比视界。当 HDR 排在杜比视界之前时，DV+HDR10 混合源会优先于纯杜比视界源。",
+  "HDR (HDR10 / HDR10+ / HLG)": "HDR（HDR10 / HDR10+ / HLG）",
+  "Dolby Vision": "杜比视界",
+  SDR: "SDR",
 };
 
 export default playback;

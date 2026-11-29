@@ -45,6 +45,7 @@ export {
 
 let lastProfileId: string = activeProfileId();
 let lastSessionUsername: string | null | undefined = getSession()?.username;
+let lastSessionToken: string | undefined = getSession()?.accessToken;
 subscribeSession(() => {
   const currentProfile = activeProfileId();
   const current = getSession();
@@ -53,16 +54,18 @@ subscribeSession(() => {
     // TrackerProfileBridge; never delete the newly active profile's IndexedDB cache.
     lastProfileId = currentProfile;
     lastSessionUsername = current?.username;
+    lastSessionToken = current?.accessToken;
     return;
   }
-  if (
-    !current ||
-    (lastSessionUsername && current.username && current.username !== lastSessionUsername)
-  ) {
+  const accountChanged =
+    (lastSessionUsername && current?.username && current.username !== lastSessionUsername) ||
+    (lastSessionToken && current?.accessToken && current.accessToken !== lastSessionToken);
+  if (!current || accountChanged) {
     resetSyncState();
     clearLocalCache();
   }
   lastSessionUsername = current?.username;
+  lastSessionToken = current?.accessToken;
 });
 
 subscribeActivitiesMutation((mutation) => {

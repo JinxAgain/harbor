@@ -56,6 +56,7 @@ import { PickerEmptyLadder } from "./play-picker/picker-empty-ladder";
 import { NoSourcesConfiguredModal } from "./play-picker/no-sources-modal";
 import {
   addonFailureLabel,
+  canAutoAttemptUncachedStream,
   debridBanner,
   isExplicitlyUncached,
   isEngineWarmingError,
@@ -472,7 +473,8 @@ export function PlayPicker({
     ],
   );
 
-  const seasonLock = settings.seasonSourceLock && (meta.type === "series" || isAnimeMetaId);
+  const seasonLock =
+    settings.seasonSourceLock && (meta.type === "series" || meta.type === "anime" || isAnimeMetaId);
   const seasonLockEntry = useMemo(() => {
     if (!seasonLock) return null;
     const seasonKeyVal = isAnimeMetaId ? null : (episode?.season ?? null);
@@ -501,7 +503,9 @@ export function PlayPicker({
   const lastSeriesSource = useMemo(
     () =>
       seasonLockEntry ??
-      (settings.keepSourceNextEpisode && !!autoPlay && (meta.type === "series" || isAnimeMetaId)
+      (settings.keepSourceNextEpisode &&
+      !!autoPlay &&
+      (meta.type === "series" || meta.type === "anime" || isAnimeMetaId)
         ? readLastSeriesPlayback(meta.id, {
             altIds: [imdbId, episode?.sourceMetaId],
             title: meta.name,
@@ -532,7 +536,8 @@ export function PlayPicker({
   const kidProfile = useActiveKid();
   const p2pAutoConsent = settings.p2pAutoConsent || !!kidProfile;
   const canAttemptUncachedSameSource = useCallback(
-    (s: ScoredStream) => Boolean(s.url) || debrids.length > 0 || p2pAutoConsent,
+    (s: ScoredStream) =>
+      canAutoAttemptUncachedStream(s, { hasDebrids: debrids.length > 0, p2pAutoConsent }),
     [debrids.length, p2pAutoConsent],
   );
   const autoCandidates = useAutoCandidates({
@@ -723,6 +728,7 @@ export function PlayPicker({
     autoFiredRef,
     setAutoAttemptIdx,
     setAutoExhausted,
+    setAutoCancelled,
     setFailedStreams,
     setResolveError,
     setResolving,
@@ -857,7 +863,7 @@ export function PlayPicker({
         sameSourceSelection.bestUncached != null &&
         canAttemptUncachedSameSource(sameSourceSelection.bestUncached) &&
         !preferredSourceAddonPending(lastSeriesSource, false, pipelineDone, addonQuorum)),
-    preferredSourceStream: sameSourceMatch,
+    preferredSourceStream: sameSourceSelection.best,
     allowUncachedPreferredSource: allowUncachedSameSource,
     hasDebrids: debrids.length > 0,
     seasonLockOnly:

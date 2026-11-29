@@ -109,7 +109,7 @@ export function SimklProvider({ children }: { children: ReactNode }) {
     void Promise.all([flushPendingWatches().catch(() => {}), hydrateLocalCache().catch(() => null)])
       .then(() => {
         if (!cancelled && getSession() === session) {
-          return syncWatchlistCache();
+          return syncWatchlistCache({ cooldownMs: 20_000 });
         }
       })
       .catch(() => {});
@@ -120,7 +120,7 @@ export function SimklProvider({ children }: { children: ReactNode }) {
       const now = Date.now();
       if (now - lastBgSyncRef.current < FOCUS_SYNC_MIN_GAP_MS) return;
       lastBgSyncRef.current = now;
-      void syncWatchlistCache().catch(() => {});
+      void syncWatchlistCache({ cooldownMs: 20_000 }).catch(() => {});
     };
 
     if (typeof window !== "undefined") {

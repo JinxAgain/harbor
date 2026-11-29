@@ -441,7 +441,7 @@ export const PlayerOverlayLayers = memo(function PlayerOverlayLayers(p: PlayerOv
         />
       )}
 
-      {!p.loaderActive && p.syncMode !== "idle" && (
+      {!p.loaderActive && !p.pipMode && p.syncMode !== "idle" && (
         <TextSyncOverlay
           api={p.syncApi}
           playing={p.snap.status === "playing"}

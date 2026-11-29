@@ -232,7 +232,8 @@ export function useBpStreams(params: {
 
   const seasonLockEntry = useMemo(
     () =>
-      settings.seasonSourceLock && (meta.type === "series" || isAnimeMetaId)
+      settings.seasonSourceLock &&
+      (meta.type === "series" || meta.type === "anime" || isAnimeMetaId)
         ? (readSeasonLock(meta.id, isAnimeMetaId ? null : (episode?.season ?? null)) ??
           (resolvedImdb.id
             ? readSeasonLock(resolvedImdb.id, isAnimeMetaId ? null : (episode?.season ?? null))
@@ -251,7 +252,9 @@ export function useBpStreams(params: {
   const sourceEntry = useMemo(
     () =>
       seasonLockEntry ??
-      (settings.keepSourceNextEpisode && !!autoPlay && (meta.type === "series" || isAnimeMetaId)
+      (settings.keepSourceNextEpisode &&
+      !!autoPlay &&
+      (meta.type === "series" || meta.type === "anime" || isAnimeMetaId)
         ? readLastSeriesPlayback(meta.id, {
             altIds: [resolvedImdb.id, episode?.sourceMetaId],
             title: meta.name,
@@ -353,7 +356,7 @@ export function useBpStreams(params: {
   });
 
   const localFiles = useMemo(() => {
-    const m = meta.id.match(/^tmdb:(?:movie|tv):(\d+)$/);
+    const m = meta.id.match(/^tmdb:(?:(?:movie|tv|series):)?(\d+)$/i);
     const tmdbId = m ? parseInt(m[1], 10) : null;
     if (tmdbId == null && !resolvedImdb.id) return [];
     return episode
@@ -371,7 +374,7 @@ export function useBpStreams(params: {
   useEffect(() => {
     let cancelled = false;
     setHomeServersLoaded(false);
-    const match = meta.id.match(/^tmdb:(?:movie|tv):(\d+)$/);
+    const match = meta.id.match(/^tmdb:(?:(?:movie|tv|series):)?(\d+)$/i);
     const identity = {
       tmdbId: match ? Number(match[1]) : undefined,
       imdbId: resolvedImdb.id ?? (meta.id.startsWith("tt") ? meta.id : undefined),

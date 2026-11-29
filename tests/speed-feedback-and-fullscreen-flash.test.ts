@@ -63,4 +63,54 @@ test("Windows maximized-to-fullscreen disables DWM transitions and avoids shrink
   assert.match(fullscreenRs, /work_placement_for_rect/);
   assert.match(fullscreenRs, /restore_normal_placement/);
   assert.match(fullscreenRs, /snap_to_monitor/);
+  assert.match(fullscreenRs, /MonitorFromRect/);
+});
+
+test("audit regressions: exitAnyFullscreen invokes window_fullscreen_exit and HDR overlay omits drag region", async () => {
+  const ts = (await import("typescript")).default;
+  const fsStateSrc = read("src/lib/fullscreen-state.ts");
+  const invoked: Array<{ cmd: string; args: unknown }> = [];
+  const code = ts.transpileModule(fsStateSrc, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const mod = { exports: {} as any };
+  new Function("require", "module", "exports", "window", "document", code)(
+    (id: string) => {
+      if (id === "@/lib/settings/load") {
+        return { loadStoredSettings: () => ({ fullscreenRestorePosition: true }) };
+      }
+      if (id === "@tauri-apps/api/window") {
+        return {
+          getCurrentWindow: () => ({
+            isFullscreen: async () => true,
+            setFullscreen: async () => {
+              throw new Error("should not bypass window_fullscreen_exit");
+            },
+          }),
+        };
+      }
+      if (id === "@tauri-apps/api/core") {
+        return {
+          invoke: async (cmd: string, args: unknown) => {
+            invoked.push({ cmd, args });
+          },
+        };
+      }
+      return {};
+    },
+    mod,
+    mod.exports,
+    { __TAURI_INTERNALS__: {} },
+    { fullscreenElement: null },
+  );
+  await mod.exports.exitAnyFullscreen();
+  assert.deepEqual(invoked, [{ cmd: "window_fullscreen_exit", args: { restorePosition: true } }]);
+
+  const hdrOverlaySrc = read("src/views/hdr-overlay-app.tsx");
+  const transportSrc = read("src/components/player/transport.tsx");
+  const stremioSrc = read("src/components/player/transport-stremio.tsx");
+  assert.match(hdrOverlaySrc, /isHdrOverlay/);
+  assert.match(hdrOverlaySrc, /<SpeedIndicator state=\{payload\.speedIndicator\}/);
+  assert.match(transportSrc, /fullscreen \|\| isHdrOverlay \? undefined : ""/);
+  assert.match(stremioSrc, /fullscreen \|\| isHdrOverlay \? undefined : ""/);
 });

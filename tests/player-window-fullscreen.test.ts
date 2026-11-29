@@ -23,12 +23,12 @@ test("the player window maximize button always maximizes or exits fullscreen rat
     windowControlsSource,
     /import \{ close, minimize, toggleMaximize, useMaximized \} from "@\/lib\/window";/,
   );
-  assert.match(windowControlsSource, /const fullscreen = useWindowFullscreen\(\);/);
-  assert.match(windowControlsSource, /const maximized = useMaximized\(\);/);
-  assert.match(
-    windowControlsSource,
-    /onClick=\{\(\) => void \(fullscreen \? exitWindowFullscreen\(\) : toggleMaximize\(\)\)\}/,
-  );
+  assert.match(windowControlsSource, /const localFullscreen = useWindowFullscreen\(\);/);
+  assert.match(windowControlsSource, /const localMaximized = useMaximized\(\);/);
+  assert.match(windowControlsSource, /const fullscreen = fullscreenProp \?\? localFullscreen;/);
+  assert.match(windowControlsSource, /const maximized = maximizedProp \?\? localMaximized;/);
+  assert.match(windowControlsSource, /else void exitWindowFullscreen\(\);/);
+  assert.match(windowControlsSource, /else void toggleMaximize\(\);/);
   assert.doesNotMatch(windowControlsSource, /toggleWindowFullscreen/);
   assert.match(windowControlsSource, /t\("chrome\.restore"\)/);
   assert.match(windowControlsSource, /t\("chrome\.maximize"\)/);

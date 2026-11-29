@@ -53,13 +53,16 @@ function normalizeTmdbLookupId(metaId?: string, type?: "movie" | "series"): stri
   return metaId;
 }
 
-export function tmdbImdbCached(metaId?: string, type?: "movie" | "series"): string | null | undefined {
+export function tmdbImdbCached(
+  metaId?: string,
+  type?: "movie" | "series",
+): string | null | undefined {
   const norm = normalizeTmdbLookupId(metaId, type);
   if (!norm) return undefined;
   if (norm.startsWith("tt")) return norm;
   if (!norm.startsWith("tmdb:")) return undefined;
   loadImdbCache();
-  return imdbCache.has(norm) ? imdbCache.get(norm) ?? null : undefined;
+  return imdbCache.has(norm) ? (imdbCache.get(norm) ?? null) : undefined;
 }
 
 export function subscribeTmdbImdb(metaId: string, fn: () => void): () => void {
@@ -78,7 +81,10 @@ export function subscribeTmdbImdb(metaId: string, fn: () => void): () => void {
   };
 }
 
-export function useTmdbImdbId(metaId?: string, type?: "movie" | "series"): string | null | undefined {
+export function useTmdbImdbId(
+  metaId?: string,
+  type?: "movie" | "series",
+): string | null | undefined {
   const norm = normalizeTmdbLookupId(metaId, type);
   const [v, setV] = useState<string | null | undefined>(() => tmdbImdbCached(norm, type));
   useEffect(() => {
@@ -157,7 +163,7 @@ function notifyTmdb(imdbId: string) {
 export function tmdbFromImdbCached(imdbId?: string): string | null | undefined {
   if (!imdbId || !imdbId.startsWith("tt")) return undefined;
   loadTmdbCache();
-  return tmdbCache.has(imdbId) ? tmdbCache.get(imdbId) ?? null : undefined;
+  return tmdbCache.has(imdbId) ? (tmdbCache.get(imdbId) ?? null) : undefined;
 }
 
 export function subscribeImdbTmdb(imdbId: string, fn: () => void): () => void {
@@ -199,8 +205,10 @@ export async function tmdbIdFromImdb(
       movie_results?: { id: number }[];
       tv_results?: { id: number }[];
     }>(key, `find/${imdbId}`, { external_source: "imdb_id" });
-    const movie = data?.movie_results?.[0]?.id;
-    const tv = data?.tv_results?.[0]?.id;
+    // Do not cache transient network/HTTP errors (`data == null`) as permanent misses.
+    if (!data) return null;
+    const movie = data.movie_results?.[0]?.id;
+    const tv = data.tv_results?.[0]?.id;
     let resolved: string | null = null;
     if (type === "series" && tv) resolved = `tmdb:tv:${tv}`;
     else if (type === "movie" && movie) resolved = `tmdb:movie:${movie}`;
@@ -339,13 +347,22 @@ export async function tmdbResolveTvdb(
     else if (kind === "series" && tv) tmdbId = `tmdb:tv:${tv}`;
 
     let resolved: TvdbResolution | null = null;
+    let imdbTransientMiss = false;
     if (tmdbId) {
       const imdbId = await tmdbImdbId(key, tmdbId).catch(() => null);
       resolved = { tmdbId, imdbId };
+      if (
+        imdbId == null &&
+        tmdbImdbCached(tmdbId, kind === "movie" ? "movie" : "series") === undefined
+      ) {
+        imdbTransientMiss = true;
+      }
     }
-    lruSet(tvdbCache, norm, resolved, TVDB_CACHE_MAX);
-    persistTvdbSoon();
-    notifyTvdb(norm);
+    if (!imdbTransientMiss) {
+      lruSet(tvdbCache, norm, resolved, TVDB_CACHE_MAX);
+      persistTvdbSoon();
+      notifyTvdb(norm);
+    }
     return resolved;
   })().finally(() => inflightTvdb.delete(norm));
   inflightTvdb.set(norm, p);

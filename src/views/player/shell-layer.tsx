@@ -68,6 +68,12 @@ export const ShellLayer = memo(function ShellLayer({
   onSpeedFeedback,
   onVolumeFeedback,
   homeServerQualityControl,
+  isHdrOverlay,
+  maximized,
+  onWindowMinimize,
+  onWindowMaximize,
+  onWindowExitFullscreen,
+  onWindowClose,
 }: {
   shellId: string;
   shellSnap: PlayerSnapshot;
@@ -128,6 +134,12 @@ export const ShellLayer = memo(function ShellLayer({
   onSpeedFeedback?: (rate: number, reason?: SpeedFeedbackReason) => void;
   onVolumeFeedback?: (volume: number, muted: boolean) => void;
   homeServerQualityControl?: PlayerShellProps["homeServerQualityControl"];
+  isHdrOverlay?: boolean;
+  maximized?: boolean;
+  onWindowMinimize?: () => void;
+  onWindowMaximize?: () => void;
+  onWindowExitFullscreen?: () => void;
+  onWindowClose?: () => void;
 }) {
   const ActiveShell = getPlayerShell(shellId).Component;
   return (
@@ -250,6 +262,12 @@ export const ShellLayer = memo(function ShellLayer({
       onOpenDvr={onOpenDvr}
       sleep={sleep}
       homeServerQualityControl={homeServerQualityControl}
+      isHdrOverlay={isHdrOverlay}
+      maximized={maximized}
+      onWindowMinimize={onWindowMinimize}
+      onWindowMaximize={onWindowMaximize}
+      onWindowExitFullscreen={onWindowExitFullscreen}
+      onWindowClose={onWindowClose}
     />
   );
 });

@@ -112,6 +112,9 @@ let activeSyncPromise: Promise<SimklCache> | null = null;
 let syncSession: ReturnType<typeof getSession> = null;
 let syncProfile: string | null = null;
 let syncGeneration = 0;
+let lastActivitiesCheckAt = 0;
+let lastActivitiesCheckProfile: string | null = null;
+let lastActivitiesCheckSession: ReturnType<typeof getSession> = null;
 
 function updateSyncState(patch: Partial<SimklSyncState>): void {
   syncState = { ...syncState, ...patch };
@@ -123,6 +126,9 @@ export function resetSyncState(): void {
   activeSyncPromise = null;
   syncSession = null;
   syncProfile = null;
+  lastActivitiesCheckAt = 0;
+  lastActivitiesCheckProfile = null;
+  lastActivitiesCheckSession = null;
   syncState = {
     phase: "idle",
     syncing: false,
@@ -705,10 +711,28 @@ function isNewerIso(a: string | null | undefined, b: string | null | undefined):
   return a > b;
 }
 
-export function syncWatchlistCache(opts?: { forceFull?: boolean }): Promise<SimklCache> {
+export function syncWatchlistCache(opts?: {
+  forceFull?: boolean;
+  cooldownMs?: number;
+}): Promise<SimklCache> {
   const ownerSession = getSession();
   const ownerProfile = activeProfileId();
   const forceFull = opts?.forceFull === true;
+  const cooldownMs = opts?.cooldownMs ?? 0;
+  if (!forceFull && cooldownMs > 0 && ownerSession) {
+    const cached = getLocalCache();
+    if (
+      cached &&
+      cached.lastSync &&
+      cached.schemaVersion === SIMKL_CACHE_SCHEMA_VERSION &&
+      !isWatchingRefreshDue(cached) &&
+      lastActivitiesCheckProfile === ownerProfile &&
+      lastActivitiesCheckSession === ownerSession &&
+      Date.now() - lastActivitiesCheckAt < cooldownMs
+    ) {
+      return Promise.resolve(cached);
+    }
+  }
   if (
     !forceFull &&
     activeSyncPromise &&
@@ -763,7 +787,10 @@ export function syncWatchlistCache(opts?: { forceFull?: boolean }): Promise<Simk
       if (myGen !== syncGeneration) {
         return supersededResult();
       }
-      const saved = getLocalCache();
+      // Capture cache version before /sync/activities so local mutations made while
+      // the activities check is in flight are detected and preserved on reconciliation.
+      const beforeVersion = getSimklCacheVersion?.() ?? 0;
+      const preActivitiesSaved = getLocalCache();
       if (getSession() !== ownerSession || activeProfileId() !== ownerProfile) {
         throw new Error("SIMKL session changed");
       }
@@ -775,7 +802,11 @@ export function syncWatchlistCache(opts?: { forceFull?: boolean }): Promise<Simk
       if (getSession() !== ownerSession || activeProfileId() !== ownerProfile) {
         throw new Error("SIMKL session changed");
       }
+      lastActivitiesCheckAt = Date.now();
+      lastActivitiesCheckProfile = ownerProfile;
+      lastActivitiesCheckSession = ownerSession;
 
+      const saved = getLocalCache() ?? preActivitiesSaved;
       const canSkipDelta =
         !forceFull &&
         saved &&
@@ -784,7 +815,6 @@ export function syncWatchlistCache(opts?: { forceFull?: boolean }): Promise<Simk
         activities?.all &&
         activities.all === saved.lastSync;
 
-      const beforeVersion = getSimklCacheVersion?.() ?? 0;
       let cache: SimklCache;
       let shouldSave = !canSkipDelta;
       if (canSkipDelta && saved) {
@@ -957,13 +987,14 @@ export async function getCachedSimklData(): Promise<{
 registerSimklUnifiedBridge?.({
   getCache: () => getLocalCache(),
   getCacheVersion: () => getSimklCacheVersion?.() ?? 0,
-  syncCache: (opts) => syncWatchlistCache(opts),
+  syncCache: (opts) => syncWatchlistCache({ cooldownMs: 20_000, ...opts }),
   onAddEpisodes: (ids, season, episodes) => {
     addCachedEpisodesByTarget?.(ids as RawIds, season, episodes);
   },
 });
 
 subscribeActivitiesMutation?.((mutation) => {
+  lastActivitiesCheckAt = 0;
   if (mutation?.kind === "remove-episodes") {
     removeCachedEpisodesByTarget?.(mutation.ids as RawIds, mutation.season, mutation.episodes);
   }

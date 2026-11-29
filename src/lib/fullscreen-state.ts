@@ -157,7 +157,12 @@ export async function exitAnyFullscreen(): Promise<void> {
     try {
       const { getCurrentWindow } = await import("@tauri-apps/api/window");
       const w = getCurrentWindow();
-      if (await w.isFullscreen().catch(() => false)) await w.setFullscreen(false).catch(() => {});
+      if (await w.isFullscreen().catch(() => false)) {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("window_fullscreen_exit", {
+          restorePosition: loadStoredSettings().fullscreenRestorePosition !== false,
+        }).catch(() => w.setFullscreen(false));
+      }
     } catch {
       /* ignore */
     }

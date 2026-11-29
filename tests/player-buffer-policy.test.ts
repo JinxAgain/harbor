@@ -41,23 +41,21 @@ test("a fully downloaded local file is reported as cached immediately, not buffe
 
   const p2pBranchAt = source.indexOf("if (isP2pEngine) {");
   const localBranchAt = source.indexOf("} else if (isLocalSrc) {");
-  const genericBufferBranchAt = source.indexOf(
-    "setPlaybackDownloaded(dur > 0 ? Math.min(1, (snap.positionSec + snap.bufferedSec) / dur) : 0);",
-  );
+  const fallbackBranchAt = source.indexOf("setPlaybackDownloaded(0);", localBranchAt);
 
   assert.ok(p2pBranchAt !== -1, "playback-downloaded effect's P2P branch is missing");
   assert.ok(
     localBranchAt !== -1,
     "local-source branch is missing from the playback-downloaded effect",
   );
-  assert.ok(genericBufferBranchAt !== -1, "generic position+buffered heuristic branch is missing");
+  assert.ok(fallbackBranchAt !== -1, "fallback zero-download branch is missing");
   assert.ok(
-    p2pBranchAt < localBranchAt && localBranchAt < genericBufferBranchAt,
-    "local-source branch must be checked before the generic position+buffered heuristic, " +
-      "so an already-on-disk downloaded file isn't treated as still buffering",
+    p2pBranchAt < localBranchAt && localBranchAt < fallbackBranchAt,
+    "local-source branch must be checked before the fallback branch, " +
+      "so an already-on-disk downloaded file isn't treated as unbuffered",
   );
 
-  const localBranch = source.slice(localBranchAt, genericBufferBranchAt);
+  const localBranch = source.slice(localBranchAt, fallbackBranchAt);
   assert.match(
     localBranch,
     /setPlaybackDownloaded\(1\);/,

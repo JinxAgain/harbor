@@ -48,7 +48,9 @@ export function FloatingTop() {
           className="pointer-events-auto absolute inset-y-0 start-0 end-3 z-0"
         />
       )}
-      <div className="pointer-events-auto relative z-10 flex shrink-0 items-center gap-2">
+      <div
+        className={`${chromeHidden ? "pointer-events-none" : "pointer-events-auto"} relative z-10 flex shrink-0 items-center gap-2`}
+      >
         <button
           type="button"
           onClick={() => setView("home")}
@@ -68,7 +70,7 @@ export function FloatingTop() {
             data-harbor-glass="pill"
             onClick={onBack}
             aria-label={t("common.back")}
-            className="pointer-events-auto flex h-10 shrink-0 items-center gap-2 rounded-full border border-edge-soft bg-surface ps-2.5 pe-4 text-[13px] font-semibold text-ink-muted shadow-[0_2px_8px_-4px_rgba(15,15,18,0.16)] transition-all hover:-translate-y-px hover:border-edge hover:text-ink hover:shadow-[0_4px_12px_-4px_rgba(15,15,18,0.22)]"
+            className={`${chromeHidden ? "pointer-events-none" : "pointer-events-auto"} flex h-10 shrink-0 items-center gap-2 rounded-full border border-edge-soft bg-surface ps-2.5 pe-4 text-[13px] font-semibold text-ink-muted shadow-[0_2px_8px_-4px_rgba(15,15,18,0.16)] transition-all hover:-translate-y-px hover:border-edge hover:text-ink hover:shadow-[0_4px_12px_-4px_rgba(15,15,18,0.22)]`}
           >
             <ArrowLeft size={15} strokeWidth={2.2} className="dir-icon" />
             {t("common.back")}
@@ -77,22 +79,20 @@ export function FloatingTop() {
       </div>
 
       {/* Absolutely centered search box - remains strictly in the window center regardless of left/right widths */}
-      <div
-        className="pointer-events-none absolute inset-y-0 start-0 end-3 flex items-center justify-center px-4"
-        data-tauri-drag-region
-        onContextMenu={openEmptyMenu}
-      >
+      <div className="pointer-events-none absolute inset-y-0 start-0 end-3 flex items-center justify-center px-4">
         {!inSettings && (
           <div
             data-tauri-drag-region="false"
-            className="pointer-events-auto min-w-0 transition-[width] duration-200 ease-out w-[14rem] sm:w-[18rem] md:w-[22rem] lg:w-[26rem] xl:w-[28rem] hover:w-[16rem] sm:hover:w-[22rem] md:hover:w-[26rem] lg:hover:w-[32rem] xl:hover:w-[34rem] focus-within:w-[16rem] sm:focus-within:w-[22rem] md:focus-within:w-[26rem] lg:focus-within:w-[32rem] xl:focus-within:w-[34rem] max-w-[calc(100vw-360px)]"
+            className={`${chromeHidden ? "pointer-events-none" : "pointer-events-auto"} min-w-0 transition-[width] duration-200 ease-out w-[14rem] sm:w-[18rem] md:w-[22rem] lg:w-[26rem] xl:w-[28rem] hover:w-[16rem] sm:hover:w-[22rem] md:hover:w-[26rem] lg:hover:w-[32rem] xl:hover:w-[34rem] focus-within:w-[16rem] sm:focus-within:w-[22rem] md:focus-within:w-[26rem] lg:focus-within:w-[32rem] xl:focus-within:w-[34rem] max-w-[calc(100vw-360px)]`}
           >
             <SearchPill />
           </div>
         )}
       </div>
 
-      <div className="relative z-10 ms-auto pointer-events-auto flex shrink-0 items-center gap-1.5">
+      <div
+        className={`relative z-10 ms-auto ${chromeHidden ? "pointer-events-none" : "pointer-events-auto"} flex shrink-0 items-center gap-1.5`}
+      >
         <RecordingPill />
         <NotificationCenter />
         {!liveActive && <TogetherButton variant="ghost" popoverPlacement="below-right" />}

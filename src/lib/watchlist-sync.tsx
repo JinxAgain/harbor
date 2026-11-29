@@ -120,7 +120,7 @@ export async function refreshWatchlistAggregates(
 export function WatchlistSync() {
   const { authKey } = useAuth();
   const { isConnected: traktConnected } = useTrakt();
-  const { isConnected: simklConnected } = useSimkl();
+  const { isConnected: simklConnected, session: simklSession } = useSimkl();
 
   useEffect(() => {
     if (!authKey) {
@@ -215,7 +215,7 @@ export function WatchlistSync() {
       cancelled = true;
       unsub();
     };
-  }, [simklConnected]);
+  }, [simklConnected, simklSession]);
 
   return null;
 }

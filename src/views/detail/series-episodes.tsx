@@ -133,7 +133,7 @@ export function SeriesEpisodes({
     // Trakt answers with the whole account's history, not this show's.
     const mine = new Set<string>();
     if (imdbId) mine.add(`imdb:${imdbId}`);
-    const tmdb = /^tmdb:(\d+)/.exec(meta.id)?.[1];
+    const tmdb = /^tmdb:(?:(?:tv|series):)?(\d+)/i.exec(meta.id)?.[1];
     if (tmdb) mine.add(`tmdb:${tmdb}`);
     for (const k of traktWatched) {
       const e = k.lastIndexOf(":");

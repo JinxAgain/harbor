@@ -43,7 +43,7 @@ export function aggregateWrapped(
     } else {
       if (e.type === "anime") split.anime += 1;
       else split.series += 1;
-      hours += EPISODE_MIN / 60;
+      hours += (e.isMovie ? MOVIE_MIN : EPISODE_MIN) / 60;
     }
   }
 

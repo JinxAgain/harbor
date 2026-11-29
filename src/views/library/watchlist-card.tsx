@@ -18,10 +18,9 @@ export function WatchlistCard({ meta, onRemove }: { meta: Meta; onRemove?: () =>
   const { settings } = useSettings();
   const mediaKind = narrowMediaType(meta.type);
   const normalizedId = normalizeMediaId(meta.id, meta.type);
-  const tvdbRes = useTvdbResolved(settings.showWatchedBadge ? normalizedId : undefined, mediaKind);
+  const tvdbRes = useTvdbResolved(normalizedId, mediaKind);
   const tmdbTarget = tvdbRes?.tmdbId ?? normalizedId;
-  const resolvedImdb =
-    useTmdbImdbId(settings.showWatchedBadge ? tmdbTarget : undefined, mediaKind) ?? tvdbRes?.imdbId;
+  const resolvedImdb = useTmdbImdbId(tmdbTarget, mediaKind) ?? tvdbRes?.imdbId;
   const inList = useInWatchlist(meta.id, [
     resolvedImdb,
     normalizedId !== meta.id ? normalizedId : null,
@@ -40,6 +39,7 @@ export function WatchlistCard({ meta, onRemove }: { meta: Meta; onRemove?: () =>
   useEffect(() => {
     posterFailedOnceRef.current = false;
     setPosterFailed(false);
+    setHydrated(null);
   }, [meta.id]);
   const onPosterError = useCallback(() => {
     if (posterFailedOnceRef.current) return;
@@ -150,42 +150,45 @@ export function WatchlistCard({ meta, onRemove }: { meta: Meta; onRemove?: () =>
       className="group relative flex flex-col gap-2 text-start"
       onMouseLeave={() => setConfirm(false)}
     >
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={open}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            open();
-          }
-        }}
-        className="relative aspect-[2/3] cursor-pointer overflow-hidden rounded-xl bg-elevated shadow-[0_2px_8px_-2px_rgba(0,0,0,0.4)] outline-none ring-offset-2 ring-offset-canvas transition-transform duration-200 focus-visible:ring-2 focus-visible:ring-ink group-hover:scale-[1.02]"
-      >
-        <Poster
-          src={poster.src}
-          seed={display.id}
-          className="h-full w-full"
-          onError={() => {
-            poster.onError();
-            onPosterError();
+      <div className="relative aspect-[2/3]">
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={open}
+          onKeyDown={(e) => {
+            if (e.target !== e.currentTarget) return;
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              open();
+            }
           }}
-        />
-        {inList && (
-          <span className="absolute start-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-ink/80 text-canvas backdrop-blur-sm">
-            <Bookmark size={12} strokeWidth={2.6} fill="currentColor" />
-          </span>
-        )}
-        {settings.showWatchedBadge && (
-          <WatchStateBadge
-            badge={watchBadge}
-            className={`end-2 top-2 transition-opacity duration-200 ${
-              onRemove
-                ? `group-hover:opacity-0 group-focus-within:opacity-0 ${confirm ? "opacity-0" : ""}`
-                : ""
-            }`}
+          className="relative h-full w-full cursor-pointer overflow-hidden rounded-xl bg-elevated shadow-[0_2px_8px_-2px_rgba(0,0,0,0.4)] outline-none ring-offset-2 ring-offset-canvas transition-transform duration-200 focus-visible:ring-2 focus-visible:ring-ink group-hover:scale-[1.02]"
+        >
+          <Poster
+            src={poster.src}
+            seed={display.id}
+            className="h-full w-full"
+            onError={() => {
+              poster.onError();
+              onPosterError();
+            }}
           />
-        )}
+          {inList && (
+            <span className="absolute start-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-ink/80 text-canvas backdrop-blur-sm">
+              <Bookmark size={12} strokeWidth={2.6} fill="currentColor" />
+            </span>
+          )}
+          {settings.showWatchedBadge && (
+            <WatchStateBadge
+              badge={watchBadge}
+              className={`end-2 top-2 transition-opacity duration-200 ${
+                onRemove
+                  ? `group-hover:opacity-0 group-focus-within:opacity-0 ${confirm ? "opacity-0" : ""}`
+                  : ""
+              }`}
+            />
+          )}
+        </div>
         {onRemove && (
           <button
             type="button"

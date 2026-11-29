@@ -50,12 +50,23 @@ export function useLibraryIdBridge(
   const [resolved, setResolved] = useState<Map<string, LibraryBridgeRecord>>(() =>
     readCachedIdBridge(),
   );
+  const [batchSeq, setBatchSeq] = useState(0);
   const attemptedRef = useRef<Set<string>>(new Set());
+  const inflightRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
   const lastTmdbKeyRef = useRef<string | undefined>(tmdbKey);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   if (lastTmdbKeyRef.current !== tmdbKey) {
     lastTmdbKeyRef.current = tmdbKey;
     attemptedRef.current.clear();
+    inflightRef.current.clear();
   }
 
   const missing = useMemo(() => {
@@ -64,7 +75,9 @@ export function useLibraryIdBridge(
     for (const c of candidates) {
       const norm = normalizeMediaId(c.id, c.type);
       if (!norm || seen.has(norm)) continue;
-      if (attemptedRef.current.has(norm) || resolved.has(norm)) continue;
+      if (attemptedRef.current.has(norm) || inflightRef.current.has(norm) || resolved.has(norm)) {
+        continue;
+      }
 
       if (norm.startsWith("tmdb:")) {
         const m = norm.match(/^tmdb:(movie|tv):(\d+)$/);
@@ -85,7 +98,7 @@ export function useLibraryIdBridge(
       if (out.length >= MAX_BACKGROUND_RESOLVES) break;
     }
     return out;
-  }, [candidates, resolved, simklCache]);
+  }, [candidates, resolved, simklCache, batchSeq]);
 
   const missingRef = useRef(missing);
   missingRef.current = missing;
@@ -95,19 +108,38 @@ export function useLibraryIdBridge(
     const batch = missingRef.current;
     if (!tmdbKey || batch.length === 0) return;
     let cancelled = false;
-    for (const item of batch) attemptedRef.current.add(item.normId);
 
     void runLanes(batch, BRIDGE_CONCURRENCY, async (item) => {
-      if (cancelled) return;
-      if (item.normId.startsWith("tvdb:")) {
-        await tmdbResolveTvdb(tmdbKey, item.normId, item.type).catch(() => null);
-      } else {
-        await tmdbImdbId(tmdbKey, item.normId, item.type).catch(() => null);
+      if (
+        cancelled ||
+        attemptedRef.current.has(item.normId) ||
+        inflightRef.current.has(item.normId)
+      ) {
+        return;
+      }
+      inflightRef.current.add(item.normId);
+      try {
+        if (item.normId.startsWith("tvdb:")) {
+          await tmdbResolveTvdb(tmdbKey, item.normId, item.type).catch(() => null);
+          if (tvdbResolvedCached(item.normId, item.type) !== undefined) {
+            attemptedRef.current.add(item.normId);
+          }
+        } else {
+          await tmdbImdbId(tmdbKey, item.normId, item.type).catch(() => null);
+          if (tmdbImdbCached(item.normId, item.type) !== undefined) {
+            attemptedRef.current.add(item.normId);
+          }
+        }
+      } finally {
+        inflightRef.current.delete(item.normId);
       }
     }).then(() => {
-      if (cancelled) return;
+      if (!mountedRef.current) return;
       const next = readCachedIdBridge();
       setResolved((prev) => (bridgeMapsEqual(prev, next) ? prev : next));
+      if (!cancelled && batch.length >= MAX_BACKGROUND_RESOLVES) {
+        setBatchSeq((s) => s + 1);
+      }
     });
 
     return () => {

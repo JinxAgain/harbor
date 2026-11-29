@@ -149,7 +149,10 @@ export function pickPreferredPoster(
  */
 export function idCanonicalRank(id: string, preferAnimeNative = false): number {
   if (preferAnimeNative) {
-    if (ANIME_PREFIX_RE.test(id)) return 5;
+    if (/^kitsu:\d+$/.test(id)) return 8;
+    if (/^mal:\d+$/.test(id)) return 7;
+    if (/^anilist:\d+$/.test(id)) return 6;
+    if (/^anidb:\d+$/.test(id)) return 5;
     if (/^tt\d+$/.test(id)) return 4;
     if (/^tmdb:(movie|tv):\d+$/.test(id)) return 3;
     if (/^tvdb:(movie|series):\d+$/.test(id)) return 2;
@@ -258,9 +261,13 @@ function lookupSimklItem(
 function collectSimklAliases(item: SimklCacheItem, rawId: string, aliases: Set<string>): void {
   const isMovie = simklItemIsMovie(item);
   const ids = item.ids;
-  const isNativeAnime = item.type === "anime" && !isMovie && ANIME_PREFIX_RE.test(rawId);
+  const isAnimeSeries = item.type === "anime" && !isMovie;
+  const isNativeAnimeInput = ANIME_PREFIX_RE.test(rawId) || rawId.startsWith("simkl:");
 
-  if (!isNativeAnime && ids) {
+  // A franchise key (IMDb/TMDB/TVDB) on a non-movie anime spans all seasons in the franchise.
+  // Never link a native season input to franchise IDs, and never attach season-specific anime
+  // IDs onto a franchise input so multi-season Stremio/Trakt cards are not hijacked to one cour.
+  if (!(isAnimeSeries && isNativeAnimeInput) && ids) {
     if (ids.imdb) aliases.add(ids.imdb);
     const tmdb = validNum(ids.tmdb);
     if (tmdb) aliases.add(`tmdb:${isMovie ? "movie" : "tv"}:${tmdb}`);
@@ -269,17 +276,19 @@ function collectSimklAliases(item: SimklCacheItem, rawId: string, aliases: Set<s
       aliases.add(`tvdb:${isMovie ? "movie" : "series"}:${tvdb}`);
     }
   }
-  if (ids) {
-    const kitsu = validNum(ids.kitsu);
-    if (kitsu) aliases.add(`kitsu:${kitsu}`);
-    const mal = validNum(ids.mal);
-    if (mal) aliases.add(`mal:${mal}`);
-    const anilist = validNum(ids.anilist);
-    if (anilist) aliases.add(`anilist:${anilist}`);
-    const anidb = validNum(ids.anidb);
-    if (anidb) aliases.add(`anidb:${anidb}`);
+  if (!(isAnimeSeries && !isNativeAnimeInput)) {
+    if (ids) {
+      const kitsu = validNum(ids.kitsu);
+      if (kitsu) aliases.add(`kitsu:${kitsu}`);
+      const mal = validNum(ids.mal);
+      if (mal) aliases.add(`mal:${mal}`);
+      const anilist = validNum(ids.anilist);
+      if (anilist) aliases.add(`anilist:${anilist}`);
+      const anidb = validNum(ids.anidb);
+      if (anidb) aliases.add(`anidb:${anidb}`);
+    }
+    aliases.add(`simkl:${item.simklId}`);
   }
-  aliases.add(`simkl:${item.simklId}`);
 }
 
 /**
@@ -332,22 +341,28 @@ export function resolveLibraryIdentity(
     }
   }
 
+  const isFranchiseInput =
+    !ANIME_PREFIX_RE.test(normalizedId) && !normalizedId.startsWith("simkl:");
+  const isAnimeSeriesMatch = simklItem?.type === "anime" && !simklItemIsMovie(simklItem);
   const preferAnimeNative =
-    (simklItem?.type === "anime" && mediaType === "series") || ANIME_PREFIX_RE.test(normalizedId);
+    ANIME_PREFIX_RE.test(normalizedId) ||
+    (simklItem?.type === "anime" && mediaType === "series" && !isFranchiseInput);
 
   let canonicalId = normalizedId || rawId;
   for (const candidate of aliases) {
     canonicalId = preferCanonicalId(canonicalId, candidate, preferAnimeNative);
   }
 
+  const suppressSeasonMeta = isFranchiseInput && isAnimeSeriesMatch;
   return {
     canonicalId,
     normalizedId,
     aliases: Array.from(aliases),
-    simklItem,
-    year: simklItem?.year ? String(simklItem.year) : undefined,
-    cleanPoster: simklItem?.poster
-      ? `https://simkl.in/posters/${simklItem.poster}_m.jpg`
-      : undefined,
+    simklItem: suppressSeasonMeta ? undefined : simklItem,
+    year: !suppressSeasonMeta && simklItem?.year ? String(simklItem.year) : undefined,
+    cleanPoster:
+      !suppressSeasonMeta && simklItem?.poster
+        ? `https://simkl.in/posters/${simklItem.poster}_m.jpg`
+        : undefined,
   };
 }

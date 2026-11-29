@@ -102,6 +102,11 @@ const hydrationInflight = new Map<string, Promise<SimklCache | null>>();
 const cacheSubs = new Set<() => void>();
 let mutationJournal: Array<{ version: number; simklId: number; deleted: boolean }> = [];
 const MAX_MUTATION_JOURNAL = 500;
+const profilePurgeEpoch = new Map<string, number>();
+
+function bumpProfilePurgeEpoch(profile: string): void {
+  profilePurgeEpoch.set(profile, (profilePurgeEpoch.get(profile) ?? 0) + 1);
+}
 
 export function getMutatedSimklIdsSince(sinceVersion: number): Map<number, boolean> {
   const out = new Map<number, boolean>();
@@ -115,6 +120,7 @@ export function getMutatedSimklIdsSince(sinceVersion: number): Map<number, boole
 
 type DerivedIndexes = {
   version: number;
+  source: SimklCache | null;
   completedMovieIds: Set<string>;
   completedSeriesIds: Set<string>;
   allWatchedIds: Set<string>;
@@ -124,9 +130,19 @@ type DerivedIndexes = {
 };
 let derivedCache: DerivedIndexes | null = null;
 
-function notifyCacheSubscribers(): void {
+function notifyCacheSubscribers(mutation?: { simklId: number; deleted?: boolean }): void {
   cacheVersion += 1;
   derivedCache = null;
+  if (mutation) {
+    mutationJournal.push({
+      version: cacheVersion,
+      simklId: mutation.simklId,
+      deleted: mutation.deleted === true,
+    });
+    if (mutationJournal.length > MAX_MUTATION_JOURNAL) {
+      mutationJournal = mutationJournal.slice(-MAX_MUTATION_JOURNAL);
+    }
+  }
   for (const fn of cacheSubs) fn();
 }
 
@@ -155,6 +171,7 @@ export function getLocalCache(): SimklCache | null {
   const profile = activeProfileId();
   if (memoryCacheLoaded && memoryCacheProfile === profile) return memoryCache;
   memoryCache = null;
+  derivedCache = null;
   memoryCacheProfile = profile;
   if (typeof localStorage !== "undefined") {
     try {
@@ -212,9 +229,11 @@ function flushPendingWrite(): void {
   const pw = pendingWrite;
   pendingWrite = null;
   if (!pw) return;
+  const writeEpoch = profilePurgeEpoch.get(pw.profile) ?? 0;
   if (typeof indexedDB !== "undefined") {
     void writeIdbEntry(pw.key, { at: Date.now(), data: pw.data })
       .then((ok) => {
+        if ((profilePurgeEpoch.get(pw.profile) ?? 0) !== writeEpoch) return;
         if (ok) {
           removeLegacyLocalKeys(pw.profile);
         } else {
@@ -222,6 +241,7 @@ function flushPendingWrite(): void {
         }
       })
       .catch((e) => {
+        if ((profilePurgeEpoch.get(pw.profile) ?? 0) !== writeEpoch) return;
         console.error("Failed to save SIMKL cache to IndexedDB", e);
         writeLocalStorageBackup(pw.profile, pw.data);
       });
@@ -252,7 +272,8 @@ export function hydrateLocalCache(): Promise<SimklCache | null> {
   const existing = hydrationInflight.get(profile);
   if (existing) return existing;
 
-  const task = (async (): Promise<SimklCache | null> => {
+  let task: Promise<SimklCache | null> | null = null;
+  task = (async (): Promise<SimklCache | null> => {
     const gen = storeGeneration;
     try {
       const entry = await idbCacheGet(simklIdbKey(profile)).catch(() => null);
@@ -295,7 +316,9 @@ export function hydrateLocalCache(): Promise<SimklCache | null> {
       idbHydratedProfile = profile;
       return null;
     } finally {
-      hydrationInflight.delete(profile);
+      if (hydrationInflight.get(profile) === task) {
+        hydrationInflight.delete(profile);
+      }
     }
   })();
 
@@ -335,17 +358,7 @@ export function saveLocalCache(
   memoryCacheProfile = profile;
   idbHydratedProfile = profile;
   pendingWrite = { profile, key, data: snapshot };
-  notifyCacheSubscribers();
-  if (mutation) {
-    mutationJournal.push({
-      version: cacheVersion,
-      simklId: mutation.simklId,
-      deleted: mutation.deleted === true,
-    });
-    if (mutationJournal.length > MAX_MUTATION_JOURNAL) {
-      mutationJournal = mutationJournal.slice(-MAX_MUTATION_JOURNAL);
-    }
-  }
+  notifyCacheSubscribers(mutation);
 
   if (typeof indexedDB !== "undefined") {
     if (writeTimeout !== null) return;
@@ -367,6 +380,7 @@ export function saveLocalCache(
 
 export function clearLocalCache() {
   const profile = activeProfileId();
+  bumpProfilePurgeEpoch(profile);
   clearWriteTimer();
   pendingWrite = null;
   storeGeneration += 1;
@@ -396,6 +410,7 @@ export function resetForProfile() {
 }
 
 export function purgeProfileCache(profileId: string): void {
+  bumpProfilePurgeEpoch(profileId);
   if (pendingWrite?.profile === profileId) {
     clearWriteTimer();
     pendingWrite = null;
@@ -674,6 +689,7 @@ function getDerivedIndexes(cache: SimklCache | null): DerivedIndexes {
   if (!cache) {
     return {
       version: -1,
+      source: null,
       completedMovieIds: new Set(),
       completedSeriesIds: new Set(),
       allWatchedIds: new Set(),
@@ -682,7 +698,12 @@ function getDerivedIndexes(cache: SimklCache | null): DerivedIndexes {
       counts: { movies: 0, shows: 0, anime: 0, total: 0 },
     };
   }
-  if (derivedCache && derivedCache.version === cacheVersion && cache === memoryCache) {
+  if (
+    derivedCache &&
+    derivedCache.version === cacheVersion &&
+    derivedCache.source === cache &&
+    cache === memoryCache
+  ) {
     return derivedCache;
   }
 
@@ -759,6 +780,7 @@ function getDerivedIndexes(cache: SimklCache | null): DerivedIndexes {
 
   const next: DerivedIndexes = {
     version: cacheVersion,
+    source: cache,
     completedMovieIds,
     completedSeriesIds,
     allWatchedIds,

@@ -849,3 +849,287 @@ test("useLibraryIdBridge does not re-fetch when a lookup resolves to null", asyn
   await render();
   assert.equal(resolveCalls, 1);
 });
+
+test("audit regressions: idCanonicalRank anime priority, multi-season anime isolation, bridge cancellation, transient null, and mergeHistory multi-slot collapse", async () => {
+  // C4: idCanonicalRank strictly orders anime schemes kitsu > mal > anilist > anidb
+  assert.ok(
+    libraryId.idCanonicalRank("kitsu:1", true) > libraryId.idCanonicalRank("mal:1", true) &&
+      libraryId.idCanonicalRank("mal:1", true) > libraryId.idCanonicalRank("anilist:1", true) &&
+      libraryId.idCanonicalRank("anilist:1", true) > libraryId.idCanonicalRank("anidb:1", true),
+  );
+
+  // C4: Multi-season anime sharing franchise tt0105 must not hijack Stremio tt0105 to a single season
+  // and completing S1 must not hide Stremio tt0105 from Watching.
+  const store = makeStore();
+  const cache = store.emptyCache();
+  cache.items["101"] = {
+    simklId: 101,
+    type: "anime",
+    animeType: "tv",
+    title: "Show S1",
+    year: 2020,
+    status: "completed",
+    userRating: null,
+    watchedAt: "2025-01-01T00:00:00Z",
+    ids: { simkl: 101, imdb: "tt0105", kitsu: 5001 },
+  };
+  cache.items["102"] = {
+    simklId: 102,
+    type: "anime",
+    animeType: "tv",
+    title: "Show S2",
+    year: 2024,
+    status: "watching",
+    userRating: null,
+    watchedAt: "2026-01-01T00:00:00Z",
+    nextToWatch: "S01E02",
+    totalEpisodesCount: 12,
+    notAiredEpisodesCount: 0,
+    watchedEpisodesCount: 1,
+    ids: { simkl: 102, imdb: "tt0105", kitsu: 5002 },
+  };
+  for (const item of Object.values(cache.items) as any[]) store.indexItem(cache, item, item.ids);
+  store.saveLocalCache(cache);
+
+  const franchiseIdentity = libraryId.resolveLibraryIdentity("tt0105", "series", {
+    simklCache: cache,
+  });
+  assert.equal(franchiseIdentity.canonicalId, "tt0105");
+  assert.ok(!franchiseIdentity.aliases.includes("kitsu:5002"));
+
+  const watchingMerge = compile("src/views/library/watching-merge.ts", {
+    "@/lib/library-id": libraryId,
+    "@/lib/simkl/activities": store,
+    "@/lib/stremio": { isCwMember: () => true },
+    "@/lib/watched-flag": { isWatchedFlagged: () => false },
+    "./shared": { parseTs: (s: string | null | undefined) => (s ? Date.parse(s) : null) },
+  });
+  const completedOnlyCache = store.emptyCache();
+  completedOnlyCache.items["101"] = cache.items["101"];
+  store.indexItem(
+    completedOnlyCache,
+    completedOnlyCache.items["101"],
+    completedOnlyCache.items["101"].ids,
+  );
+
+  const buckets = watchingMerge.buildWatchingBuckets(
+    completedOnlyCache,
+    [
+      {
+        _id: "tt0105",
+        type: "series",
+        name: "Franchise Show",
+        removed: false,
+        state: { timeOffset: 100, lastWatched: "2026-10-04T00:00:00Z" },
+      },
+    ],
+    [],
+    [],
+  );
+  assert.ok(buckets.unwatched.some((e: any) => e.meta.id === "tt0105"));
+
+  // I13: mergeHistory collapses two separate Stremio slots when a Trakt item bridges them,
+  // and keeps distinct non-movie anime seasons separate despite shared showImdb.
+  const historyMerge = compile("src/views/library/history-merge.ts", {
+    "@/lib/library-id": libraryId,
+    "@/lib/stremio": {
+      episodeFromVideoId: () => null,
+      libraryMetaType: (t: string) => (t === "movie" ? "movie" : "series"),
+    },
+    "./shared": { parseTs: (s: string | null | undefined) => (s ? Date.parse(s) : null) },
+  });
+  const merged = historyMerge.mergeHistory(
+    [
+      {
+        _id: "tmdb:500",
+        type: "movie",
+        name: "Film A",
+        _mtime: "2026-10-01T00:00:00Z",
+        state: { flaggedWatched: 1, lastWatched: "2026-10-01T00:00:00Z" },
+      },
+      {
+        _id: "tt500",
+        type: "movie",
+        name: "Film A",
+        _mtime: "2026-10-02T00:00:00Z",
+        state: { flaggedWatched: 1, lastWatched: "2026-10-02T00:00:00Z" },
+      },
+    ],
+    [
+      {
+        type: "movie",
+        title: "Film A",
+        imdb: "tt500",
+        tmdb: 500,
+        watchedAt: "2026-10-03T00:00:00Z",
+      },
+    ],
+    [
+      {
+        id: 1,
+        simklId: 1,
+        category: "anime",
+        type: "episode",
+        title: "Anime S1",
+        showImdb: "tt0105",
+        kitsu: 5001,
+        season: 1,
+        number: 12,
+        watchedAt: "2026-10-01T00:00:00Z",
+      },
+      {
+        id: 2,
+        simklId: 2,
+        category: "anime",
+        type: "episode",
+        title: "Anime S2",
+        showImdb: "tt0105",
+        kitsu: 5002,
+        season: 1,
+        number: 1,
+        watchedAt: "2026-10-05T00:00:00Z",
+      },
+    ],
+  );
+  assert.equal(merged.filter((e: any) => e.meta.name === "Film A").length, 1);
+  assert.ok(merged.some((e: any) => e.meta.id === "kitsu:5001"));
+  assert.ok(merged.some((e: any) => e.meta.id === "kitsu:5002"));
+
+  // C3: useLibraryIdBridge does not poison unstarted items on mid-flight cancellation
+  let stateVal: any = new Map();
+  let batchSeqVal = 0;
+  let stateSlot = 0;
+  const refs: any[] = [];
+  const memos: any[] = [];
+  const effects: any[] = [];
+  let refIdx = 0;
+  let memoIdx = 0;
+  let effIdx = 0;
+  const reactBridgeMock = {
+    useState: (init: any) => {
+      const idx = stateSlot++;
+      if (idx === 0) {
+        if (stateVal instanceof Map && typeof init === "function") stateVal = init();
+        return [
+          stateVal,
+          (u: any) => {
+            stateVal = typeof u === "function" ? u(stateVal) : u;
+          },
+        ];
+      }
+      return [
+        batchSeqVal,
+        (u: any) => {
+          batchSeqVal = typeof u === "function" ? u(batchSeqVal) : u;
+        },
+      ];
+    },
+    useRef: (init: any) => {
+      if (!refs[refIdx]) refs[refIdx] = { current: init };
+      return refs[refIdx++];
+    },
+    useMemo: (fn: () => any, deps: any[]) => {
+      const idx = memoIdx++;
+      const prev = memos[idx];
+      if (prev && deps.every((d, i) => Object.is(d, prev.deps[i]))) return prev.val;
+      const val = fn();
+      memos[idx] = { deps, val };
+      return val;
+    },
+    useEffect: (fn: any, deps: any[]) => {
+      const idx = effIdx++;
+      const prev = effects[idx];
+      if (prev && deps.every((d, i) => Object.is(d, prev.deps[i]))) return;
+      effects[idx] = { deps, fn, cleanup: prev?.cleanup };
+    },
+  };
+  let releaseFirstItem!: () => void;
+  const firstItemStarted = new Promise<void>((r) => {
+    releaseFirstItem = r;
+  });
+  let finishFirstItem!: () => void;
+  const firstItemGate = new Promise<void>((r) => {
+    finishFirstItem = r;
+  });
+  const resolvedCalls: string[] = [];
+  const bridgeStore = new Map<string, string | null>();
+  const hookMod = compile("src/views/library/use-library-id-bridge.ts", {
+    react: reactBridgeMock,
+    "@/lib/library-id": libraryId,
+    "@/lib/run-lanes": {
+      runLanes: async (items: any[], _conc: number, worker: (it: any) => Promise<void>) => {
+        for (const it of items) await worker(it);
+      },
+    },
+    "@/lib/providers/tmdb": {
+      readCachedIdBridge: () => new Map(),
+      tmdbImdbCached: (id: string) => (bridgeStore.has(id) ? bridgeStore.get(id) : undefined),
+      tvdbResolvedCached: () => undefined,
+      tmdbImdbId: async (_k: string, id: string) => {
+        resolvedCalls.push(id);
+        if (id === "tmdb:tv:1" && resolvedCalls.length === 1) {
+          releaseFirstItem();
+          await firstItemGate;
+        }
+        bridgeStore.set(id, `tt${id.split(":").pop()}`);
+        return bridgeStore.get(id);
+      },
+      tmdbResolveTvdb: async () => null,
+    },
+  });
+  const renderBridge = (cands: any[]) => {
+    stateSlot = 0;
+    refIdx = 0;
+    memoIdx = 0;
+    effIdx = 0;
+    hookMod.useLibraryIdBridge(cands, null, "key");
+    for (const eff of effects) {
+      if (eff.fn) {
+        const fn = eff.fn;
+        eff.fn = undefined;
+        eff.cleanup?.();
+        eff.cleanup = fn() || undefined;
+      }
+    }
+  };
+  renderBridge([
+    { id: "tmdb:1", type: "series" },
+    { id: "tmdb:2", type: "series" },
+  ]);
+  await firstItemStarted;
+  // Re-render with an extra item before tmdb:2 starts, cancelling wave 1
+  renderBridge([
+    { id: "tmdb:1", type: "series" },
+    { id: "tmdb:2", type: "series" },
+    { id: "tmdb:3", type: "series" },
+  ]);
+  finishFirstItem();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.ok(resolvedCalls.includes("tmdb:tv:2"));
+  assert.ok(resolvedCalls.includes("tmdb:tv:3"));
+
+  // I10: tmdbIdFromImdb does not negative-cache transient network failures
+  let findCalls = 0;
+  const resolver = compile(
+    "src/lib/providers/tmdb/tmdb-imdb-resolve.ts",
+    {
+      react: {
+        useEffect: () => {},
+        useState: (v: any) => [typeof v === "function" ? v() : v, () => {}],
+      },
+      "./tmdb-client": {
+        get: async () => {
+          findCalls += 1;
+          if (findCalls === 1) return null;
+          return { movie_results: [{ id: 777 }], tv_results: [] };
+        },
+      },
+      "../../cache": { lruSet: (m: Map<string, any>, k: string, v: any) => m.set(k, v) },
+    },
+    { localStorage: { getItem: () => null, setItem: () => {} }, window: { setTimeout } },
+  );
+  assert.equal(await resolver.tmdbIdFromImdb("key", "tt0777", "movie"), null);
+  assert.equal(await resolver.tmdbIdFromImdb("key", "tt0777", "movie"), "tmdb:movie:777");
+
+  store.resetForProfile();
+});

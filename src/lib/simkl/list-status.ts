@@ -236,11 +236,16 @@ export function buildSimklProgressFromCache(cacheObj: SimklCache | null): SimklP
           }
         }
         if (keyTimes.size) {
-          const merged = watchedAt.get(k) ?? new Map<string, number>();
-          for (const [episode, at] of keyTimes) {
-            merged.set(episode, Math.max(merged.get(episode) ?? 0, at));
+          const prevTimes = watchedAt.get(k);
+          if (!prevTimes) {
+            watchedAt.set(k, keyTimes);
+          } else {
+            const merged = new Map<string, number>(prevTimes);
+            for (const [episode, at] of keyTimes) {
+              merged.set(episode, Math.max(merged.get(episode) ?? 0, at));
+            }
+            watchedAt.set(k, merged);
           }
-          watchedAt.set(k, merged);
         }
       }
 

@@ -41,7 +41,7 @@ export async function currentActivitiesAll(): Promise<string | null> {
 export type SimklUnifiedCacheBridge = {
   getCache: () => unknown;
   getCacheVersion?: () => number;
-  syncCache: (opts?: { forceFull?: boolean }) => Promise<unknown>;
+  syncCache: (opts?: { forceFull?: boolean; cooldownMs?: number }) => Promise<unknown>;
   onAddEpisodes?: (ids: Record<string, unknown>, season: number, episodes: number[]) => void;
 };
 

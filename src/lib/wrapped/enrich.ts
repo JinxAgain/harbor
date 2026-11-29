@@ -3,7 +3,7 @@ import { tmdbLiteMeta } from "@/lib/providers/tmdb/tmdb-lite";
 import { animeKitsuMeta } from "@/lib/providers/anime-kitsu-addon";
 import type { TopTitle } from "./types";
 
-const isAnimeId = (id: string) => /^(kitsu|mal|anilist|anidb|simkl):/.test(id);
+const isAnimeId = (id: string) => /^(kitsu|mal|anilist|anidb):/.test(id);
 
 export async function enrichTopTitles(
   titles: TopTitle[],

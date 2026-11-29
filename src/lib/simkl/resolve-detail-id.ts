@@ -1,5 +1,13 @@
-import { getLocalCache, saveLocalCache } from "./activities/store";
+import { activeProfileId } from "@/lib/active-profile-id";
+import {
+  getLocalCache,
+  indexItem,
+  saveLocalCache,
+  simklItemIsMovie,
+  type RawIds,
+} from "./activities/store";
 import { simklRequest } from "./client";
+import { getSession } from "./session";
 
 /**
  * Resolves a synthetic `simkl:<id>` meta identifier to a canonical external ID
@@ -30,41 +38,55 @@ export async function resolveSimklDetailId(
     if (tmdbKey) return `tmdb:${tmdbKey}`;
   }
 
+  const cachedItem = cache?.items[simklIdStr];
   const mediaType =
-    cache?.items[simklIdStr]?.type ||
-    (metaType === "movie" ? "movie" : metaType === "anime" ? "anime" : "show");
+    cachedItem?.type || (metaType === "movie" ? "movie" : metaType === "anime" ? "anime" : "show");
   const path =
     mediaType === "movie"
       ? `/movies/${simklId}`
       : mediaType === "anime"
         ? `/anime/${simklId}`
         : `/tv/${simklId}`;
+  const ownerProfile = activeProfileId();
+  const ownerSession = getSession();
 
   try {
-    const data = await simklRequest<{ ids?: Record<string, string | number | undefined> }>(path);
+    const data = await simklRequest<{
+      anime_type?: string;
+      ids?: Record<string, string | number | undefined>;
+    }>(path);
     const ids = data?.ids;
     if (!ids) return null;
+    const stillSameOwner = activeProfileId() === ownerProfile && getSession() === ownerSession;
+    const latest = stillSameOwner ? getLocalCache() : null;
+    const latestItem = latest?.items[simklIdStr] ?? cachedItem;
+    const isMovie = latestItem
+      ? simklItemIsMovie(latestItem)
+      : mediaType === "movie" || (mediaType === "anime" && data?.anime_type === "movie");
     const isAnime = mediaType === "anime";
+    const tmdbType = isMovie ? "movie" : "tv";
     let resolvedId: string | null = null;
     if (isAnime && ids.kitsu) resolvedId = `kitsu:${ids.kitsu}`;
     else if (isAnime && ids.mal) resolvedId = `mal:${ids.mal}`;
     else if (ids.imdb) resolvedId = String(ids.imdb);
     else if (ids.kitsu) resolvedId = `kitsu:${ids.kitsu}`;
     else if (ids.mal) resolvedId = `mal:${ids.mal}`;
-    else if (ids.tmdb) {
-      const tmdbType = mediaType === "movie" ? "movie" : "tv";
-      resolvedId = `tmdb:${tmdbType}:${ids.tmdb}`;
-    }
+    else if (ids.tmdb) resolvedId = `tmdb:${tmdbType}:${ids.tmdb}`;
 
-    if (resolvedId && cache) {
-      if (ids.imdb) cache.imdbToSimkl[String(ids.imdb)] = simklId;
-      if (ids.kitsu) cache.kitsuToSimkl[String(ids.kitsu)] = simklId;
-      if (ids.mal) cache.malToSimkl[String(ids.mal)] = simklId;
-      if (ids.tmdb) {
-        const tmdbType = mediaType === "movie" ? "movie" : "tv";
-        cache.tmdbToSimkl[`${tmdbType}:${ids.tmdb}`] = simklId;
+    if (resolvedId && stillSameOwner && latest) {
+      const targetItem = latest.items[simklIdStr];
+      if (targetItem) {
+        indexItem(latest, targetItem, ids as RawIds);
+      } else {
+        if (ids.imdb) latest.imdbToSimkl[String(ids.imdb)] = simklId;
+        if (ids.kitsu) latest.kitsuToSimkl[String(ids.kitsu)] = simklId;
+        if (ids.mal) latest.malToSimkl[String(ids.mal)] = simklId;
+        if (ids.anilist) (latest.anilistToSimkl ??= {})[String(ids.anilist)] = simklId;
+        if (ids.anidb) (latest.anidbToSimkl ??= {})[String(ids.anidb)] = simklId;
+        if (ids.tmdb) latest.tmdbToSimkl[`${tmdbType}:${ids.tmdb}`] = simklId;
+        if (ids.tvdb) (latest.tvdbToSimkl ??= {})[`${tmdbType}:${ids.tvdb}`] = simklId;
       }
-      saveLocalCache(cache);
+      saveLocalCache(latest, { simklId });
     }
     return resolvedId;
   } catch (e) {

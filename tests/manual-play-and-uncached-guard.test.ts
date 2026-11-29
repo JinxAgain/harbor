@@ -97,7 +97,7 @@ test("2. All Play entry points respect settings.instantPlay and seasonSourceLock
   );
   assert.match(
     pickCardSource,
-    /openPicker\(meta,\s*undefined,\s*\{\s*autoPlay:\s*settings\.instantPlay,\s*resume:\s*hasResumeProgress\(meta\.id\)\s*\}\)/,
+    /openPicker\(meta,\s*undefined,\s*\{\s*autoPlay:\s*settings\.instantPlay,\s*resume:\s*hasResumeProgress\(meta\.id\),?\s*\}\)/,
   );
 
   // play-on-modal: uses settings.instantPlay or seasonSourceLock

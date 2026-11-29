@@ -111,4 +111,10 @@ test("top chrome drag and resize edges leave the top-right scrollbar strip unobs
   assert.match(royal, /pointer-events-none fixed inset-x-0 top-0/);
   assert.match(floatingTop, /pointer-events-none fixed inset-x-0 top-0/);
   assert.match(floatingTop, /inset-y-0 start-0 end-3/);
+
+  // C9: Hidden chrome bars must gate pointer-events-auto on !chromeHidden
+  assert.match(topdock, /chromeHidden \? "pointer-events-none" : "pointer-events-auto"/);
+  assert.match(cinematic, /chromeHidden \? "pointer-events-none" : "pointer-events-auto"/);
+  assert.match(royal, /chromeHidden \? "pointer-events-none" : "pointer-events-auto"/);
+  assert.match(floatingTop, /chromeHidden \? "pointer-events-none" : "pointer-events-auto"/);
 });

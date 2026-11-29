@@ -99,6 +99,12 @@ export type ControlContext = {
   engine: "html5" | "mpv";
   useOverlayPopups?: boolean;
   editing?: boolean;
+  isHdrOverlay?: boolean;
+  maximized?: boolean;
+  onWindowMinimize?: () => void;
+  onWindowMaximize?: () => void;
+  onWindowExitFullscreen?: () => void;
+  onWindowClose?: () => void;
   customIcons?: CustomIconMap;
   previewStates?: Partial<Record<PlayerControlId, string>>;
   controlVariants?: Partial<Record<PlayerControlId, ControlVariant>>;
@@ -637,6 +643,16 @@ export function renderControl(id: PlayerControlId, ctx: ControlContext): ReactNo
       );
     }
     case "window-controls":
-      return <WindowControlButtons t={t} />;
+      return (
+        <WindowControlButtons
+          t={t}
+          fullscreen={ctx.fullscreen}
+          maximized={ctx.maximized}
+          onMinimize={ctx.onWindowMinimize}
+          onMaximize={ctx.onWindowMaximize}
+          onExitFullscreen={ctx.onWindowExitFullscreen}
+          onClose={ctx.onWindowClose}
+        />
+      );
   }
 }

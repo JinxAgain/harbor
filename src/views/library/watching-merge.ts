@@ -71,7 +71,13 @@ export function buildWatchingBuckets(
       if (simklItemIsMovie(item)) continue;
       const aliases = simklItemAliasKeys(item, cache);
       if (item.status === "completed" || item.status === "hold" || item.status === "dropped") {
-        registerAliases(excludedAliases, aliases, bridge?.resolved);
+        // For non-movie anime, only exclude season-native anime IDs so completing one
+        // season does not hide a multi-season franchise entry tracked via IMDb/TMDB/TVDB.
+        const exclusionKeys =
+          item.type === "anime"
+            ? aliases.filter((a) => /^(kitsu|mal|anilist|anidb|simkl):/.test(a))
+            : aliases;
+        registerAliases(excludedAliases, exclusionKeys, bridge?.resolved);
         continue;
       }
       if (item.status !== "watching") continue;

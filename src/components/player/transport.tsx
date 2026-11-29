@@ -97,6 +97,12 @@ export function Transport({
   onOpenDvr,
   sleep,
   homeServerQualityControl,
+  isHdrOverlay,
+  maximized,
+  onWindowMinimize,
+  onWindowMaximize,
+  onWindowExitFullscreen,
+  onWindowClose,
 }: {
   snap: PlayerSnapshot;
   isLive?: boolean;
@@ -162,6 +168,12 @@ export function Transport({
   onOpenDvr?: () => void;
   sleep?: import("@/views/player/hooks/use-sleep-timer").SleepTimerState;
   homeServerQualityControl?: import("react").ReactNode;
+  isHdrOverlay?: boolean;
+  maximized?: boolean;
+  onWindowMinimize?: () => void;
+  onWindowMaximize?: () => void;
+  onWindowExitFullscreen?: () => void;
+  onWindowClose?: () => void;
 }) {
   const t = useT();
   const { settings } = useSettings();
@@ -289,6 +301,12 @@ export function Transport({
         onOpenDvr={onOpenDvr}
         sleep={sleep}
         homeServerQualityControl={homeServerQualityControl}
+        isHdrOverlay={isHdrOverlay}
+        maximized={maximized}
+        onWindowMinimize={onWindowMinimize}
+        onWindowMaximize={onWindowMaximize}
+        onWindowExitFullscreen={onWindowExitFullscreen}
+        onWindowClose={onWindowClose}
       />
     );
   }
@@ -363,6 +381,12 @@ export function Transport({
     canPickAnother,
     engine,
     useOverlayPopups,
+    isHdrOverlay,
+    maximized,
+    onWindowMinimize,
+    onWindowMaximize,
+    onWindowExitFullscreen,
+    onWindowClose,
     customIcons: chromeConfig.customIcons,
     controlVariants: Object.fromEntries(
       chromeConfig.controls.map((c) => [c.id, c.variant ?? "auto"]),
@@ -435,7 +459,7 @@ export function Transport({
     <>
       <SongIdToast />
       <div
-        data-tauri-drag-region={fullscreen ? undefined : ""}
+        data-tauri-drag-region={fullscreen || isHdrOverlay ? undefined : ""}
         className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between px-7 pt-4 pb-8"
       >
         <div
@@ -449,9 +473,9 @@ export function Transport({
         </div>
         <div
           aria-hidden
-          data-tauri-drag-region={fullscreen ? undefined : ""}
+          data-tauri-drag-region={fullscreen || isHdrOverlay ? undefined : ""}
           className={`relative min-w-0 flex-1 self-stretch ${
-            visible && !fullscreen ? "pointer-events-auto" : "pointer-events-none"
+            visible && !fullscreen && !isHdrOverlay ? "pointer-events-auto" : "pointer-events-none"
           }`}
         />
         <div className="relative flex items-start gap-2">
@@ -481,7 +505,11 @@ export function Transport({
                 <LiveBadge />
               </div>
               <div className={`flex-1 ${fadeClassName} ${drawMode ? "pointer-events-none" : ""}`}>
-                <LiveSeekBar durationSec={snap.durationSec} onSeek={onSeek} active={visible && !drawMode} />
+                <LiveSeekBar
+                  durationSec={snap.durationSec}
+                  onSeek={onSeek}
+                  active={visible && !drawMode}
+                />
               </div>
               <div className={fadeClassName}>
                 <GoToLive durationSec={snap.durationSec} onSeek={onSeek} />
@@ -493,7 +521,11 @@ export function Transport({
                 <Fragment key={c.id}>{renderFadedControl(c.id)}</Fragment>
               ))}
               <div className={`flex-1 ${fadeClassName} ${drawMode ? "pointer-events-none" : ""}`}>
-                <SeekBar durationSec={snap.durationSec} onSeek={onSeek} active={visible && !drawMode} />
+                <SeekBar
+                  durationSec={snap.durationSec}
+                  onSeek={onSeek}
+                  active={visible && !drawMode}
+                />
               </div>
               {controlsInSlot(chromeConfig, "seek-trailing").map((c) => (
                 <Fragment key={c.id}>{renderFadedControl(c.id)}</Fragment>

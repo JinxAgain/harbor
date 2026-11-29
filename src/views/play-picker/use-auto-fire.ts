@@ -3,6 +3,7 @@ import type { ScoredStream } from "@/lib/streams/types";
 import type { SourceDescriptor } from "@/lib/together/protocol";
 import { engineP2pEligible } from "@/lib/torrent/stremio-stream";
 import {
+  canAutoAttemptUncachedStream,
   hasInstantMarker,
   isExplicitlyUncached,
   streamMatchesLangs,
@@ -98,11 +99,12 @@ export function useAutoFire(args: {
     isCached(s) || (p2pAutoConsent && !isExplicitlyUncached(s) && engineP2pEligible(s));
   const isAllowedUncachedPreferred = (s: ScoredStream | null | undefined) =>
     Boolean(
+      s &&
       allowUncachedPreferredSource &&
       preferredSourceStream &&
       s === preferredSourceStream &&
       !isCached(s) &&
-      (Boolean(s.url) || hasDebrids || p2pAutoConsent),
+      canAutoAttemptUncachedStream(s, { hasDebrids: Boolean(hasDebrids), p2pAutoConsent }),
     );
   const isHighConfidence = (s: ScoredStream, langOk: boolean) =>
     hasInstantMarker(s) &&

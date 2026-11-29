@@ -128,6 +128,10 @@ function harness() {
       anyProfileSharesStremioWith: () => true,
     },
     "@/lib/simkl/session": { getSession: () => session, subscribeSession: () => () => {} },
+    "@/lib/simkl/activities": {
+      getLocalCache: () => null,
+      subscribeSimklCache: () => () => {},
+    },
     "@/lib/simkl/list-status": {
       loadSimklProgress: async () => {
         remoteReads++;

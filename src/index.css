@@ -3642,8 +3642,8 @@ html[data-theme-layout="minui"] [data-harbor-player] {
 }
 
 html[data-theme-card="crunch"] header.fixed.top-0.z-\[60\].h-20 {
-  padding-left: 0;
-  padding-right: 12px;
+  padding-inline-start: 0;
+  padding-inline-end: 12px;
   align-items: flex-start;
   height: 60px;
   border-bottom: 1px solid color-mix(in srgb, var(--color-ink) 4%, transparent);
@@ -3846,8 +3846,8 @@ html[data-theme-card="crunch"] .harbor-profile-dropdown span.uppercase {
 }
 
 html[data-theme-card="noir"] header.fixed.top-0.z-\[60\].h-20 {
-  padding-left: 0;
-  padding-right: 12px;
+  padding-inline-start: 0;
+  padding-inline-end: 12px;
   align-items: flex-start;
   height: 60px;
   background-color: var(--color-canvas);
@@ -7476,4 +7476,3 @@ button.hset-rail-me:hover,
 }
 
 @import "./styles/liquid-glass.css";
-

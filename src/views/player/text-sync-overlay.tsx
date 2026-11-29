@@ -8,6 +8,7 @@ import { effectiveBinding, eventToBinding, isTypingTarget } from "@/lib/hotkeys"
 import { useSettings } from "@/lib/settings";
 import { useT } from "@/lib/i18n";
 import type { useTextSync } from "./hooks/use-text-sync";
+import { isPlayerInteractionLocked } from "@/lib/player/interaction-lock";
 import { TextSyncList } from "./text-sync-list";
 
 export type TextSyncApi = ReturnType<typeof useTextSync>;
@@ -42,6 +43,7 @@ export function TextSyncOverlay({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (isPlayerInteractionLocked()) return;
       if (e.key === "Escape") {
         e.stopPropagation();
         api.discard();
@@ -127,7 +129,9 @@ export function TextSyncOverlay({
             <span className="text-[14px] leading-relaxed text-ink-muted">
               {api.error === "no-subtitle"
                 ? t("No subtitle track is active. Pick a subtitle first, then try again.")
-                : t("Could not read this subtitle track. Pick a different subtitle, then try again.")}
+                : t(
+                    "Could not read this subtitle track. Pick a different subtitle, then try again.",
+                  )}
             </span>
             <button
               type="button"

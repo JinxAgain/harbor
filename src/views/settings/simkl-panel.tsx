@@ -63,7 +63,7 @@ function formatSyncError(
 
 export function SimklPanel() {
   const t = useT();
-  const { isConnected, username, disconnect, syncNow, forceFullResync } = useSimkl();
+  const { isConnected, session, username, disconnect, syncNow, forceFullResync } = useSimkl();
   const syncState = useSimklSyncState();
   const { settings, update } = useSettings();
   const { activeProfile, updateProfile } = useProfiles();
@@ -100,7 +100,7 @@ export function SimklPanel() {
     return () => {
       live = false;
     };
-  }, [isConnected]);
+  }, [isConnected, session]);
 
   const pushAvatar = (url: string | null) => {
     if (activeProfile) updateProfile(activeProfile.id, { avatar: url });

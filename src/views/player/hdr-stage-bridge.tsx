@@ -27,6 +27,9 @@ import type { HdrStagePayload } from "../hdr-overlay-app";
 export type HdrStageHandlers = {
   playPause: () => void;
   fullscreen: () => void;
+  windowMinimize: () => void;
+  windowMaximize: () => void;
+  windowClose: () => void;
   seek: (sec: number) => void;
   seekStep: (delta: number) => void;
   rememberSub: (t: { lang?: string } | null | undefined) => void;
@@ -128,6 +131,9 @@ export function HdrStageBridge({
       };
       await bind("hdr-stage://play-pause", () => h().playPause());
       await bind("hdr-stage://fullscreen", () => h().fullscreen());
+      await bind("hdr-stage://window-minimize", () => h().windowMinimize());
+      await bind("hdr-stage://window-maximize", () => h().windowMaximize());
+      await bind("hdr-stage://window-close", () => h().windowClose());
       await bind("hdr-stage://seek", (p) => h().seek((p as { sec: number }).sec));
       await bind("hdr-stage://seek-step", (p) => h().seekStep((p as { delta: number }).delta));
       await bind("hdr-stage://remember-sub", (p) => {

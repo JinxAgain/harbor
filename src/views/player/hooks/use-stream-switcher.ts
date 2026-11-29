@@ -66,6 +66,8 @@ export function useStreamSwitcher(params: {
   }, [src.url, src.historyUrl, src.streamRef]);
 
   const switchProxySessionRef = useRef<string | null>(null);
+  const srcRef = useRef(src);
+  srcRef.current = src;
 
   // Pin this item's streams in the picker cache for the whole playback session
   // so they survive the 30-min stale sweep. Without this, opening the switcher
@@ -85,13 +87,14 @@ export function useStreamSwitcher(params: {
 
   const onSwitchStream = useCallback(
     async (stream: ScoredStream) => {
+      const curSrc = srcRef.current;
       const key = stream.infoHash ?? stream.url ?? `${stream.addonId}:${stream.title ?? ""}`;
       setSwapResolvingKey(key);
       swapAcRef.current?.abort();
       const ac = new AbortController();
       swapAcRef.current = ac;
-      const hint = src.episode
-        ? { season: src.episode.season ?? null, episode: src.episode.episode ?? null }
+      const hint = curSrc.episode
+        ? { season: curSrc.episode.season ?? null, episode: curSrc.episode.episode ?? null }
         : undefined;
       const r = await resolveStream(stream, debrids, ac.signal, true, false, hint);
       if (ac.signal.aborted) {
@@ -136,7 +139,7 @@ export function useStreamSwitcher(params: {
       try {
         const current = getPlaybackPosition();
         const savedSec =
-          readResumeMs(src.meta.id, src.episode?.season, src.episode?.episode) / 1000;
+          readResumeMs(curSrc.meta.id, curSrc.episode?.season, curSrc.episode?.episode) / 1000;
         const curDur = snapRef.current.durationSec;
         const currentIsStub = curDur > 0 && curDur < SHORT_PLAYBACK_SEC;
         const resumeAt = !currentIsStub && current > 5 ? current : savedSec;
@@ -183,31 +186,31 @@ export function useStreamSwitcher(params: {
           .filter(([, v]) => v === true)
           .map(([k]) => k),
       });
-      if (src.meta.id && !src.meta.id.startsWith("iptv:")) {
+      if (curSrc.meta.id && !curSrc.meta.id.startsWith("iptv:")) {
         const entry = buildPlaybackEntry({
           stream,
           resolvedUrl: r.data.url,
           resolvedFileIdx: r.data.fileIdx,
-          title: src.meta.name,
+          title: curSrc.meta.name,
         });
-        savePlayback(src.meta.id, entry, src.episode?.season, src.episode?.episode);
-        if (src.imdbId && src.imdbId !== src.meta.id) {
-          savePlayback(src.imdbId, entry, src.episode?.season, src.episode?.episode);
+        savePlayback(curSrc.meta.id, entry, curSrc.episode?.season, curSrc.episode?.episode);
+        if (curSrc.imdbId && curSrc.imdbId !== curSrc.meta.id) {
+          savePlayback(curSrc.imdbId, entry, curSrc.episode?.season, curSrc.episode?.episode);
         }
-        if (settings.seasonSourceLock && src.episode) {
-          const animeId = /^(kitsu|mal|anilist|anidb):/.test(src.meta.id);
-          if (src.meta.type === "series" || animeId) {
+        if (settings.seasonSourceLock && curSrc.episode) {
+          const animeId = /^(kitsu|mal|anilist|anidb):/.test(curSrc.meta.id);
+          if (curSrc.meta.type === "series" || curSrc.meta.type === "anime" || animeId) {
             saveSeasonLock(
-              src.meta.id,
+              curSrc.meta.id,
               entry,
-              animeId ? null : (src.episode.season ?? null),
+              animeId ? null : (curSrc.episode.season ?? null),
               animeId,
             );
-            if (src.imdbId && src.imdbId !== src.meta.id) {
+            if (curSrc.imdbId && curSrc.imdbId !== curSrc.meta.id) {
               saveSeasonLock(
-                src.imdbId,
+                curSrc.imdbId,
                 entry,
-                animeId ? null : (src.episode.season ?? null),
+                animeId ? null : (curSrc.episode.season ?? null),
                 animeId,
               );
             }

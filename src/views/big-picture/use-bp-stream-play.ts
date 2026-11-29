@@ -8,7 +8,12 @@ import { useTogether } from "@/lib/together/provider";
 import { useView, type PlayEpisode, type PlayerSrc } from "@/lib/view";
 import { isLivePlaybackSrc } from "@/lib/player/live-src";
 import { preferredSourceAddonPending } from "@/lib/playback-history";
-import { playError, streamIdentity, type PickerError } from "@/views/play-picker/picker-utils";
+import {
+  canAutoAttemptUncachedStream,
+  playError,
+  streamIdentity,
+  type PickerError,
+} from "@/views/play-picker/picker-utils";
 import { useAutoCandidates } from "@/views/play-picker/use-auto-candidates";
 import { useAutoFire } from "@/views/play-picker/use-auto-fire";
 import { usePickHandler } from "@/views/play-picker/use-pick-handler";
@@ -90,7 +95,8 @@ export function useBpStreamPlay(params: {
   const [autoCancelled, setAutoCancelled] = useState(false);
   const autoFiredRef = useRef(false);
   const isAnimeMetaId = ANIME_ID_RE.test(meta.id);
-  const seasonLock = settings.seasonSourceLock && (meta.type === "series" || isAnimeMetaId);
+  const seasonLock =
+    settings.seasonSourceLock && (meta.type === "series" || meta.type === "anime" || isAnimeMetaId);
   const p2pAutoConsent = settings.p2pAutoConsent || !!kid;
   const season = isAnimeMetaId ? null : (episode?.season ?? null);
   const episodeNo = isAnimeMetaId ? null : (episode?.episode ?? null);
@@ -124,7 +130,8 @@ export function useBpStreamPlay(params: {
   );
 
   const canAttemptUncachedSameSource = useCallback(
-    (stream: ScoredStream) => Boolean(stream.url) || s.debrids.length > 0 || p2pAutoConsent,
+    (stream: ScoredStream) =>
+      canAutoAttemptUncachedStream(stream, { hasDebrids: s.debrids.length > 0, p2pAutoConsent }),
     [s.debrids.length, p2pAutoConsent],
   );
 
@@ -195,12 +202,15 @@ export function useBpStreamPlay(params: {
       autoFiredRef,
       setAutoAttemptIdx,
       setAutoExhausted,
+      setAutoCancelled,
       setFailedStreams,
       setResolveError: setError,
       setResolving,
     });
 
+  const previousMatch = s.previousPlayback ? s.rememberedStream : null;
   const preferredSourceMatched =
+    previousMatch != null ||
     s.sameSourceSelection.bestCached != null ||
     (s.allowUncachedSameSource &&
       s.sameSourceSelection.bestUncached != null &&

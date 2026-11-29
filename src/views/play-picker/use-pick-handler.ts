@@ -95,6 +95,7 @@ export function usePickHandler({
   autoFiredRef,
   setAutoAttemptIdx,
   setAutoExhausted,
+  setAutoCancelled,
   setFailedStreams,
   setResolveError,
   setResolving,
@@ -128,6 +129,7 @@ export function usePickHandler({
   autoFiredRef: React.MutableRefObject<boolean>;
   setAutoAttemptIdx: Dispatch<SetStateAction<number>>;
   setAutoExhausted: Dispatch<SetStateAction<boolean>>;
+  setAutoCancelled?: Dispatch<SetStateAction<boolean>>;
   setFailedStreams: Dispatch<SetStateAction<Set<ScoredStream>>>;
   setResolveError: (error: PickerError | null) => void;
   setResolving: Dispatch<SetStateAction<ResolvingSelection | null>>;
@@ -522,7 +524,10 @@ export function usePickHandler({
     setP2pConfirm(null);
     if (c?.stream) startResolve(c.stream, true, c.forceP2p ?? false);
   };
-  const cancelP2p = () => setP2pConfirm(null);
+  const cancelP2p = () => {
+    setP2pConfirm(null);
+    if (autoActive) setAutoCancelled?.(true);
+  };
 
   const onCache = async (stream: ScoredStream) => {
     setResolveError(null);

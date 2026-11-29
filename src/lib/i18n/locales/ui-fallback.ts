@@ -1196,6 +1196,15 @@ const uiFallback: Record<string, string> = {
   Speed: "Speed",
   "Syncing speed": "Syncing speed",
   "Speed synced": "Speed synced",
+  "Match previous episode's format first": "Match previous episode's format first",
+  "Prefer the same dynamic range (SDR, HDR, or Dolby Vision) you just watched before using the priority order below.":
+    "Prefer the same dynamic range (SDR, HDR, or Dolby Vision) you just watched before using the priority order below.",
+  "Dynamic range priority": "Dynamic range priority",
+  "When matching the same release group and resolution, pick SDR, HDR, or Dolby Vision in this order. Hybrid DV+HDR10 streams rank ahead of pure DV whenever HDR is placed above DV.":
+    "When matching the same release group and resolution, pick SDR, HDR, or Dolby Vision in this order. Hybrid DV+HDR10 streams rank ahead of pure DV whenever HDR is placed above DV.",
+  "HDR (HDR10 / HDR10+ / HLG)": "HDR (HDR10 / HDR10+ / HLG)",
+  "Dolby Vision": "Dolby Vision",
+  SDR: "SDR",
 };
 
 export default uiFallback;

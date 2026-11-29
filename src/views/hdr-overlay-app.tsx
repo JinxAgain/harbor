@@ -23,6 +23,7 @@ import {
 } from "@/lib/hdr-overlay";
 import { publishAutoSync } from "@/components/player/autosync/autosync-store";
 import { SubSyncBar } from "@/components/player/sub-sync-bar";
+import { SpeedIndicator, type SpeedIndicatorState } from "@/components/player/speed-indicator";
 import { PlayerNavigationProvider, type PlayerNavigation, type PlayerSrc } from "@/lib/view";
 import { PlayerInteractionLockControls } from "@/components/player/player-interaction-lock";
 import type { AutoSyncHandle } from "./player/hooks/use-auto-sync";
@@ -35,6 +36,8 @@ export type HdrStagePayload = {
   engine: "html5" | "mpv";
   visible: boolean;
   fullscreen: boolean;
+  maximized?: boolean;
+  speedIndicator?: SpeedIndicatorState;
   resolvedImdbId: string | null;
   tmdbKey: string | null;
   canChangeEpisode: boolean;
@@ -341,7 +344,16 @@ function HdrOverlayChrome() {
         episode={src.episode?.episode ?? null}
         download={download}
         sleep={undefined}
+        isHdrOverlay
+        maximized={payload.maximized}
+        onWindowMinimize={() => act("hdr-stage://window-minimize")}
+        onWindowMaximize={() => act("hdr-stage://window-maximize")}
+        onWindowExitFullscreen={() => act("hdr-stage://fullscreen")}
+        onWindowClose={() => act("hdr-stage://window-close")}
       />
+      {payload.speedIndicator && !payload.pipMode && (
+        <SpeedIndicator state={payload.speedIndicator} />
+      )}
       {!payload.pipMode && (
         <SubSyncBar
           delaySec={snap.subDelaySec}

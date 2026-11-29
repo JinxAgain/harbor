@@ -43,13 +43,7 @@ function generateLargeSimklCache(count: number): SimklCache {
     const simklId = 100000 + i;
     const type = i % 3 === 0 ? "movie" : i % 3 === 1 ? "show" : "anime";
     const status =
-      i % 4 === 0
-        ? "completed"
-        : i % 4 === 1
-          ? "watching"
-          : i % 4 === 2
-            ? "plantowatch"
-            : "hold";
+      i % 4 === 0 ? "completed" : i % 4 === 1 ? "watching" : i % 4 === 2 ? "plantowatch" : "hold";
     const imdb = `tt${String(simklId).padStart(7, "0")}`;
     const tmdb = simklId + 500000;
     const mal = type === "anime" ? simklId + 900000 : undefined;
@@ -178,12 +172,17 @@ test("2. Large library pure CDN matching (3000+ items executes in < 50ms with 0 
 
   let thirdPartyScrapeCalls = 0;
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = (async (url: string | URL | Request, _init?: RequestInit) => {
     const urlStr = String(url);
     if (urlStr.includes("data.simkl.in") || urlStr.includes("simkl.com")) {
       // Return mock CDN archive or activities response
       if (urlStr.includes("tv.json")) {
-        return new Response(JSON.stringify({ calendar: [{ simkl_id: 100001, date: "2026-10-15T18:00:00Z" }], metadata: { "100001": { title: "Test Title 1" } } }));
+        return new Response(
+          JSON.stringify({
+            calendar: [{ simkl_id: 100001, date: "2026-10-15T18:00:00Z" }],
+            metadata: { "100001": { title: "Test Title 1" } },
+          }),
+        );
       }
       return new Response(JSON.stringify({ calendar: [], metadata: {} }));
     }
@@ -313,9 +312,7 @@ test("4. Persisted calendar snapshot SWR lifecycle (peek, TTL staleness, mutatio
   for (let m = 0; m < 7; m++) {
     writeSimklCalendarSnapshot(2026, m, [{ ...mockItem, id: `m-${m}` }], "sync");
   }
-  const storedMonths = JSON.parse(
-    localStorage.getItem("harbor.simkl.calendar.v1.default") || "{}",
-  );
+  const storedMonths = JSON.parse(localStorage.getItem("harbor.simkl.calendar.v1.default") || "{}");
   const storedKeys = Object.keys(storedMonths);
   assert.equal(storedKeys.length, 6, "LRU must cap stored snapshots to exactly 6 months");
   assert.ok(!storedKeys.includes("2026-0"), "Month 0 should be evicted as least recently accessed");
@@ -381,9 +378,9 @@ test("5. Cache serialization slimming strips watchedEpisodes on completed/droppe
   const slimParsed = JSON.parse(slimStr) as SimklCache;
   // Watching show retains watchedEpisodes
   assert.deepEqual(slimParsed.items["1"].watchedEpisodes, ["1:1", "1:2"]);
-  // Completed and Dropped shows have watchedEpisodes stripped
+  // Completed shows have watchedEpisodes stripped; dropped shows retain partial progress
   assert.equal(slimParsed.items["2"].watchedEpisodes, undefined);
-  assert.equal(slimParsed.items["3"].watchedEpisodes, undefined);
+  assert.deepEqual(slimParsed.items["3"].watchedEpisodes, ["1:1"]);
   // In-memory cache is untouched
   assert.deepEqual(cache.items["2"].watchedEpisodes, ["1:1", "1:2", "1:3", "1:4"]);
 });

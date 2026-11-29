@@ -169,7 +169,7 @@ const PosterCard = memo(function PosterCard({
   const topLeftBadges = (hasDub ? 1 : 0) + (rerun || showCinema || newBadge ? 1 : 0);
   const ribbonLeft = showTop10 && settings.top10RibbonSide === "left";
   const ribbonRight = showTop10 && settings.top10RibbonSide === "right";
-  const resolvedImdb = useTmdbImdbId(meta.id);
+  const resolvedImdb = useTmdbImdbId(meta.id, meta.type === "movie" ? "movie" : "series");
   const imdbId = resolvedImdb ?? undefined;
   const cached = useOmdbScores(imdbId);
   const [animeImdb, setAnimeImdb] = useState<string | undefined>();
@@ -580,7 +580,11 @@ const PosterCard = memo(function PosterCard({
       if (wantTmdbPoster) {
         void tmdbIdFromImdb(settings.tmdbKey, meta.id, meta.type === "series" ? "series" : "movie");
       }
-      const id = await tmdbImdbId(settings.tmdbKey, meta.id);
+      const id = await tmdbImdbId(
+        settings.tmdbKey,
+        meta.id,
+        meta.type === "movie" ? "movie" : "series",
+      );
       if (!id) return;
       if (settings.omdbKey) omdbPrefetch(settings.omdbKey, id);
       if (settings.mdblistKey && wantMdblist) {

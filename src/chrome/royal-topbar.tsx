@@ -88,9 +88,7 @@ export function RoyalTopbar() {
         data-tv-top-chrome
         aria-hidden={chromeHidden}
         className={`pointer-events-none fixed inset-x-0 top-0 z-[60] flex h-20 items-center px-4 transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-          chromeHidden
-            ? "-translate-y-1.5 opacity-0"
-            : "translate-y-0 opacity-100"
+          chromeHidden ? "-translate-y-1.5 opacity-0" : "translate-y-0 opacity-100"
         }`}
       >
         <div
@@ -98,7 +96,7 @@ export function RoyalTopbar() {
           data-harbor-glass="dock"
           data-glass-tier="enhanced"
           onContextMenu={openEmptyMenu}
-          className="harbor-royal-bar pointer-events-auto grid h-14 w-full grid-cols-[1fr_auto] items-center gap-3 rounded-md border border-[color-mix(in_srgb,var(--color-accent)_22%,var(--color-edge))] bg-canvas/85 ps-3.5 pe-2 shadow-[inset_0_1px_0_color-mix(in_srgb,var(--color-accent)_14%,transparent),0_22px_60px_-26px_rgba(0,0,0,0.85)] backdrop-blur-xl"
+          className={`harbor-royal-bar ${chromeHidden ? "pointer-events-none" : "pointer-events-auto"} grid h-14 w-full grid-cols-[1fr_auto] items-center gap-3 rounded-md border border-[color-mix(in_srgb,var(--color-accent)_22%,var(--color-edge))] bg-canvas/85 ps-3.5 pe-2 shadow-[inset_0_1px_0_color-mix(in_srgb,var(--color-accent)_14%,transparent),0_22px_60px_-26px_rgba(0,0,0,0.85)] backdrop-blur-xl`}
         >
           <div className="flex min-w-0 items-center gap-2.5">
             <button

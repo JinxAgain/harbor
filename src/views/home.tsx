@@ -186,7 +186,7 @@ export function Home({
   const [addonsTick, setAddonsTick] = useState(0);
   const [buildTick, setBuildTick] = useState(0);
   const { isConnected: traktConnected, session: traktSession } = useTrakt();
-  const { isConnected: simklConnected } = useSimkl();
+  const { isConnected: simklConnected, session: simklSession } = useSimkl();
   const { isConnected: anilistConnected } = useAnilist();
   const letterboxd = useLetterboxd();
   const rowsRef = useRef<HomeRow[]>([]);
@@ -434,6 +434,8 @@ export function Home({
     };
   }, [
     simklConnected,
+    simklSession,
+    activeProfile?.id,
     settings.tmdbKey,
     settings.simklHomeRailsEnabled,
     settings.simklUpNextRailEnabled,
@@ -472,7 +474,7 @@ export function Home({
       cancelled = true;
       unsub();
     };
-  }, [simklConnected]);
+  }, [simklConnected, simklSession, activeProfile?.id]);
 
   useEffect(() => {
     if (!letterboxd.isActive) {

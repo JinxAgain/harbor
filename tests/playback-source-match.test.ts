@@ -668,3 +668,126 @@ test("selectSameSourceMatches prevents uncached shadowing, prefers exact infoHas
     [2, 0],
   );
 });
+
+test("audit regressions: DV+HDR10 vs DV exact sub-format match, uncached auto-attempt transport guard, and PlayPicker/BP parity", async () => {
+  const { readFileSync } = await import("node:fs");
+  const ts = (await import("typescript")).default;
+
+  // I15: matchPreviousDynamicRange=true prefers exact DV+HDR10 over pure DV (and pure DV over DV+HDR10)
+  const prevHybrid = {
+    addonId: "stremthru",
+    resolution: "4K",
+    hdrFormat: "DV+HDR10" as const,
+    releaseGroup: "PLAYWEB",
+    source: "WEB-DL",
+    savedAt: Date.now(),
+  };
+  const dvPure = {
+    id: "dv-pure",
+    addonId: "stremthru",
+    resolution: "4K",
+    hdrFormat: "DV" as const,
+    releaseGroupNormalized: "PLAYWEB",
+    source: "WEB-DL",
+    score: 100,
+    cached: true,
+  };
+  const dvHybrid = {
+    ...dvPure,
+    id: "dv-hybrid",
+    hdrFormat: "DV+HDR10" as const,
+    score: 80,
+  };
+  const hybridSel = selectSameSourceMatches([dvPure, dvHybrid], prevHybrid, {
+    isCached: (s) => s.cached,
+    policy: { dynamicRangePriority: ["dv", "hdr", "sdr"], matchPreviousDynamicRange: true },
+  });
+  assert.equal(hybridSel.best?.id, "dv-hybrid");
+
+  const prevPure = { ...prevHybrid, hdrFormat: "DV" as const };
+  const pureSel = selectSameSourceMatches([dvHybrid, dvPure], prevPure, {
+    isCached: (s) => s.cached,
+    policy: { dynamicRangePriority: ["hdr", "dv", "sdr"], matchPreviousDynamicRange: true },
+  });
+  assert.equal(pureSel.best?.id, "dv-pure");
+
+  // C5: canAutoAttemptUncachedStream rejects externalUrl/ytId and uncached-marker debrid streams
+  const pickerUtilsSrc = readFileSync(
+    new URL("../src/views/play-picker/picker-utils.ts", import.meta.url),
+    "utf8",
+  );
+  const code = ts.transpileModule(pickerUtilsSrc, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const mod = { exports: {} as any };
+  new Function("require", "module", "exports", code)(
+    (id: string) => {
+      if (id === "@/lib/streams/cached") {
+        return {
+          hasCachedMarker: () => false,
+          hasUncachedMarker: (s: any) => s.uncached === true,
+          hasDebridMarker: () => false,
+          isCached: () => false,
+          isExplicitlyUncached: () => false,
+          isPromoCard: () => false,
+        };
+      }
+      if (id === "@/lib/torrent/stremio-stream") {
+        return { engineP2pEligible: (s: any) => Boolean(s.infoHash) };
+      }
+      return {};
+    },
+    mod,
+    mod.exports,
+  );
+  const { canAutoAttemptUncachedStream } = mod.exports;
+  assert.equal(
+    canAutoAttemptUncachedStream(
+      { externalUrl: "https://ext" },
+      { hasDebrids: true, p2pAutoConsent: false },
+    ),
+    false,
+  );
+  assert.equal(
+    canAutoAttemptUncachedStream(
+      { infoHash: "abc", uncached: true },
+      { hasDebrids: true, p2pAutoConsent: false },
+    ),
+    false,
+  );
+  assert.equal(
+    canAutoAttemptUncachedStream(
+      { infoHash: "abc", uncached: false },
+      { hasDebrids: true, p2pAutoConsent: false },
+    ),
+    true,
+  );
+  assert.equal(
+    canAutoAttemptUncachedStream(
+      { url: "https://cdn/ep2.mkv" },
+      { hasDebrids: false, p2pAutoConsent: false },
+    ),
+    true,
+  );
+
+  // C6 / C7: Verify useStreamSwitcher uses srcRef and PlayPicker/BP pass matching preferredSource args
+  const switcherSrc = readFileSync(
+    new URL("../src/views/player/hooks/use-stream-switcher.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(switcherSrc, /const srcRef = useRef\(src\);\s*srcRef\.current = src;/);
+  assert.match(switcherSrc, /const curSrc = srcRef\.current;/);
+
+  const pickerSrc = readFileSync(new URL("../src/views/play-picker.tsx", import.meta.url), "utf8");
+  assert.match(pickerSrc, /preferredSourceStream:\s*sameSourceSelection\.best/);
+
+  const bpPlaySrc = readFileSync(
+    new URL("../src/views/big-picture/use-bp-stream-play.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    bpPlaySrc,
+    /const previousMatch = s\.previousPlayback \? s\.rememberedStream : null;/,
+  );
+  assert.match(bpPlaySrc, /previousMatch != null \|\|/);
+});
