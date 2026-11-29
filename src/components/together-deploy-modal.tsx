@@ -413,6 +413,12 @@ function ErrorPanel({
             {t("Try deploy again")}
           </button>
         </div>
+        <button
+          onClick={onEditToken}
+          className="self-center text-[12px] text-ink-subtle transition-colors hover:text-ink"
+        >
+          {t("API token")}
+        </button>
       </div>
     );
   }

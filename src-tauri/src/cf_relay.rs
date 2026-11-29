@@ -85,9 +85,38 @@ pub async fn cf_list_accounts(api_token: String) -> Result<Vec<CfAccount>, Strin
         .collect())
 }
 
+fn is_missing_subdomain_error(body: &Value) -> bool {
+    let Some(first) = body
+        .get("errors")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+    else {
+        return false;
+    };
+    let code = first.get("code").and_then(|v| v.as_i64()).unwrap_or(0);
+    let msg = first
+        .get("message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    code == 10007 || msg.contains("not found") || msg.contains("subdomain")
+}
+
 async fn ensure_subdomain(api_token: &str, account_id: &str) -> Result<String, String> {
     let url = format!("{CF_BASE}/accounts/{account_id}/workers/subdomain");
     let body = cf_get(&url, api_token).await?;
+    if !body
+        .get("success")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        if is_missing_subdomain_error(&body) {
+            return Err(
+                "This Cloudflare account doesn't have a workers.dev subdomain yet.".to_string(),
+            );
+        }
+        return Err(extract_error(&body));
+    }
     if let Some(sub) = body.pointer("/result/subdomain").and_then(|v| v.as_str()) {
         if !sub.is_empty() {
             return Ok(sub.to_string());
