@@ -17,7 +17,7 @@ test("formatPlaybackRate formats manual and Watch Together sync speeds cleanly",
   assert.equal(formatPlaybackRate(0.9500000000000001), "0.95x");
 });
 
-test("speed up/down shortcuts and Watch Together sync slowdown trigger speed feedback popups", () => {
+test("speed up/down shortcuts and host manual speed changes trigger speed feedback while Watch Together drift sync stays silent", () => {
   const keyboard = read("src/views/player/hooks/use-keyboard-shortcuts.ts");
   const roomSync = read("src/views/player/hooks/use-room-sync.ts");
   const stageOverlays = read("src/views/player/stage-overlays.tsx");
@@ -29,16 +29,9 @@ test("speed up/down shortcuts and Watch Together sync slowdown trigger speed fee
   assert.match(up, /onSpeedFeedback\?\.\(r, "manual"\)/);
   assert.match(shellLayer, /onSpeedFeedback\?\.\(r, "manual"\)/);
 
-  assert.match(
-    roomSync,
-    /b\.setRate\(slowRate\);\s*hostSlowdownActiveRef\.current = true;\s*onSpeedFeedbackRef\.current\?\.\(slowRate, "sync-slowdown"\)/,
-  );
-  assert.match(
-    roomSync,
-    /b\.setRate\(slowRate\);\s*onSpeedFeedbackRef\.current\?\.\(slowRate, "sync-slowdown"\)/,
-  );
-  assert.match(roomSync, /onSpeedFeedbackRef\.current\?\.\(baseRate, "sync-restored"\)/);
-  assert.match(roomSync, /onSpeedFeedbackRef\.current\?\.\(rate, "sync-restored"\)/);
+  assert.doesNotMatch(roomSync, /"sync-slowdown"/);
+  assert.doesNotMatch(roomSync, /"sync-restored"/);
+  assert.match(roomSync, /onSpeedFeedbackRef\.current\?\.\(rate, "manual"\)/);
 
   assert.match(
     stageOverlays,

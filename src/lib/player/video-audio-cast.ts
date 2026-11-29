@@ -96,8 +96,10 @@ export class VideoAudioCast {
         this.state.device ? this.update({ error: "video.cast.volume" }) : bridge.setVolume(value),
       setMuted: (value) =>
         this.state.device ? this.update({ error: "video.cast.volume" }) : bridge.setMuted(value),
-      setRate: (value) =>
-        this.state.device ? this.update({ error: "video.cast.settings" }) : bridge.setRate(value),
+      setRate: (value, options) =>
+        this.state.device
+          ? this.update({ error: "video.cast.settings" })
+          : bridge.setRate(value, options),
       setAudioTrack: (value) =>
         this.state.device
           ? this.update({ error: "video.cast.settings" })

@@ -11,10 +11,12 @@ import { isWindowsDesktop } from "@/lib/platform";
 import {
   HDR_STAGE_ADD_SUBTITLE,
   HDR_STAGE_ADD_SUBTITLE_RESULT,
+  HDR_STAGE_SET_RATE,
   HDR_STAGE_SET_SECONDARY_SUBTITLE_TRACK,
   HDR_STAGE_SET_SUBTITLE_TRACK,
   type HdrStageAddSubtitleRequest,
   type HdrStageAddSubtitleResult,
+  type HdrStageSetRateRequest,
   type HdrStageSubtitleTrackRequest,
 } from "@/lib/hdr-overlay";
 
@@ -91,8 +93,15 @@ export function createForwardingMpvBridge(): ForwardingBridge {
     setMuted(m) {
       void set("mute", m);
     },
-    setRate(r) {
-      void set("speed", r);
+    setRate(r, options) {
+      const request: HdrStageSetRateRequest = {
+        mediaKey,
+        rate: r,
+        preservePitch: options?.preservePitch,
+      };
+      void emitTo("main", HDR_STAGE_SET_RATE, request).catch((error) =>
+        console.warn("[hdr-overlay] could not forward playback rate", error),
+      );
     },
     setAudioTrack(id) {
       void set("aid", Number(id) || id);

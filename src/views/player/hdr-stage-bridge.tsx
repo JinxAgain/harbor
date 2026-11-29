@@ -8,6 +8,7 @@ import {
   HDR_STAGE_AUTOSYNC_RUN,
   HDR_STAGE_AUTOSYNC_STOP,
   HDR_STAGE_AUTOSYNC_SUSPEND,
+  HDR_STAGE_SET_RATE,
   HDR_STAGE_SET_SECONDARY_SUBTITLE_TRACK,
   HDR_STAGE_SET_SUB_DELAY,
   HDR_STAGE_SET_SUBTITLE_TRACK,
@@ -15,6 +16,7 @@ import {
   type HdrStageAddSubtitleRequest,
   type HdrStageAddSubtitleResult,
   type HdrStageAutoSyncActionRequest,
+  type HdrStageSetRateRequest,
   type HdrStageSubDelayRequest,
   type HdrStageSubtitleTrackRequest,
   type HdrNavigationRequest,
@@ -50,7 +52,10 @@ export type HdrStageHandlers = {
   autoSyncRevert: () => void;
   autoSyncDismiss: () => void;
   autoSyncSuspend?: () => void;
-} & Pick<PlayerBridge, "setSubtitleTrack" | "setSecondarySubtitleTrack" | "addSubtitle">;
+} & Pick<
+  PlayerBridge,
+  "setSubtitleTrack" | "setSecondarySubtitleTrack" | "addSubtitle" | "setRate"
+>;
 
 export function HdrStageBridge({
   active,
@@ -204,6 +209,18 @@ export function HdrStageBridge({
         if (!isCurrentMediaRequest(request.mediaKey)) return;
         if (typeof request.sec === "number" && Number.isFinite(request.sec)) {
           h().setSubDelay(request.sec);
+        }
+      });
+      await bind(HDR_STAGE_SET_RATE, (p) => {
+        const request = p as Partial<HdrStageSetRateRequest>;
+        if (!isCurrentMediaRequest(request.mediaKey)) return;
+        if (typeof request.rate === "number" && Number.isFinite(request.rate) && request.rate > 0) {
+          h().setRate(
+            request.rate,
+            typeof request.preservePitch === "boolean"
+              ? { preservePitch: request.preservePitch }
+              : undefined,
+          );
         }
       });
       await bind(HDR_STAGE_AUTOSYNC_RUN, (p) => {

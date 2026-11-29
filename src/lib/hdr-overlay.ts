@@ -13,6 +13,7 @@ export const HDR_STAGE_SET_SECONDARY_SUBTITLE_TRACK = "hdr-stage://set-secondary
 export const HDR_STAGE_ADD_SUBTITLE = "hdr-stage://add-subtitle";
 export const HDR_STAGE_ADD_SUBTITLE_RESULT = "hdr-stage://add-subtitle-result";
 export const HDR_STAGE_SET_SUB_DELAY = "hdr-stage://set-sub-delay";
+export const HDR_STAGE_SET_RATE = "hdr-stage://set-rate";
 export const HDR_STAGE_AUTOSYNC_RUN = "hdr-stage://autosync-run";
 export const HDR_STAGE_AUTOSYNC_STOP = "hdr-stage://autosync-stop";
 export const HDR_STAGE_AUTOSYNC_REVERT = "hdr-stage://autosync-revert";
@@ -22,6 +23,12 @@ export const HDR_STAGE_AUTOSYNC_SUSPEND = "hdr-stage://autosync-suspend";
 export type HdrStageSubDelayRequest = {
   mediaKey: string;
   sec: number;
+};
+
+export type HdrStageSetRateRequest = {
+  mediaKey: string;
+  rate: number;
+  preservePitch?: boolean;
 };
 
 export type HdrStageAutoSyncState = {

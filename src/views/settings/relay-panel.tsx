@@ -177,7 +177,7 @@ function PlaybackSyncGroup() {
       />
       <ToggleRow
         label={t("Smooth speed catch-up (Syncplay style)")}
-        sub={t("Gently slow down playback (0.95×) to correct small drift without jarring seeks.")}
+        sub={t("Gently slow down playback (0.98×) to correct small drift without jarring seeks.")}
         value={settings.togetherSlowOnDesync}
         onChange={(togetherSlowOnDesync) => update({ togetherSlowOnDesync })}
       />

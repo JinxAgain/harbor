@@ -11,6 +11,7 @@ import {
   HOST_HEARTBEAT_MS,
   SEEK_APPLY_DEBOUNCE_MS,
   SYNC_BEHIND_SUSTAINED_MS,
+  SYNC_BURST_COALESCE_MS,
   SYNC_DEFAULT_REWIND_THRESHOLD_S,
   SYNC_DRIFT_CONVERGED_S,
   SYNC_DRIFT_TOLERANCE_S,
@@ -20,8 +21,74 @@ import {
   SYNC_SEEK_JUMP_S,
   SYNC_SLOWDOWN_RATE,
   SYNC_SUPPRESS_MS,
+  SYNC_SUSTAINED_DRIFT_MS,
+  SYNC_SUSTAINED_MIN_SAMPLES,
+  SYNC_SUSTAINED_MIN_SPAN_MS,
 } from "../player-utils";
 import { useSettings } from "@/lib/settings";
+
+const CLOCK_WINDOW_BUCKET_MS = 60_000;
+
+type MinWindowState = {
+  bucketStart: number;
+  currentMin: number;
+  prevMin: number;
+};
+
+function pushMinWindow(
+  win: MinWindowState | null,
+  value: number,
+  now: number,
+): { win: MinWindowState; min: number } {
+  if (!win || now < win.bucketStart || now - win.bucketStart >= CLOCK_WINDOW_BUCKET_MS * 2) {
+    const next: MinWindowState = { bucketStart: now, currentMin: value, prevMin: value };
+    return { win: next, min: value };
+  }
+  if (now - win.bucketStart >= CLOCK_WINDOW_BUCKET_MS) {
+    const next: MinWindowState = { bucketStart: now, currentMin: value, prevMin: win.currentMin };
+    return { win: next, min: Math.min(next.currentMin, next.prevMin) };
+  }
+  const currentMin = Math.min(win.currentMin, value);
+  return {
+    win: { bucketStart: win.bucketStart, currentMin, prevMin: win.prevMin },
+    min: Math.min(currentMin, win.prevMin),
+  };
+}
+
+type DriftTracker = {
+  since: number;
+  lastAt: number;
+  samples: number;
+};
+
+function advanceDriftTracker(
+  tracker: DriftTracker | null,
+  active: boolean,
+  now: number,
+  minSpanMs: number,
+): DriftTracker | null {
+  if (!active) return null;
+  if (!tracker) {
+    return { since: now, lastAt: now, samples: 1 };
+  }
+  if (now - tracker.lastAt >= minSpanMs) {
+    return {
+      since: tracker.since,
+      lastAt: now,
+      samples: tracker.samples + 1,
+    };
+  }
+  return tracker;
+}
+
+function isDriftSustained(
+  tracker: DriftTracker | null,
+  now: number,
+  sustainedMs: number,
+  minSamples: number,
+): boolean {
+  return tracker != null && tracker.samples >= minSamples && now - tracker.since >= sustainedMs;
+}
 
 type ForeignNotice = { title: string | null; from: string };
 
@@ -163,8 +230,10 @@ export function useRoomSync(params: {
   const syncCatchUpRef = useRef(false);
   const syncCatchUpUntilRef = useRef(0);
   const syncSpeedAdjustedRef = useRef<-1 | 0 | 1>(0);
-  const behindSinceRef = useRef<number | null>(null);
+  const behindTrackerRef = useRef<DriftTracker | null>(null);
+  const aheadTrackerRef = useRef<DriftTracker | null>(null);
   const behindResetUntilRef = useRef(0);
+  const aheadResetUntilRef = useRef(0);
   const lastAppliedStateAtRef = useRef(0);
   const lastSeekAtRef = useRef(0);
   const lastSeekTargetRef = useRef<number | null>(null);
@@ -182,13 +251,19 @@ export function useRoomSync(params: {
         updatedAt?: number;
         rtt?: number;
         receivedAt: number;
+        sentLocalAt: number;
       }
     >
   >(new Map());
+  const guestClockWindowsRef = useRef<Map<string, MinWindowState>>(new Map());
+  const guestRttWindowsRef = useRef<Map<string, MinWindowState>>(new Map());
   const hostSeekGraceUntilRef = useRef(0);
   const hostRewindCooldownUntilRef = useRef(0);
   const hostBehindSinceRef = useRef<number | null>(null);
+  const hostSlowdownTrackerRef = useRef<DriftTracker | null>(null);
   const hostSlowdownActiveRef = useRef(false);
+  const hostSlowdownClearUntilRef = useRef(0);
+  const lastHostReportAtRef = useRef(0);
   const lastHostPosRef = useRef(0);
   const lastHostTickAtRef = useRef(0);
   const hostPendingSeekRef = useRef<{ targetPos: number; at: number; until: number } | null>(null);
@@ -222,26 +297,58 @@ export function useRoomSync(params: {
   const rateRef = useRef(snap.rate);
   rateRef.current = snap.rate;
   const hostBaseRateRef = useRef(snap.rate || 1);
+  const syncSlowdownActive =
+    hostSlowdownActiveRef.current ||
+    syncSpeedAdjustedRef.current !== 0 ||
+    Date.now() < hostSlowdownClearUntilRef.current;
   if (
-    !hostSlowdownActiveRef.current ||
-    Math.abs(snap.rate - hostBaseRateRef.current * SYNC_SLOWDOWN_RATE) > 0.02
+    !syncSlowdownActive ||
+    Math.abs(snap.rate - hostBaseRateRef.current * SYNC_SLOWDOWN_RATE) > 0.005
   ) {
     hostBaseRateRef.current = snap.rate || 1;
   }
 
+  const applySyncRate = (
+    b: PlayerBridge,
+    targetRate: number,
+    baseRate: number,
+    isSyncSlowdown: boolean,
+  ) => {
+    const preservePitch = !(isSyncSlowdown && Math.abs(baseRate - 1) < 0.01);
+    hostBaseRateRef.current = baseRate;
+    rateRef.current = targetRate;
+    b.setRate(targetRate, { preservePitch });
+  };
+
   useEffect(() => {
+    if (syncSpeedAdjustedRef.current !== 0 || hostSlowdownActiveRef.current) {
+      const restoreBase = hostBaseRateRef.current || 1;
+      if (bridgeRef.current) {
+        applySyncRate(bridgeRef.current, restoreBase, restoreBase, false);
+      }
+      hostSlowdownClearUntilRef.current = Date.now() + 600;
+      hostBaseRateRef.current = restoreBase;
+    } else {
+      hostBaseRateRef.current = snap.rate || 1;
+    }
     syncCatchUpRef.current = false;
     syncCatchUpUntilRef.current = 0;
     syncSpeedAdjustedRef.current = 0;
-    behindSinceRef.current = null;
+    behindTrackerRef.current = null;
+    aheadTrackerRef.current = null;
     behindResetUntilRef.current = 0;
+    aheadResetUntilRef.current = 0;
     lastAppliedStateAtRef.current = 0;
     lastSeekTargetRef.current = null;
     guestReportsRef.current.clear();
+    guestClockWindowsRef.current.clear();
+    guestRttWindowsRef.current.clear();
     hostSeekGraceUntilRef.current = 0;
     hostRewindCooldownUntilRef.current = 0;
     hostBehindSinceRef.current = null;
+    hostSlowdownTrackerRef.current = null;
     hostSlowdownActiveRef.current = false;
+    lastHostReportAtRef.current = 0;
     lastHostPosRef.current = 0;
     lastHostTickAtRef.current = 0;
     hostPendingSeekRef.current = null;
@@ -251,13 +358,20 @@ export function useRoomSync(params: {
     hostExplicitSeekRef.current = false;
     prevAudioIdRef.current = selectedAudioId;
     prevSubIdRef.current = selectedSubId;
-    hostBaseRateRef.current = snap.rate || 1;
   }, [src.url, mediaKey, inRoom]);
 
   useEffect(() => {
     return () => {
       if (syncSpeedAdjustedRef.current !== 0 || hostSlowdownActiveRef.current) {
-        bridgeRef.current?.setRate(hostBaseRateRef.current || 1);
+        if (bridgeRef.current) {
+          applySyncRate(
+            bridgeRef.current,
+            hostBaseRateRef.current || 1,
+            hostBaseRateRef.current || 1,
+            false,
+          );
+        }
+        hostSlowdownClearUntilRef.current = Date.now() + 600;
         syncSpeedAdjustedRef.current = 0;
         hostSlowdownActiveRef.current = false;
       }
@@ -357,9 +471,10 @@ export function useRoomSync(params: {
     }
     if (!playing && hostSlowdownActiveRef.current) {
       const base = hostBaseRateRef.current || 1;
-      bridgeRef.current?.setRate(base);
+      if (bridgeRef.current) applySyncRate(bridgeRef.current, base, base, false);
       hostSlowdownActiveRef.current = false;
-      onSpeedFeedbackRef.current?.(base, "sync-restored");
+      hostSlowdownClearUntilRef.current = now + 600;
+      hostSlowdownTrackerRef.current = null;
     }
     publishHostStateNow({ playing });
   };
@@ -376,13 +491,14 @@ export function useRoomSync(params: {
     hostSeekGraceUntilRef.current = now + 5000;
     hostPendingSeekRef.current = { targetPos, at: now, until: now + 2500 };
     hostBehindSinceRef.current = null;
+    hostSlowdownTrackerRef.current = null;
     lastHostPosRef.current = targetPos;
     lastHostTickAtRef.current = now;
     if (hostSlowdownActiveRef.current) {
       const base = hostBaseRateRef.current || 1;
-      bridgeRef.current?.setRate(base);
+      if (bridgeRef.current) applySyncRate(bridgeRef.current, base, base, false);
       hostSlowdownActiveRef.current = false;
-      onSpeedFeedbackRef.current?.(base, "sync-restored");
+      hostSlowdownClearUntilRef.current = now + 600;
     }
     publishHostStateNow({
       positionSeconds: targetPos,
@@ -400,8 +516,10 @@ export function useRoomSync(params: {
     lastSeekAtRef.current = now;
     syncCatchUpRef.current = true;
     syncCatchUpUntilRef.current = now + 4000;
-    behindSinceRef.current = null;
+    behindTrackerRef.current = null;
+    aheadTrackerRef.current = null;
     behindResetUntilRef.current = now + 3000;
+    aheadResetUntilRef.current = now + 3000;
   };
 
   useEffect(() => {
@@ -450,10 +568,11 @@ export function useRoomSync(params: {
       if (isHostJump) {
         hostSeekGraceUntilRef.current = now + 5000;
         hostBehindSinceRef.current = null;
+        hostSlowdownTrackerRef.current = null;
         if (hostSlowdownActiveRef.current) {
-          bridgeRef.current?.setRate(baseRate);
+          if (bridgeRef.current) applySyncRate(bridgeRef.current, baseRate, baseRate, false);
           hostSlowdownActiveRef.current = false;
-          onSpeedFeedbackRef.current?.(baseRate, "sync-restored");
+          hostSlowdownClearUntilRef.current = now + 600;
         }
       }
       lastHostPosRef.current = pos;
@@ -464,6 +583,10 @@ export function useRoomSync(params: {
       for (const [from, report] of guestReportsRef.current) {
         if (!activeParticipantIds.has(from) || now - report.receivedAt > 5000) {
           guestReportsRef.current.delete(from);
+          if (!activeParticipantIds.has(from)) {
+            guestClockWindowsRef.current.delete(from);
+            guestRttWindowsRef.current.delete(from);
+          }
         }
       }
 
@@ -471,6 +594,7 @@ export function useRoomSync(params: {
       const matchingGuestPositions: number[] = [];
       const bufferingGuestPositions: number[] = [];
       let anyGuestBuffering = false;
+      let newestReportAt = 0;
       for (const [from, r] of guestReportsRef.current) {
         if (from === clientId) continue;
         if (r.mediaId !== src.meta.id) continue;
@@ -480,9 +604,8 @@ export function useRoomSync(params: {
         if (se && le && (se.season !== le.season || se.episode !== le.episode)) continue;
         if (r.positionSeconds <= 2) continue;
         if (!r.playing && !r.buffering) continue;
-        const rtt = typeof r.rtt === "number" && r.rtt > 0 ? r.rtt : 0;
-        const transit = rtt / 2 / 1000;
-        const age = Math.max(0, (now - r.receivedAt) / 1000) + transit;
+        if (r.receivedAt > newestReportAt) newestReportAt = r.receivedAt;
+        const age = Math.max(0, (now - r.sentLocalAt) / 1000);
         const guestPos = r.positionSeconds + (r.playing && !r.buffering ? age * baseRate : 0);
         matchingGuestPositions.push(guestPos);
         if (r.buffering) {
@@ -490,8 +613,14 @@ export function useRoomSync(params: {
           bufferingGuestPositions.push(guestPos);
         }
       }
+      if (matchingGuestPositions.length === 0) {
+        lastHostReportAtRef.current = 0;
+      }
 
       const b = bridgeRef.current;
+      const sustainedMs = SYNC_SUSTAINED_DRIFT_MS ?? 3000;
+      const minSamples = SYNC_SUSTAINED_MIN_SAMPLES ?? 2;
+      const minSpanMs = SYNC_SUSTAINED_MIN_SPAN_MS ?? 800;
       if (
         b &&
         matchingGuestPositions.length > 0 &&
@@ -520,11 +649,12 @@ export function useRoomSync(params: {
             lastHostPosRef.current = minBufferingPos;
             lastHostTickAtRef.current = now;
             hostBehindSinceRef.current = null;
+            hostSlowdownTrackerRef.current = null;
             hostRewindCooldownUntilRef.current = now + 5000;
             if (hostSlowdownActiveRef.current) {
-              b.setRate(baseRate);
+              applySyncRate(b, baseRate, baseRate, false);
               hostSlowdownActiveRef.current = false;
-              onSpeedFeedbackRef.current?.(baseRate, "sync-restored");
+              hostSlowdownClearUntilRef.current = now + 600;
             }
             publishState({
               mediaId: src.meta.id,
@@ -552,34 +682,58 @@ export function useRoomSync(params: {
           hostBehindSinceRef.current = null;
         }
 
+        const hostAheadRaw =
+          togetherSlowOnDesync &&
+          hostDrift > SYNC_DRIFT_TOLERANCE_S &&
+          hostDrift < togetherRewindThresholdSec;
+        if (!hostAheadRaw) {
+          hostSlowdownTrackerRef.current = null;
+        } else if (newestReportAt > lastHostReportAtRef.current) {
+          lastHostReportAtRef.current = newestReportAt;
+          hostSlowdownTrackerRef.current = advanceDriftTracker(
+            hostSlowdownTrackerRef.current,
+            true,
+            newestReportAt,
+            minSpanMs,
+          );
+        }
+        const hostAheadSustained = isDriftSustained(
+          hostSlowdownTrackerRef.current,
+          now,
+          sustainedMs,
+          minSamples,
+        );
         const shouldSlowdown =
           togetherSlowOnDesync &&
-          ((hostDrift > SYNC_DRIFT_TOLERANCE_S && hostDrift < togetherRewindThresholdSec) ||
+          ((hostAheadRaw && (hostSlowdownActiveRef.current || hostAheadSustained)) ||
             (anyGuestBuffering && hostDrift > 0.5));
 
         if (shouldSlowdown) {
           const slowRate = baseRate * SYNC_SLOWDOWN_RATE;
-          if (Math.abs(rateRef.current - slowRate) > 0.01) {
-            b.setRate(slowRate);
+          if (Math.abs(rateRef.current - slowRate) > 0.005) {
+            applySyncRate(b, slowRate, baseRate, true);
             hostSlowdownActiveRef.current = true;
-            onSpeedFeedbackRef.current?.(slowRate, "sync-slowdown");
             console.info(
               `[together] host-slowdown to ${slowRate.toFixed(3)} (drift ${hostDrift.toFixed(2)}s)`,
             );
           }
         } else if (hostSlowdownActiveRef.current) {
           if (hostDrift <= SYNC_DRIFT_CONVERGED_S && !anyGuestBuffering) {
-            b.setRate(baseRate);
+            applySyncRate(b, baseRate, baseRate, false);
             hostSlowdownActiveRef.current = false;
-            onSpeedFeedbackRef.current?.(baseRate, "sync-restored");
+            hostSlowdownClearUntilRef.current = now + 600;
+            hostSlowdownTrackerRef.current = null;
             console.info(`[together] host-slowdown converged (drift ${hostDrift.toFixed(2)}s)`);
           }
         }
-      } else if (hostSlowdownActiveRef.current && b) {
-        b.setRate(baseRate);
-        hostSlowdownActiveRef.current = false;
-        hostBehindSinceRef.current = null;
-        onSpeedFeedbackRef.current?.(baseRate, "sync-restored");
+      } else {
+        hostSlowdownTrackerRef.current = null;
+        if (hostSlowdownActiveRef.current && b) {
+          applySyncRate(b, baseRate, baseRate, false);
+          hostSlowdownActiveRef.current = false;
+          hostSlowdownClearUntilRef.current = now + 600;
+          hostBehindSinceRef.current = null;
+        }
       }
 
       publishState({
@@ -665,7 +819,37 @@ export function useRoomSync(params: {
       const b = bridgeRef.current;
       if (!b) return;
       if (command.action === "report") {
-        guestReportsRef.current.set(from, { ...command, receivedAt: Date.now() });
+        const receivedAt = Date.now();
+        const rawRtt =
+          typeof command.rtt === "number" && Number.isFinite(command.rtt) && command.rtt > 0
+            ? command.rtt
+            : null;
+        let transit = 0;
+        if (rawRtt != null && rawRtt <= 10_000) {
+          const prevRttWin = guestRttWindowsRef.current.get(from) ?? null;
+          const { win: rttWin, min: minRtt } = pushMinWindow(prevRttWin, rawRtt, receivedAt);
+          guestRttWindowsRef.current.set(from, rttWin);
+          transit = Math.min(1000, minRtt / 2);
+        } else {
+          const prevRttWin = guestRttWindowsRef.current.get(from) ?? null;
+          if (prevRttWin) {
+            transit = Math.min(1000, Math.min(prevRttWin.currentMin, prevRttWin.prevMin) / 2);
+          }
+        }
+        const arrivalEst = receivedAt - transit;
+        let sentLocalAt = arrivalEst;
+        if (typeof command.updatedAt === "number" && Number.isFinite(command.updatedAt)) {
+          const prevWin = guestClockWindowsRef.current.get(from) ?? null;
+          const { win, min: minRawOffset } = pushMinWindow(
+            prevWin,
+            receivedAt - command.updatedAt,
+            receivedAt,
+          );
+          guestClockWindowsRef.current.set(from, win);
+          const estimated = Math.min(arrivalEst, command.updatedAt + minRawOffset - transit);
+          sentLocalAt = Math.max(receivedAt - 30_000, estimated);
+        }
+        guestReportsRef.current.set(from, { ...command, receivedAt, sentLocalAt });
         return;
       }
       if (guestControlRef && !guestControlRef.current) {
@@ -687,11 +871,12 @@ export function useRoomSync(params: {
       } else if (command.action === "seek") {
         hostSeekGraceUntilRef.current = Date.now() + 5000;
         hostBehindSinceRef.current = null;
+        hostSlowdownTrackerRef.current = null;
         if (hostSlowdownActiveRef.current) {
           const base = hostBaseRateRef.current || 1;
-          b.setRate(base);
+          applySyncRate(b, base, base, false);
           hostSlowdownActiveRef.current = false;
-          onSpeedFeedbackRef.current?.(base, "sync-restored");
+          hostSlowdownClearUntilRef.current = Date.now() + 600;
         }
         if (typeof command.seq === "number") {
           const last = seekSeqRef.current.get(from);
@@ -706,10 +891,24 @@ export function useRoomSync(params: {
     return off;
   }, [inRoom, isHost, onIncomingCommand, bridgeRef, cast]);
 
+  const pendingHeartbeatRef = useRef<SyncState | null>(null);
+  const coalesceTimerRef = useRef<number | null>(null);
+  const lastIncomingRateRef = useRef(1);
+  const lastIncomingBufferingRef = useRef(false);
+
   useEffect(() => {
     if (!inRoom) return;
-    return onIncomingState((state) => {
-      if (state.updatedBy === clientId) return;
+    const clearCoalesce = () => {
+      if (coalesceTimerRef.current != null) {
+        if (typeof window !== "undefined" && typeof window.clearTimeout === "function") {
+          window.clearTimeout(coalesceTimerRef.current);
+        }
+        coalesceTimerRef.current = null;
+      }
+      pendingHeartbeatRef.current = null;
+    };
+
+    const processIncomingState = (state: SyncState) => {
       if (cast?.activeRef.current) return;
       const b = bridgeRef.current;
       if (!b) return;
@@ -719,8 +918,6 @@ export function useRoomSync(params: {
         return;
       }
       if (!state.mediaId) return;
-      if (state.updatedAt < lastAppliedStateAtRef.current) return;
-      lastAppliedStateAtRef.current = state.updatedAt;
 
       const curSnap = snapRef.current;
       const isFrameReady =
@@ -766,7 +963,16 @@ export function useRoomSync(params: {
         }
       }
 
+      const prevIncomingRate = lastIncomingRateRef.current;
       const rate = syncRate(state);
+      const hostRateChanged = Math.abs(rate - prevIncomingRate) > 0.005;
+      lastIncomingRateRef.current = rate;
+      lastIncomingBufferingRef.current = Boolean(state.buffering);
+      const isFirstSync = !initialSyncDoneRef.current;
+      initialSyncDoneRef.current = true;
+      if (hostRateChanged) {
+        onSpeedFeedbackRef.current?.(rate, "manual");
+      }
       const isPlaying = curSnap.status === "playing";
       const playStateChanged = state.playing !== isPlaying;
 
@@ -788,69 +994,99 @@ export function useRoomSync(params: {
         syncCatchUpUntilRef.current = 0;
       }
 
-      // Track duration spent lagging behind host (Syncplay-style behind reset)
+      const sustainedMs = SYNC_SUSTAINED_DRIFT_MS ?? 3000;
+      const minSamples = SYNC_SUSTAINED_MIN_SAMPLES ?? 2;
+      const minSpanMs = SYNC_SUSTAINED_MIN_SPAN_MS ?? 800;
+      const bothPaused = !state.playing && !isPlaying;
+      const largeJump = absDrift >= SYNC_SEEK_JUMP_S;
+
+      // Track sustained drift symmetrically in both directions
       const canAccumulateBehind =
         signedDrift < -SYNC_DRIFT_TOLERANCE_S &&
         !state.buffering &&
-        !bufferingRef.current &&
-        !syncCatchUpRef.current &&
-        isPlaying &&
+        (isPlaying || bothPaused) &&
+        ((!bufferingRef.current && !syncCatchUpRef.current) || largeJump) &&
         now >= behindResetUntilRef.current;
+      behindTrackerRef.current = advanceDriftTracker(
+        behindTrackerRef.current,
+        canAccumulateBehind,
+        now,
+        minSpanMs,
+      );
 
-      if (canAccumulateBehind) {
-        if (behindSinceRef.current == null) {
-          behindSinceRef.current = now;
-        }
-      } else {
-        behindSinceRef.current = null;
-        if (bufferingRef.current) {
-          behindResetUntilRef.current = now + 3000;
-        }
+      const canAccumulateAhead =
+        signedDrift > SYNC_DRIFT_TOLERANCE_S &&
+        !state.buffering &&
+        (isPlaying || bothPaused) &&
+        ((!bufferingRef.current && !syncCatchUpRef.current) || largeJump) &&
+        now >= aheadResetUntilRef.current;
+      aheadTrackerRef.current = advanceDriftTracker(
+        aheadTrackerRef.current,
+        canAccumulateAhead,
+        now,
+        minSpanMs,
+      );
+
+      if (bufferingRef.current && !largeJump) {
+        behindResetUntilRef.current = now + 3000;
+        aheadResetUntilRef.current = now + 3000;
       }
+
+      const aheadSustained = isDriftSustained(
+        aheadTrackerRef.current,
+        now,
+        sustainedMs,
+        minSamples,
+      );
 
       // 1. Smooth speed catch-up (Syncplay-style)
       // Only slow down when ahead (signedDrift > SYNC_DRIFT_TOLERANCE_S).
       // Never speed up above normal rate when lagging behind! Lag is absorbed by the host slowing down/rewinding.
       if (togetherSlowOnDesync && state.playing && isPlaying) {
-        if (signedDrift > SYNC_DRIFT_TOLERANCE_S && absDrift < togetherRewindThresholdSec) {
+        const keepOrStartSlowdown =
+          signedDrift > SYNC_DRIFT_TOLERANCE_S &&
+          absDrift < togetherRewindThresholdSec &&
+          (syncSpeedAdjustedRef.current === 1 || aheadSustained);
+        const stayInHysteresis =
+          syncSpeedAdjustedRef.current === 1 &&
+          signedDrift > SYNC_DRIFT_CONVERGED_S &&
+          absDrift < togetherRewindThresholdSec;
+
+        if (keepOrStartSlowdown || stayInHysteresis) {
           const slowRate = rate * SYNC_SLOWDOWN_RATE;
-          if (Math.abs(rateRef.current - slowRate) > 0.01) {
+          if (Math.abs(rateRef.current - slowRate) > 0.005 || hostRateChanged) {
             console.info(
               `[together] speed-adjust slow down to ${slowRate.toFixed(3)} (drift ${signedDrift.toFixed(2)}s)`,
             );
-            b.setRate(slowRate);
-            onSpeedFeedbackRef.current?.(slowRate, "sync-slowdown");
+            applySyncRate(b, slowRate, rate, true);
           }
           syncSpeedAdjustedRef.current = 1;
         } else {
-          const aheadConverged =
-            syncSpeedAdjustedRef.current === 1 &&
-            (signedDrift <= SYNC_DRIFT_CONVERGED_S || absDrift >= togetherRewindThresholdSec);
-          if (aheadConverged) {
+          if (syncSpeedAdjustedRef.current === 1) {
             console.info(
               `[together] speed-adjust restored to ${rate.toFixed(3)} (drift ${signedDrift.toFixed(2)}s)`,
             );
-            b.setRate(rate);
+            applySyncRate(b, rate, rate, false);
             syncSpeedAdjustedRef.current = 0;
-            onSpeedFeedbackRef.current?.(rate, "sync-restored");
-          } else if (
-            syncSpeedAdjustedRef.current === 0 &&
-            Math.abs(rate - rateRef.current) > 0.01
-          ) {
-            b.setRate(rate);
-            onSpeedFeedbackRef.current?.(rate, "manual");
+            hostSlowdownClearUntilRef.current = now + 600;
+          } else if (Math.abs(rate - rateRef.current) > 0.005 || hostRateChanged) {
+            applySyncRate(b, rate, rate, false);
           }
         }
       } else if (!state.playing || !isPlaying) {
         if (syncSpeedAdjustedRef.current !== 0) {
-          b.setRate(rate);
+          applySyncRate(b, rate, rate, false);
           syncSpeedAdjustedRef.current = 0;
-          onSpeedFeedbackRef.current?.(rate, "sync-restored");
+          hostSlowdownClearUntilRef.current = now + 600;
+        } else if (Math.abs(rate - rateRef.current) > 0.005 || hostRateChanged) {
+          applySyncRate(b, rate, rate, false);
         }
-      } else if (Math.abs(rate - rateRef.current) > 0.01) {
+      } else if (Math.abs(rate - rateRef.current) > 0.005 || hostRateChanged) {
+        if (syncSpeedAdjustedRef.current !== 0) {
+          hostSlowdownClearUntilRef.current = now + 600;
+        }
         syncSpeedAdjustedRef.current = 0;
-        b.setRate(rate);
-        onSpeedFeedbackRef.current?.(rate, "manual");
+        applySyncRate(b, rate, rate, false);
       }
 
       // 2. Hard seek check:
@@ -872,13 +1108,18 @@ export function useRoomSync(params: {
 
       const sustainedBehind =
         !state.buffering &&
-        behindSinceRef.current != null &&
-        now - behindSinceRef.current >= SYNC_BEHIND_SUSTAINED_MS;
-      const behindEligible =
+        isDriftSustained(behindTrackerRef.current, now, sustainedMs, minSamples);
+      const sustainedAhead = isDriftSustained(
+        aheadTrackerRef.current,
+        now,
+        sustainedMs,
+        minSamples,
+      );
+      const driftEligible =
         state.doSeek === true ||
-        signedDrift >= 0 ||
-        (!state.buffering && (absDrift >= SYNC_SEEK_JUMP_S || sustainedBehind));
-      const driftRequiresHardSeek = absDrift >= effectiveThreshold && behindEligible;
+        isFirstSync ||
+        (signedDrift >= 0 ? sustainedAhead : sustainedBehind);
+      const driftRequiresHardSeek = absDrift >= effectiveThreshold && driftEligible;
 
       const playStateRequiresSeek =
         playStateChanged && (togetherSyncOnPause || absDrift >= effectiveThreshold);
@@ -897,7 +1138,7 @@ export function useRoomSync(params: {
         if (
           !inCooldown &&
           !isDuplicateSeek &&
-          (!bufferingRef.current || absDrift >= SYNC_SEEK_JUMP_S)
+          (!bufferingRef.current || absDrift >= SYNC_SEEK_JUMP_S || state.doSeek === true)
         ) {
           console.info(
             `[together] hard-seek to ${target.toFixed(2)}s (drift ${signedDrift.toFixed(2)}s, doSeek: ${state.doSeek === true})`,
@@ -906,12 +1147,14 @@ export function useRoomSync(params: {
           lastSeekAtRef.current = now;
           lastSeekTargetRef.current = target;
           if (syncSpeedAdjustedRef.current !== 0) {
-            b.setRate(rate);
+            applySyncRate(b, rate, rate, false);
             syncSpeedAdjustedRef.current = 0;
-            onSpeedFeedbackRef.current?.(rate, "sync-restored");
+            hostSlowdownClearUntilRef.current = now + 600;
           }
-          behindSinceRef.current = null;
+          behindTrackerRef.current = null;
+          aheadTrackerRef.current = null;
           behindResetUntilRef.current = now + 3000;
+          aheadResetUntilRef.current = now + 3000;
           syncCatchUpRef.current = true;
           syncCatchUpUntilRef.current = now + 6000;
         }
@@ -921,7 +1164,77 @@ export function useRoomSync(params: {
         if (state.playing && !isPlaying) b.play().catch(() => {});
         if (!state.playing && isPlaying) b.pause();
       }
+    };
+
+    const off = onIncomingState((state) => {
+      if (state.updatedBy === clientId) return;
+      if (cast?.activeRef.current) return;
+      if (!bridgeRef.current) return;
+      const curSrc = srcRef.current;
+      if (isDifferentMedia(state, curSrc)) {
+        clearCoalesce();
+        setForeignNotice({ title: state.mediaTitle, from: state.updatedBy });
+        return;
+      }
+      if (!state.mediaId) return;
+      const now = Date.now();
+      if (lastAppliedStateAtRef.current > now + 5_000) {
+        lastAppliedStateAtRef.current = 0;
+      }
+      if (state.updatedAt < lastAppliedStateAtRef.current) return;
+      lastAppliedStateAtRef.current = state.updatedAt;
+
+      const curSnap = snapRef.current;
+      const isFrameReady =
+        curSnap.firstFrameReady !== undefined
+          ? Boolean(curSnap.firstFrameReady || selfFrameReadyRef.current)
+          : selfFrameReadyRef.current
+            ? true
+            : curSnap.status === "playing";
+      const canCoalesce = typeof window !== "undefined" && typeof window.setTimeout === "function";
+      const rate = syncRate(state);
+      const isPlaying = curSnap.status === "playing";
+      const isRoutineHeartbeat =
+        canCoalesce &&
+        initialSyncDoneRef.current &&
+        state.doSeek !== true &&
+        curSnap.status !== "loading" &&
+        curSnap.status !== "idle" &&
+        curSnap.status !== "error" &&
+        curSnap.status !== "ended" &&
+        durationRef.current > 0 &&
+        isFrameReady &&
+        state.playing === isPlaying &&
+        Boolean(state.buffering) === Boolean(lastIncomingBufferingRef.current) &&
+        Math.abs(rate - lastIncomingRateRef.current) <= 0.005;
+
+      if (isRoutineHeartbeat) {
+        pendingHeartbeatRef.current = state;
+        if (coalesceTimerRef.current == null) {
+          const coalesceMs = SYNC_BURST_COALESCE_MS ?? 80;
+          let fired = false;
+          const timerId = window.setTimeout(() => {
+            fired = true;
+            coalesceTimerRef.current = null;
+            const latest = pendingHeartbeatRef.current;
+            pendingHeartbeatRef.current = null;
+            if (latest) processIncomingState(latest);
+          }, coalesceMs);
+          coalesceTimerRef.current = fired ? null : timerId;
+        }
+        return;
+      }
+
+      clearCoalesce();
+      processIncomingState(state);
     });
+
+    return () => {
+      clearCoalesce();
+      lastIncomingRateRef.current = 1;
+      lastIncomingBufferingRef.current = false;
+      off();
+    };
   }, [
     inRoom,
     onIncomingState,
@@ -1231,8 +1544,11 @@ export function useRoomSync(params: {
     initialSyncDoneRef.current = true;
     const target = syncTarget(state, durationRef.current);
     suppressOutgoingFor(SYNC_SUPPRESS_MS);
-    console.info(`[together] initial-sync to ${target.toFixed(2)}s (rate ${syncRate(state)})`);
-    b.setRate(syncRate(state));
+    const initialRate = syncRate(state);
+    lastIncomingRateRef.current = initialRate;
+    lastIncomingBufferingRef.current = Boolean(state.buffering);
+    console.info(`[together] initial-sync to ${target.toFixed(2)}s (rate ${initialRate})`);
+    applySyncRate(b, initialRate, initialRate, false);
     const now = Date.now();
     lastSeekAtRef.current = now;
     syncCatchUpRef.current = true;
@@ -1331,7 +1647,9 @@ export function useRoomSync(params: {
       );
       const now = Date.now();
       behindResetUntilRef.current = now + 4000;
-      behindSinceRef.current = null;
+      aheadResetUntilRef.current = now + 4000;
+      behindTrackerRef.current = null;
+      aheadTrackerRef.current = null;
       syncCatchUpRef.current = true;
       syncCatchUpUntilRef.current = now + 4000;
       if (!isHost && sendCommand && (initialSyncDoneRef.current || hasStarted)) {
@@ -1348,8 +1666,11 @@ export function useRoomSync(params: {
         });
       }
     } else if (subChanged) {
-      behindResetUntilRef.current = Date.now() + 2000;
-      behindSinceRef.current = null;
+      const now = Date.now();
+      behindResetUntilRef.current = now + 2000;
+      aheadResetUntilRef.current = now + 2000;
+      behindTrackerRef.current = null;
+      aheadTrackerRef.current = null;
     }
   }, [
     inRoom,

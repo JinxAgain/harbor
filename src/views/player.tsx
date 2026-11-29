@@ -1819,6 +1819,7 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
             bridgeRef.current?.addSubtitle(url, lang, title, select, metadata) ??
             Promise.resolve(false),
           setSubDelay: handleManualSubDelay,
+          setRate: (r, options) => bridgeRef.current?.setRate(r, options),
           autoSyncRun: hdrAutoSyncActions.run,
           autoSyncStop: hdrAutoSyncActions.stop,
           autoSyncRevert: hdrAutoSyncActions.revert,

@@ -1,6 +1,33 @@
 const WORKER_VERSION = 14;
 const MAX_AVATAR_LENGTH = 600_000;
 const RECONNECT_GRACE_MS = 8000;
+const CLOCK_WINDOW_BUCKET_MS = 60_000;
+const MAX_STATE_AGE_MS = 30_000;
+
+function pushRelayMinWindow(win, value, now) {
+  if (!win || now < win.bucketStart || now - win.bucketStart >= CLOCK_WINDOW_BUCKET_MS * 2) {
+    return {
+      win: { bucketStart: now, currentMin: value, prevMin: value },
+      min: value,
+    };
+  }
+  if (now - win.bucketStart >= CLOCK_WINDOW_BUCKET_MS) {
+    const next = { bucketStart: now, currentMin: value, prevMin: win.currentMin };
+    return { win: next, min: Math.min(next.currentMin, next.prevMin) };
+  }
+  const currentMin = Math.min(win.currentMin, value);
+  const next = { bucketStart: win.bucketStart, currentMin, prevMin: win.prevMin };
+  return { win: next, min: Math.min(currentMin, next.prevMin) };
+}
+
+function recordPeerRtt(peer, rtt, now) {
+  if (typeof rtt !== "number" || !Number.isFinite(rtt) || rtt < 0 || rtt > 10_000) return;
+  // Kept in memory (outside peerAttachment) to avoid serializeAttachment churn; rebuilds cleanly on wake.
+  const { win, min } = pushRelayMinWindow(peer.rttWindow ?? null, rtt, now);
+  peer.rttWindow = win;
+  peer.minRtt = min;
+  peer.rtt = min;
+}
 
 function sanitizeAvatar(v) {
   if (typeof v !== "string") return null;
@@ -332,10 +359,9 @@ export class Room {
 
   handlePing(socket, msg) {
     const peer = this.peers.get(socket);
-    if (peer && typeof msg?.rtt === "number" && Number.isFinite(msg.rtt) && msg.rtt >= 0) {
-      peer.rtt = msg.rtt;
-    }
-    this.send(socket, { t: "pong", srvAt: Date.now() });
+    const now = Date.now();
+    if (peer) recordPeerRtt(peer, msg?.rtt, now);
+    this.send(socket, { t: "pong", srvAt: now });
   }
 
   handleClaimHost(socket, msg) {
@@ -634,9 +660,8 @@ export class Room {
   handleState(socket, msg) {
     const peer = this.peers.get(socket);
     if (!peer || !msg.state) return;
-    if (typeof msg.rtt === "number" && Number.isFinite(msg.rtt) && msg.rtt >= 0) {
-      peer.rtt = msg.rtt;
-    }
+    const now = Date.now();
+    recordPeerRtt(peer, msg.rtt, now);
     const s = msg.state;
     if (typeof s.positionSeconds !== "number" || !isFinite(s.positionSeconds) || s.positionSeconds < 0) return;
     if (typeof s.updatedAt !== "number" || !isFinite(s.updatedAt)) return;
@@ -655,14 +680,25 @@ export class Room {
     if (s.doSeek !== true) delete s.doSeek;
     const isHostWrite = this.hostClientId != null && peer.clientId === this.hostClientId;
     if (this.hostClientId != null && !isHostWrite) return;
-    const now = Date.now();
     if (!isHostWrite) {
       if (now - peer.lastStateAt < 500) return;
       if (this.syncState && s.updatedAt < this.syncState.updatedAt - 2000) return;
     }
     peer.lastStateAt = now;
-    const transitCompensation = Math.min(1000, Math.round((peer.rtt ?? 0) / 2));
-    const srvAt = now - transitCompensation;
+    if (peer.lastHostUpdatedAt != null && s.updatedAt < peer.lastHostUpdatedAt - 5000) {
+      peer.hostClockWindow = null;
+    }
+    peer.lastHostUpdatedAt = s.updatedAt;
+    const baselineRtt = peer.minRtt ?? peer.rtt ?? 0;
+    const transitCompensation = Math.min(1000, Math.round(baselineRtt / 2));
+    const arrivalEst = now - transitCompensation;
+    let srvAt = arrivalEst;
+    const { win, min: minRawOffset } = pushRelayMinWindow(peer.hostClockWindow, now - s.updatedAt, now);
+    peer.hostClockWindow = win;
+    const estimatedSrvAt = Math.round(s.updatedAt + minRawOffset - transitCompensation);
+    if (Number.isFinite(estimatedSrvAt)) {
+      srvAt = Math.max(now - MAX_STATE_AGE_MS, Math.min(arrivalEst, estimatedSrvAt));
+    }
     const stamped = { ...s, hostClientId: this.hostClientId, srvAt };
     this.syncState = stamped;
     this.saveSync();
@@ -689,7 +725,8 @@ export class Room {
       if (c.mediaId != null && typeof c.mediaId !== "string") delete c.mediaId;
       if (c.episode != null && !(typeof c.episode === "object" && typeof c.episode.season === "number" && typeof c.episode.episode === "number")) delete c.episode;
       if (c.updatedAt != null && (typeof c.updatedAt !== "number" || !isFinite(c.updatedAt))) delete c.updatedAt;
-      if (typeof peer.rtt === "number" && isFinite(peer.rtt)) c.rtt = peer.rtt;
+      const reportRtt = typeof peer.minRtt === "number" && isFinite(peer.minRtt) ? peer.minRtt : peer.rtt;
+      if (typeof reportRtt === "number" && isFinite(reportRtt)) c.rtt = reportRtt;
     }
     if (c.seq != null && (typeof c.seq !== "number" || !isFinite(c.seq))) delete c.seq;
     if (c.at != null && (typeof c.at !== "number" || !isFinite(c.at))) delete c.at;

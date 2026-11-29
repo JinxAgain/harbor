@@ -730,8 +730,13 @@ export function createHtml5Bridge(): PlayerBridge {
       }
       if (video) video.muted = m;
     },
-    setRate(r) {
-      if (video) video.playbackRate = r;
+    setRate(r, options) {
+      if (video) {
+        if ("preservesPitch" in video) {
+          video.preservesPitch = options?.preservePitch !== false;
+        }
+        video.playbackRate = r;
+      }
     },
     setAudioTrack(id) {
       if (hls && Array.isArray(hls.audioTracks) && hls.audioTracks.length > 0) {

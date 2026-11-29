@@ -113,17 +113,19 @@ test("paused playback does not project age into expected position or target", ()
   assert.equal(target, 50);
 });
 
-test("Syncplay-style smooth rate catch-up adjusts rate and avoids seeking for small drift", () => {
+test("Syncplay-style smooth rate catch-up adjusts rate after sustained drift and avoids seeking for small drift", () => {
   let livePos = 101.8; // 1.8s ahead of host (100.0)
   let liveBuffered = 10;
   let incomingCb: ((s: any) => void) | null = null;
   const seekCalls: number[] = [];
   const rateCalls: number[] = [];
+  const rateOpts: any[] = [];
   let rateRefInstance: { current: any } | null = null;
   const mockBridge = {
     seek: (p: number) => seekCalls.push(p),
-    setRate: (r: number) => {
+    setRate: (r: number, opts?: any) => {
       rateCalls.push(r);
+      rateOpts.push(opts);
       if (rateRefInstance) rateRefInstance.current = r;
     },
     play: async () => {},
@@ -131,157 +133,197 @@ test("Syncplay-style smooth rate catch-up adjusts rate and avoids seeking for sm
   };
 
   const localExports: any = {};
-  new Function("require", "exports", syncCode)(
-    (name: string) => {
-      if (name.includes("player-utils")) return utilsExports;
-      if (name.includes("playback-clock")) {
+  const origNow = Date.now;
+  let mockNow = 100_000;
+  Date.now = () => mockNow;
+  try {
+    new Function("require", "exports", syncCode)(
+      (name: string) => {
+        if (name.includes("player-utils")) return utilsExports;
+        if (name.includes("playback-clock")) {
+          return {
+            getPlaybackPosition: () => livePos,
+            getPlaybackBuffered: () => liveBuffered,
+          };
+        }
         return {
-          getPlaybackPosition: () => livePos,
-          getPlaybackBuffered: () => liveBuffered,
+          useRef: (init: any) => {
+            const ref = { current: init };
+            if (init === 1.0 && !rateRefInstance) {
+              rateRefInstance = ref;
+            }
+            return ref;
+          },
+          useEffect: (fn: any) => fn(),
         };
-      }
-      return {
-        useRef: (init: any) => {
-          const ref = { current: init };
-          if (init === 1.0 && !rateRefInstance) {
-            rateRefInstance = ref;
-          }
-          return ref;
-        },
-        useEffect: (fn: any) => fn(),
-      };
-    },
-    localExports,
-  );
+      },
+      localExports,
+    );
 
-  const { useRoomSync: hook } = localExports;
-  hook({
-    inRoom: true,
-    isHost: false,
-    hasStarted: true,
-    setHasStarted: () => {},
-    selfFrameReadyRef: { current: true },
-    roomSnapshot: { participants: [], started: true },
-    clientId: "guest",
-    src: { meta: { id: "tt123" } },
-    snap: { status: "playing", durationSec: 1000, rate: 1.0, buffering: false, firstFrameReady: true },
-    bridgeRef: { current: mockBridge },
-    hostSourceRef: { current: null },
-    guestPickRef: { current: false },
-    publishState: () => {},
-    onIncomingState: (cb: any) => {
-      incomingCb = cb;
-      return () => {};
-    },
-    onIncomingCommand: () => () => {},
-    markReady: () => {},
-    suppressOutgoingFor: () => {},
-    setForeignNotice: () => {},
-    syncSettings: {
-      togetherSlowOnDesync: true,
-      togetherRewindThresholdSec: 4.0,
-      togetherSyncOnPause: false,
-    },
-  });
+    const { useRoomSync: hook } = localExports;
+    hook({
+      inRoom: true,
+      isHost: false,
+      hasStarted: true,
+      setHasStarted: () => {},
+      selfFrameReadyRef: { current: true },
+      roomSnapshot: { participants: [], started: true },
+      clientId: "guest",
+      src: { meta: { id: "tt123" } },
+      snap: { status: "playing", durationSec: 1000, rate: 1.0, buffering: false, firstFrameReady: true },
+      bridgeRef: { current: mockBridge },
+      hostSourceRef: { current: null },
+      guestPickRef: { current: false },
+      publishState: () => {},
+      onIncomingState: (cb: any) => {
+        incomingCb = cb;
+        return () => {};
+      },
+      onIncomingCommand: () => () => {},
+      markReady: () => {},
+      suppressOutgoingFor: () => {},
+      setForeignNotice: () => {},
+      syncSettings: {
+        togetherSlowOnDesync: true,
+        togetherRewindThresholdSec: 4.0,
+        togetherSyncOnPause: false,
+      },
+    });
 
-  assert.ok(incomingCb, "incomingState callback registered");
+    assert.ok(incomingCb, "incomingState callback registered");
 
-  // State 1: host is at 100s, guest is ahead at 101.8s (drift = +1.8s, > 1.5s, < 4.0s)
-  const now = Date.now();
-  incomingCb({
-    mediaId: "tt123",
-    positionSeconds: 100,
-    playing: true,
-    updatedAt: now,
-    updatedBy: "host",
-    speed: 1,
-  });
+    // State 1a: initial ahead drift (+1.8s) must not slow down yet
+    incomingCb({
+      mediaId: "tt123",
+      positionSeconds: 100,
+      playing: true,
+      updatedAt: mockNow,
+      updatedBy: "host",
+      speed: 1,
+    });
+    assert.equal(seekCalls.length, 0);
+    assert.equal(rateCalls.length, 0);
 
-  // Should adjust rate to 0.95x and NOT seek
-  assert.equal(seekCalls.length, 0);
-  assert.equal(rateCalls.length, 1);
-  assert.equal(Math.round(rateCalls[0] * 100) / 100, 0.95);
+    // State 1b: sustained 1.8s ahead at +1500ms (< 3000ms) still holds 1.0x
+    mockNow += 1500;
+    livePos = 103.3;
+    incomingCb({
+      mediaId: "tt123",
+      positionSeconds: 101.5,
+      playing: true,
+      updatedAt: mockNow,
+      updatedBy: "host",
+      speed: 1,
+    });
+    assert.equal(rateCalls.length, 0);
 
-  // State 1b (Zero-crossing): guest was slowing down (0.95x) and signedDrift crosses zero to -0.25s
-  livePos = 99.75;
-  incomingCb({
-    mediaId: "tt123",
-    positionSeconds: 100,
-    playing: true,
-    updatedAt: now + 30,
-    updatedBy: "host",
-    speed: 1,
-  });
+    // State 1c: sustained >= 3000ms across >= 2 spaced heartbeats -> slows to 0.98x pure resample
+    mockNow += 1600;
+    livePos = 104.9;
+    incomingCb({
+      mediaId: "tt123",
+      positionSeconds: 103.1,
+      playing: true,
+      updatedAt: mockNow,
+      updatedBy: "host",
+      speed: 1,
+    });
+    assert.equal(seekCalls.length, 0);
+    assert.equal(rateCalls.length, 1);
+    assert.equal(Math.round(rateCalls[0] * 100) / 100, 0.98);
+    assert.deepEqual(rateOpts[0], { preservePitch: false });
 
-  // Should restore normal playback rate 1.0x upon crossing zero
-  assert.equal(seekCalls.length, 0);
-  assert.equal(rateCalls.length, 2);
-  assert.equal(rateCalls[1], 1.0);
+    // State 1d (Zero-crossing): guest was slowing down (0.98x) and signedDrift crosses zero to -0.25s
+    mockNow += 1000;
+    livePos = 103.85;
+    incomingCb({
+      mediaId: "tt123",
+      positionSeconds: 104.1,
+      playing: true,
+      updatedAt: mockNow,
+      updatedBy: "host",
+      speed: 1,
+    });
+    assert.equal(seekCalls.length, 0);
+    assert.equal(rateCalls.length, 2);
+    assert.equal(rateCalls[1], 1.0);
+    assert.deepEqual(rateOpts[1], { preservePitch: true });
 
-  // State 1c (Host speed change during normal drift <= 1.5s): guest is at 100.5s (absDrift = 0.5s), host changes speed to 1.5
-  livePos = 100.5;
-  incomingCb({
-    mediaId: "tt123",
-    positionSeconds: 100,
-    playing: true,
-    updatedAt: now + 60,
-    updatedBy: "host",
-    speed: 1.5,
-  });
+    // State 1e (Host speed change during normal drift <= 1.5s): guest is at 104.6s, host changes speed to 1.5
+    mockNow += 60;
+    livePos = 104.6;
+    incomingCb({
+      mediaId: "tt123",
+      positionSeconds: 104.1,
+      playing: true,
+      updatedAt: mockNow,
+      updatedBy: "host",
+      speed: 1.5,
+    });
+    assert.equal(seekCalls.length, 0);
+    assert.equal(rateCalls.length, 3);
+    assert.equal(rateCalls[2], 1.5);
+    assert.deepEqual(rateOpts[2], { preservePitch: true });
 
-  // Should update playback rate to 1.5x
-  assert.equal(seekCalls.length, 0);
-  assert.equal(rateCalls.length, 3);
-  assert.equal(rateCalls[2], 1.5);
+    // Reset host speed to 1.0 for subsequent tests
+    if (rateRefInstance) rateRefInstance.current = 1.0;
 
-  // Reset host speed to 1.0 for subsequent tests
-  if (rateRefInstance) rateRefInstance.current = 1.0;
+    // State 2: guest is behind at 102.2s (drift = -1.9s, > 1.5s, < 4.0s)
+    livePos = 102.2;
+    rateCalls.length = 0;
+    mockNow += 90;
+    incomingCb({
+      mediaId: "tt123",
+      positionSeconds: 104.1,
+      playing: true,
+      updatedAt: mockNow,
+      updatedBy: "host",
+      speed: 1,
+    });
+    assert.equal(seekCalls.length, 0);
 
-  // State 2: guest is behind at 98.2s (drift = -1.8s, > 1.5s, < 4.0s)
-  livePos = 98.2;
-  rateCalls.length = 0;
-  incomingCb({
-    mediaId: "tt123",
-    positionSeconds: 100,
-    playing: true,
-    updatedAt: now + 90,
-    updatedBy: "host",
-    speed: 1,
-  });
+    // State 3: drift converges to <= 0.15s
+    livePos = 104.15;
+    rateCalls.length = 0;
+    mockNow += 120;
+    incomingCb({
+      mediaId: "tt123",
+      positionSeconds: 104.1,
+      playing: true,
+      updatedAt: mockNow,
+      updatedBy: "host",
+      speed: 1,
+    });
+    assert.equal(seekCalls.length, 0);
+    assert.equal(rateCalls.length, 0);
 
-  // Lagging guest does not speed up above normal rate; lag is absorbed by host slowdown/rewind
-  assert.equal(seekCalls.length, 0);
-  assert.equal(rateCalls.length, 0);
+    // State 4: drift exceeds togetherRewindThresholdSec (4.0s) across >= 3000ms -> guest at 108.6s
+    livePos = 108.6;
+    mockNow += 1000;
+    incomingCb({
+      mediaId: "tt123",
+      positionSeconds: 104.1,
+      playing: true,
+      updatedAt: mockNow,
+      updatedBy: "host",
+      speed: 1,
+    });
+    assert.equal(seekCalls.length, 0, "Single spike above rewind threshold waits for sustained confirmation");
 
-  // State 3: drift converges to <= 0.15s (livePos = 100.05, drift = 0.05)
-  livePos = 100.05;
-  rateCalls.length = 0;
-  incomingCb({
-    mediaId: "tt123",
-    positionSeconds: 100,
-    playing: true,
-    updatedAt: now + 120,
-    updatedBy: "host",
-    speed: 1,
-  });
-
-  // Remains at normal rate 1.0x and does NOT seek
-  assert.equal(seekCalls.length, 0);
-  assert.equal(rateCalls.length, 0);
-
-  // State 4: drift exceeds togetherRewindThresholdSec (4.0s) -> guest at 104.5s
-  livePos = 104.5;
-  incomingCb({
-    mediaId: "tt123",
-    positionSeconds: 100,
-    playing: true,
-    updatedAt: now + 150,
-    updatedBy: "host",
-    speed: 1,
-  });
-
-  // Hard seek MUST be triggered
-  assert.ok(seekCalls.length > 0);
+    mockNow += 3100;
+    livePos = 111.7;
+    incomingCb({
+      mediaId: "tt123",
+      positionSeconds: 107.2,
+      playing: true,
+      updatedAt: mockNow,
+      updatedBy: "host",
+      speed: 1,
+    });
+    assert.ok(seekCalls.length > 0, "Sustained drift above rewind threshold triggers hard seek");
+  } finally {
+    Date.now = origNow;
+  }
 });
 
 test("Pause and unpause with small drift does not force seek when togetherSyncOnPause is false", () => {
@@ -384,155 +426,188 @@ test("Syncplay-style Host Slowdown & Rewind for Lagging Guest", () => {
     pause: () => {},
   };
 
-  const localExports: any = {};
-  new Function("require", "exports", "window", syncCode)(
-    (name: string) => {
-      if (name.includes("player-utils")) return utilsExports;
-      if (name.includes("playback-clock")) {
-        return {
-          getPlaybackPosition: () => livePos,
-          getPlaybackBuffered: () => 10,
-        };
-      }
-      return {
-        useRef: (init: any) => {
-          const ref = { current: init };
-          if (init === 1.0 && !rateRefInstance) rateRefInstance = ref;
-          return ref;
-        },
-        useEffect: (fn: any) => fn(),
-      };
-    },
-    localExports,
-    {
-      setInterval: (cb: any) => { intervalCb = cb; return 1; },
-      clearInterval: () => {},
-      setTimeout: (cb: any) => cb(),
-      clearTimeout: () => {},
-    },
-  );
-
-  const { useRoomSync: hook } = localExports;
-  hook({
-    inRoom: true,
-    isHost: true,
-    hasStarted: true,
-    setHasStarted: () => {},
-    selfFrameReadyRef: { current: true },
-    roomSnapshot: {
-      participants: [{ id: "host", name: "Host" }, { id: "guest1", name: "Guest" }],
-      started: true,
-    },
-    clientId: "host",
-    src: { meta: { id: "tt123" } },
-    snap: snapObj,
-    bridgeRef: { current: mockBridge },
-    hostSourceRef: { current: null },
-    guestPickRef: { current: false },
-    publishState: () => {},
-    onIncomingState: () => () => {},
-    onIncomingCommand: (cb: any) => {
-      incomingCmdCb = cb;
-      return () => {};
-    },
-    markReady: () => {},
-    suppressOutgoingFor: () => {},
-    setForeignNotice: () => {},
-    syncSettings: {
-      togetherSlowOnDesync: true,
-      togetherRewindThresholdSec: 4.0,
-      togetherSyncOnPause: false,
-    },
-  });
-
-  assert.ok(incomingCmdCb, "incomingCommand callback registered");
-  assert.ok(intervalCb, "tick interval callback registered");
-
-  // Initial tick: both in sync
-  intervalCb();
-  assert.equal(rateCalls.length, 0);
-  assert.equal(seekCalls.length, 0);
-
-  // Guest reports 2.2s behind host (host at 100s, guest at 97.8s)
-  const now = Date.now();
-  incomingCmdCb("guest1", {
-    action: "report",
-    positionSeconds: 97.8,
-    playing: true,
-    buffering: false,
-    mediaId: "tt123",
-    updatedAt: now,
-  });
-
-  // Host tick: host should slow down to 0.95x
-  intervalCb();
-  assert.equal(rateCalls.length, 1);
-  assert.equal(Math.round(rateCalls[0] * 100) / 100, 0.95);
-  assert.equal(seekCalls.length, 0);
-
-  // Run subsequent ticks while still slowed down: rate should stay at 0.95 and NOT decay
-  incomingCmdCb("guest1", {
-    action: "report",
-    positionSeconds: 97.8,
-    playing: true,
-    buffering: false,
-    mediaId: "tt123",
-    updatedAt: Date.now(),
-  });
-  intervalCb();
-  assert.equal(rateCalls.length, 1, "Rate must not re-trigger or decay on subsequent slowed ticks");
-  assert.equal(rateRefInstance?.current, 0.95);
-
-  incomingCmdCb("guest1", {
-    action: "report",
-    positionSeconds: 97.8,
-    playing: true,
-    buffering: false,
-    mediaId: "tt123",
-    updatedAt: Date.now(),
-  });
-  intervalCb();
-  assert.equal(rateCalls.length, 1, "Rate must remain at 0.95 across multiple host ticks");
-  assert.equal(rateRefInstance?.current, 0.95);
-
-  // Guest converges to within 0.1s (drift = 0.1s <= 0.15s)
-  incomingCmdCb("guest1", {
-    action: "report",
-    positionSeconds: 99.9,
-    playing: true,
-    buffering: false,
-    mediaId: "tt123",
-    updatedAt: Date.now(),
-  });
-  intervalCb();
-  assert.equal(rateCalls.length, 2);
-  assert.equal(rateCalls[1], 1.0, "Rate must restore to base rate 1.0 upon convergence");
-  assert.equal(rateRefInstance?.current, 1.0);
-  assert.equal(seekCalls.length, 0);
-
-  // Guest stalls 4.5s behind (host at 100s, guest at 95.5s)
-  rateCalls.length = 0;
-  seekCalls.length = 0;
-  incomingCmdCb("guest1", {
-    action: "report",
-    positionSeconds: 95.5,
-    playing: false,
-    buffering: true,
-    mediaId: "tt123",
-    updatedAt: Date.now(),
-  });
-  // First tick: detects behind, arms timer
-  intervalCb();
-  assert.equal(seekCalls.length, 0);
-
-  // Tick after >= 2000ms: host has advanced 2.5s normally (livePos = 102.5) while guest remains stalled at 95.5
   const origNow = Date.now;
+  let mockNow = 200_000;
+  Date.now = () => mockNow;
   try {
-    Date.now = () => origNow() + 2500;
-    livePos = 102.5;
+    const localExports: any = {};
+    new Function("require", "exports", "window", syncCode)(
+      (name: string) => {
+        if (name.includes("player-utils")) return utilsExports;
+        if (name.includes("playback-clock")) {
+          return {
+            getPlaybackPosition: () => livePos,
+            getPlaybackBuffered: () => 10,
+          };
+        }
+        return {
+          useRef: (init: any) => {
+            const ref = { current: init };
+            if (init === 1.0 && !rateRefInstance) rateRefInstance = ref;
+            return ref;
+          },
+          useEffect: (fn: any) => fn(),
+        };
+      },
+      localExports,
+      {
+        setInterval: (cb: any) => { intervalCb = cb; return 1; },
+        clearInterval: () => {},
+        setTimeout: (cb: any) => cb(),
+        clearTimeout: () => {},
+      },
+    );
+
+    const { useRoomSync: hook } = localExports;
+    hook({
+      inRoom: true,
+      isHost: true,
+      hasStarted: true,
+      setHasStarted: () => {},
+      selfFrameReadyRef: { current: true },
+      roomSnapshot: {
+        participants: [{ id: "host", name: "Host" }, { id: "guest1", name: "Guest" }],
+        started: true,
+      },
+      clientId: "host",
+      src: { meta: { id: "tt123" } },
+      snap: snapObj,
+      bridgeRef: { current: mockBridge },
+      hostSourceRef: { current: null },
+      guestPickRef: { current: false },
+      publishState: () => {},
+      onIncomingState: () => () => {},
+      onIncomingCommand: (cb: any) => {
+        incomingCmdCb = cb;
+        return () => {};
+      },
+      markReady: () => {},
+      suppressOutgoingFor: () => {},
+      setForeignNotice: () => {},
+      syncSettings: {
+        togetherSlowOnDesync: true,
+        togetherRewindThresholdSec: 4.0,
+        togetherSyncOnPause: false,
+      },
+    });
+
+    assert.ok(incomingCmdCb, "incomingCommand callback registered");
+    assert.ok(intervalCb, "tick interval callback registered");
+
+    // Initial tick: both in sync
+    intervalCb();
+    assert.equal(rateCalls.length, 0);
+    assert.equal(seekCalls.length, 0);
+
+    // Guest reports 2.2s behind host (first sample must NOT slow down yet)
+    incomingCmdCb("guest1", {
+      action: "report",
+      positionSeconds: 97.8,
+      playing: true,
+      buffering: false,
+      mediaId: "tt123",
+      updatedAt: mockNow,
+    });
+    intervalCb();
+    assert.equal(rateCalls.length, 0);
+
+    // Advance >= 3000ms with fresh reports maintaining 2.2s drift -> host slows down to 0.98x
+    mockNow += 1500;
+    livePos = 101.5;
+    incomingCmdCb("guest1", {
+      action: "report",
+      positionSeconds: 99.3,
+      playing: true,
+      buffering: false,
+      mediaId: "tt123",
+      updatedAt: mockNow,
+    });
+    intervalCb();
+    assert.equal(rateCalls.length, 0);
+
+    mockNow += 1600;
+    livePos = 103.1;
+    incomingCmdCb("guest1", {
+      action: "report",
+      positionSeconds: 100.9,
+      playing: true,
+      buffering: false,
+      mediaId: "tt123",
+      updatedAt: mockNow,
+    });
+    intervalCb();
+    assert.equal(rateCalls.length, 1);
+    assert.equal(Math.round(rateCalls[0] * 100) / 100, 0.98);
+    assert.equal(seekCalls.length, 0);
+
+    // Run subsequent ticks while still slowed down: rate should stay at 0.98 and NOT decay
+    mockNow += 1000;
+    livePos = 104.08;
+    incomingCmdCb("guest1", {
+      action: "report",
+      positionSeconds: 101.88,
+      playing: true,
+      buffering: false,
+      mediaId: "tt123",
+      updatedAt: mockNow,
+    });
+    intervalCb();
+    assert.equal(rateCalls.length, 1, "Rate must not re-trigger or decay on subsequent slowed ticks");
+    assert.equal(rateRefInstance?.current, 0.98);
+
+    mockNow += 1000;
+    livePos = 105.06;
+    incomingCmdCb("guest1", {
+      action: "report",
+      positionSeconds: 102.86,
+      playing: true,
+      buffering: false,
+      mediaId: "tt123",
+      updatedAt: mockNow,
+    });
+    intervalCb();
+    assert.equal(rateCalls.length, 1, "Rate must remain at 0.98 across multiple host ticks");
+    assert.equal(rateRefInstance?.current, 0.98);
+
+    // Guest converges to within 0.1s (drift = 0.1s <= 0.15s)
+    mockNow += 1000;
+    livePos = 106.0;
+    incomingCmdCb("guest1", {
+      action: "report",
+      positionSeconds: 105.9,
+      playing: true,
+      buffering: false,
+      mediaId: "tt123",
+      updatedAt: mockNow,
+    });
+    intervalCb();
+    assert.equal(rateCalls.length, 2);
+    assert.equal(rateCalls[1], 1.0, "Rate must restore to base rate 1.0 upon convergence");
+    assert.equal(rateRefInstance?.current, 1.0);
+    assert.equal(seekCalls.length, 0);
+
+    // Guest stalls 4.5s behind (host at 106s, guest at 101.5s)
+    rateCalls.length = 0;
+    seekCalls.length = 0;
+    mockNow += 1000;
+    livePos = 106.0;
+    incomingCmdCb("guest1", {
+      action: "report",
+      positionSeconds: 101.5,
+      playing: false,
+      buffering: true,
+      mediaId: "tt123",
+      updatedAt: mockNow,
+    });
+    intervalCb();
+    assert.equal(seekCalls.length, 0);
+
+    // Tick after >= 2000ms: host has advanced 2.5s normally while guest remains stalled at 101.5
+    mockNow += 2500;
+    livePos = 108.5;
     intervalCb();
     assert.equal(seekCalls.length, 1);
-    assert.equal(seekCalls[0], 95.5);
+    assert.equal(seekCalls[0], 101.5);
   } finally {
     Date.now = origNow;
   }
@@ -2886,6 +2961,870 @@ test("Issue 2: Duplicate guest seeks for the same target within 300ms are collap
     doSeek: true,
   });
   assert.deepEqual(seekCalls, [140.417]);
+});
+
+test("Regression: 10s stall burst of stale frames coalesces within 80ms without rewinding or slowing", () => {
+  let livePos = 110.0;
+  let incomingCb: ((s: any) => void) | null = null;
+  const seekCalls: number[] = [];
+  const rateCalls: number[] = [];
+  const speedFeedbacks: Array<{ rate: number; reason?: string }> = [];
+  const timers = new Map<number, () => void>();
+  let nextTimerId = 1;
+
+  const mockBridge = {
+    seek: (p: number) => seekCalls.push(p),
+    setRate: (r: number) => rateCalls.push(r),
+    play: async () => {},
+    pause: () => {},
+  };
+
+  let refIndex = 0;
+  const refs: any[] = [];
+  const localExports: any = {};
+  const origNow = Date.now;
+  let mockNow = 500_000;
+  Date.now = () => mockNow;
+  try {
+    new Function("require", "exports", "window", syncCode)(
+      (name: string) => {
+        if (name.includes("player-utils")) return utilsExports;
+        if (name.includes("playback-clock")) {
+          return {
+            getPlaybackPosition: () => livePos,
+            getPlaybackBuffered: () => 20,
+          };
+        }
+        return {
+          useRef: (init: any) => refs[refIndex++] ?? (refs[refIndex - 1] = { current: init }),
+          useEffect: (fn: any) => fn(),
+        };
+      },
+      localExports,
+      {
+        setInterval: () => 1,
+        clearInterval: () => {},
+        setTimeout: (cb: () => void) => {
+          const id = nextTimerId++;
+          timers.set(id, cb);
+          return id;
+        },
+        clearTimeout: (id: number) => {
+          timers.delete(id);
+        },
+      },
+    );
+
+    const { useRoomSync: hook } = localExports;
+    hook({
+      inRoom: true,
+      isHost: false,
+      hasStarted: true,
+      setHasStarted: () => {},
+      selfFrameReadyRef: { current: true },
+      roomSnapshot: {
+        participants: [{ id: "host" }, { id: "guest" }],
+        started: true,
+        hostClientId: "host",
+        syncState: {
+          mediaId: "tt123",
+          positionSeconds: 109.6,
+          playing: true,
+          updatedAt: mockNow,
+          updatedBy: "host",
+          speed: 1,
+        },
+      },
+      clientId: "guest",
+      src: { meta: { id: "tt123" } },
+      snap: { status: "playing", durationSec: 5000, rate: 1.0, buffering: false, firstFrameReady: true },
+      bridgeRef: { current: mockBridge },
+      hostSourceRef: { current: null },
+      guestPickRef: { current: false },
+      publishState: () => {},
+      onIncomingState: (cb: any) => {
+        incomingCb = cb;
+        return () => {};
+      },
+      onIncomingCommand: () => () => {},
+      markReady: () => {},
+      suppressOutgoingFor: () => {},
+      setForeignNotice: () => {},
+      onSpeedFeedback: (rate: number, reason?: string) => speedFeedbacks.push({ rate, reason }),
+      syncSettings: { togetherSlowOnDesync: true, togetherRewindThresholdSec: 4.0 },
+    });
+
+    // Clear initial sync seek
+    seekCalls.length = 0;
+    rateCalls.length = 0;
+    livePos = 110.0;
+
+    // Simulate a 10s stall where 5 frames (100.7s .. 110.0s) arrive in a 12ms burst with uncalibrated updatedAt
+    const burst = [100.7, 102.7, 105.0, 107.5, 110.0];
+    burst.forEach((pos, idx) => {
+      mockNow += 3;
+      incomingCb!({
+        mediaId: "tt123",
+        positionSeconds: pos,
+        playing: true,
+        updatedAt: mockNow,
+        updatedBy: "host",
+        speed: 1,
+      });
+      assert.equal(seekCalls.length, 0, `burst frame ${idx} must coalesce without seeking`);
+    });
+
+    // Flush the single coalesced 80ms timer
+    mockNow += 80;
+    const pending = Array.from(timers.values());
+    timers.clear();
+    for (const cb of pending) {
+      cb();
+    }
+
+    assert.equal(seekCalls.length, 0, "TCP stall burst must not trigger rewind or forward seeks");
+    assert.equal(rateCalls.length, 0, "TCP stall burst must not trigger slowdown");
+    assert.equal(speedFeedbacks.length, 0, "No speed HUD popup during sync");
+  } finally {
+    Date.now = origNow;
+  }
+});
+
+test("Regression: transient 2s spike is ignored, sustained 3s ahead drift uses 0.98x pure resample silently, and 1.25x preserves pitch with manual popup", () => {
+  let livePos = 100.0;
+  let incomingCb: ((s: any) => void) | null = null;
+  const rateCalls: Array<{ rate: number; opts?: any }> = [];
+  const speedFeedbacks: Array<{ rate: number; reason?: string }> = [];
+  const snapObj = { status: "playing", durationSec: 5000, rate: 1.0, buffering: false, firstFrameReady: true };
+  let rateRefInstance: { current: any } | null = null;
+
+  const mockBridge = {
+    seek: () => {},
+    setRate: (r: number, opts?: any) => {
+      rateCalls.push({ rate: r, opts });
+      snapObj.rate = r;
+      if (rateRefInstance) rateRefInstance.current = r;
+    },
+    play: async () => {},
+    pause: () => {},
+  };
+
+  let refIndex = 0;
+  const refs: any[] = [];
+  const localExports: any = {};
+  const origNow = Date.now;
+  let mockNow = 600_000;
+  Date.now = () => mockNow;
+  try {
+    new Function("require", "exports", "window", syncCode)(
+      (name: string) => {
+        if (name.includes("player-utils")) return utilsExports;
+        if (name.includes("playback-clock")) {
+          return { getPlaybackPosition: () => livePos, getPlaybackBuffered: () => 20 };
+        }
+        return {
+          useRef: (init: any) => {
+            if (!refs[refIndex]) {
+              const r = { current: init };
+              if (init === 1.0 && !rateRefInstance) rateRefInstance = r;
+              refs[refIndex] = r;
+            }
+            return refs[refIndex++];
+          },
+          useEffect: (fn: any) => fn(),
+        };
+      },
+      localExports,
+      {
+        setInterval: () => 1,
+        clearInterval: () => {},
+        setTimeout: (cb: () => void) => {
+          cb();
+          return 1;
+        },
+        clearTimeout: () => {},
+      },
+    );
+
+    const { useRoomSync: hook } = localExports;
+    hook({
+      inRoom: true,
+      isHost: false,
+      hasStarted: true,
+      setHasStarted: () => {},
+      selfFrameReadyRef: { current: true },
+      roomSnapshot: {
+        participants: [{ id: "host" }, { id: "guest" }],
+        started: true,
+        hostClientId: "host",
+        syncState: {
+          mediaId: "tt123",
+          positionSeconds: 99.6,
+          playing: true,
+          updatedAt: mockNow,
+          updatedBy: "host",
+          speed: 1,
+        },
+      },
+      clientId: "guest",
+      src: { meta: { id: "tt123" } },
+      snap: snapObj,
+      bridgeRef: { current: mockBridge },
+      hostSourceRef: { current: null },
+      guestPickRef: { current: false },
+      publishState: () => {},
+      onIncomingState: (cb: any) => {
+        incomingCb = cb;
+        return () => {};
+      },
+      onIncomingCommand: () => () => {},
+      markReady: () => {},
+      suppressOutgoingFor: () => {},
+      setForeignNotice: () => {},
+      onSpeedFeedback: (rate: number, reason?: string) => speedFeedbacks.push({ rate, reason }),
+      syncSettings: { togetherSlowOnDesync: true, togetherRewindThresholdSec: 4.0 },
+    });
+
+    // Clear initial-sync call before asserting drift-driven rate changes
+    rateCalls.length = 0;
+    speedFeedbacks.length = 0;
+
+    // 1. Transient 2.2s spike followed by return to 0.2s -> ignored
+    livePos = 102.2;
+    mockNow += 1000;
+    incomingCb!({
+      mediaId: "tt123",
+      positionSeconds: 100.0,
+      playing: true,
+      updatedAt: mockNow,
+      updatedBy: "host",
+      speed: 1,
+    });
+    assert.equal(rateCalls.length, 0);
+
+    livePos = 101.2;
+    mockNow += 1000;
+    incomingCb!({
+      mediaId: "tt123",
+      positionSeconds: 101.0,
+      playing: true,
+      updatedAt: mockNow,
+      updatedBy: "host",
+      speed: 1,
+    });
+    assert.equal(rateCalls.length, 0);
+
+    // 2. Sustained 2.2s ahead drift across >= 3000ms
+    livePos = 104.2;
+    mockNow += 1000;
+    incomingCb!({
+      mediaId: "tt123",
+      positionSeconds: 102.0,
+      playing: true,
+      updatedAt: mockNow,
+      updatedBy: "host",
+      speed: 1,
+    });
+    assert.equal(rateCalls.length, 0);
+
+    mockNow += 1500;
+    livePos = 105.7;
+    incomingCb!({
+      mediaId: "tt123",
+      positionSeconds: 103.5,
+      playing: true,
+      updatedAt: mockNow,
+      updatedBy: "host",
+      speed: 1,
+    });
+    assert.equal(rateCalls.length, 0);
+
+    mockNow += 1600;
+    livePos = 107.3;
+    incomingCb!({
+      mediaId: "tt123",
+      positionSeconds: 105.1,
+      playing: true,
+      updatedAt: mockNow,
+      updatedBy: "host",
+      speed: 1,
+    });
+    assert.equal(rateCalls.length, 1);
+    assert.equal(Math.round(rateCalls[0].rate * 100) / 100, 0.98);
+    assert.deepEqual(rateCalls[0].opts, { preservePitch: false });
+    assert.equal(speedFeedbacks.length, 0, "Auto sync slowdown must NOT trigger speed HUD popup");
+
+    // 3. Converges back -> restores 1.0x with preservePitch: true silently
+    mockNow += 1000;
+    livePos = 106.1;
+    incomingCb!({
+      mediaId: "tt123",
+      positionSeconds: 106.1,
+      playing: true,
+      updatedAt: mockNow,
+      updatedBy: "host",
+      speed: 1,
+    });
+    assert.equal(rateCalls.length, 2);
+    assert.equal(rateCalls[1].rate, 1);
+    assert.deepEqual(rateCalls[1].opts, { preservePitch: true });
+    assert.equal(speedFeedbacks.length, 0, "Auto sync restore must NOT trigger speed HUD popup");
+
+    // 4. Host manually changes room speed to 1.25x -> triggers "manual" popup and preserves pitch on slowdown
+    mockNow += 1000;
+    livePos = 107.1;
+    incomingCb!({
+      mediaId: "tt123",
+      positionSeconds: 107.1,
+      playing: true,
+      updatedAt: mockNow,
+      updatedBy: "host",
+      speed: 1.25,
+    });
+    assert.equal(rateCalls.length, 3);
+    assert.equal(rateCalls[2].rate, 1.25);
+    assert.deepEqual(rateCalls[2].opts, { preservePitch: true });
+    assert.deepEqual(speedFeedbacks, [{ rate: 1.25, reason: "manual" }]);
+
+    // Sustained ahead drift while room base speed is 1.25x -> slows to 1.25 * 0.98 while keeping preservePitch: true
+    livePos = 110.5;
+    mockNow += 1000;
+    incomingCb!({
+      mediaId: "tt123",
+      positionSeconds: 108.3,
+      playing: true,
+      updatedAt: mockNow,
+      updatedBy: "host",
+      speed: 1.25,
+    });
+    mockNow += 3100;
+    livePos = 114.375;
+    incomingCb!({
+      mediaId: "tt123",
+      positionSeconds: 112.175,
+      playing: true,
+      updatedAt: mockNow,
+      updatedBy: "host",
+      speed: 1.25,
+    });
+    assert.equal(rateCalls.length, 4);
+    assert.ok(Math.abs(rateCalls[3].rate - 1.225) < 0.001);
+    assert.deepEqual(rateCalls[3].opts, { preservePitch: true });
+  } finally {
+    Date.now = origNow;
+  }
+});
+
+test("Regression: TogetherClient min-delay localizeStateClock restores 9.3s stale burst age and recordPong rejects outlier RTT and preserves lastRtt", () => {
+  const clientSource = readFileSync(
+    new URL("../src/lib/together/client.ts", import.meta.url),
+    "utf8",
+  ).replace(/import\.meta\.env\?\.DEV/g, "false");
+  const clientCode = ts.transpileModule(clientSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+
+  const clientExports: any = {};
+  const origNow = Date.now;
+  let mockNow = 1_000_000;
+  Date.now = () => mockNow;
+  try {
+    new Function("require", "exports", "Date", clientCode)(
+      (name: string) => {
+        if (name.includes("protocol")) return { WT_PROTO: 2 };
+        if (name.includes("client-types")) return { diagnoseRelayFailure: () => null };
+        return {};
+      },
+      clientExports,
+      { now: () => mockNow },
+    );
+    const { TogetherClient } = clientExports;
+    const client = new TogetherClient("wss://pub.harbor.site", "guest1", "Guest");
+
+    // 1. Calibrate RTT at 200ms -> relayOffset = +1000ms, lastRtt = 200ms
+    (client as any).pingSentAt = mockNow - 200;
+    (client as any).recordPong(mockNow - 100 + 1000);
+    assert.equal((client as any).relayOffset, 1000);
+    assert.equal((client as any).lastRtt, 200);
+
+    // 2. Outlier 5000ms RTT pong with 3s shifted server clock must NOT overwrite relayOffset OR lastRtt
+    mockNow += 15_000;
+    (client as any).pingSentAt = mockNow - 5000;
+    (client as any).recordPong(mockNow - 2500 + 4000);
+    assert.equal((client as any).relayOffset, 1000, "5000ms RTT outlier must not pollute relayOffset");
+    assert.equal((client as any).lastRtt, 200, "5000ms RTT outlier must not overwrite lastRtt");
+
+    // 3. Normal host heartbeat establishes minHostOffset
+    const hostBase = 2_000_000;
+    const state1: any = {
+      mediaId: "tt123",
+      positionSeconds: 100,
+      playing: true,
+      updatedAt: hostBase,
+      updatedBy: "host1",
+      speed: 1,
+    };
+    (client as any).localizeStateClock(state1, mockNow + 1000, true);
+    assert.equal(state1.updatedAt, mockNow);
+
+    // 4. 9.3s later, a queued stale packet arrives with fresh srvAt = mockNow + 9300 + 1000
+    mockNow += 9300;
+    const staleState: any = {
+      mediaId: "tt123",
+      positionSeconds: 101,
+      playing: true,
+      updatedAt: hostBase + 1000,
+      updatedBy: "host1",
+      speed: 1,
+    };
+    (client as any).localizeStateClock(staleState, mockNow + 1000, true);
+    const recoveredAge = mockNow - staleState.updatedAt;
+    assert.ok(
+      recoveredAge >= 8200 && recoveredAge <= 8400,
+      `expected ~8300ms age, got ${recoveredAge}`,
+    );
+  } finally {
+    Date.now = origNow;
+  }
+});
+
+test("Regression: worker Room handleState separates raw host clock window from baseline RTT compensation", () => {
+  const storageMap = new Map();
+  const mockStorage = {
+    get: async () => new Map(),
+    put: (k: string, v: any) => storageMap.set(k, v),
+    delete: (k: string) => storageMap.delete(k),
+  };
+  const mockState = {
+    storage: mockStorage,
+    getWebSockets: () => [],
+    blockConcurrencyWhile: (fn: any) => fn(),
+    acceptWebSocket: () => {},
+  };
+
+  const origNow = Date.now;
+  let mockNow = 2_000_000;
+  Date.now = () => mockNow;
+  try {
+    const room = new Room(mockState);
+    const s1: any = { send: () => {}, close: () => {}, serializeAttachment: () => {} };
+    room.handleHello(s1, { clientId: "peer1", name: "HostUser" });
+
+    // Normal state at mockNow = 2_000_000, rtt = 200ms -> srvAt = mockNow - 100
+    const hostTs0 = 5_000_000;
+    room.handleState(s1, {
+      t: "state",
+      state: { mediaId: "tt123", positionSeconds: 100, playing: true, updatedAt: hostTs0, updatedBy: "peer1" },
+      rtt: 200,
+    });
+    assert.equal(room.syncState.srvAt, mockNow - 100);
+    assert.equal(room.syncState.updatedAt, hostTs0);
+
+    // Outlier rtt=5000ms arrives on a normal packet 1s later -> minRtt remains 200ms, no -900ms poisoning
+    mockNow += 1000;
+    room.handleState(s1, {
+      t: "state",
+      state: { mediaId: "tt123", positionSeconds: 101, playing: true, updatedAt: hostTs0 + 1000, updatedBy: "peer1" },
+      rtt: 5000,
+    });
+    assert.equal(room.syncState.srvAt, mockNow - 100, "Outlier rtt must not poison hostClockWindow");
+
+    // 8s later, a queued burst frame from hostTs0 + 2000 arrives
+    mockNow += 8000;
+    room.handleState(s1, {
+      t: "state",
+      state: { mediaId: "tt123", positionSeconds: 102, playing: true, updatedAt: hostTs0 + 2000, updatedBy: "peer1" },
+      rtt: 200,
+    });
+    assert.equal(room.syncState.updatedAt, hostTs0 + 2000, "Original host updatedAt must remain intact");
+    assert.equal(mockNow - room.syncState.srvAt, 7100, "Burst frame srvAt must reflect 7.1s queuing age");
+  } finally {
+    Date.now = origNow;
+  }
+});
+
+test("Regression: mpv rate controller serializes rapid changes, restores speed=1 before pitch-correction on reset, and parses custom mpv pitch options", async () => {
+  const { createMpvRateController, hasCustomAudioPitchCorrection } = await import("../src/lib/player/mpv-rate.ts");
+  assert.equal(hasCustomAudioPitchCorrection("audio-pitch-correction=no"), true);
+  assert.equal(hasCustomAudioPitchCorrection("  audio-pitch-correction   no  "), true);
+  assert.equal(hasCustomAudioPitchCorrection("--audio-pitch-correction"), true);
+  assert.equal(hasCustomAudioPitchCorrection("# audio-pitch-correction=no\n// audio-pitch-correction=yes"), false);
+
+  const ops: Array<{ name: string; value: unknown }> = [];
+  const ctrl = createMpvRateController(async (name, value) => {
+    await new Promise((r) => setTimeout(r, 4));
+    ops.push({ name, value });
+  });
+
+  // Rapid fire: 0.98 pure resample -> 1.0 restore -> 0.98 pure resample -> 1.0 restore
+  await Promise.all([
+    ctrl.setRate(0.98, { preservePitch: false }),
+    ctrl.setRate(1, { preservePitch: true }),
+    ctrl.setRate(0.98, { preservePitch: false }),
+    ctrl.setRate(1, { preservePitch: true }),
+  ]);
+  assert.deepEqual(ops, [
+    { name: "audio-pitch-correction", value: false },
+    { name: "speed", value: 0.98 },
+    { name: "speed", value: 1 },
+    { name: "audio-pitch-correction", value: true },
+  ]);
+
+  // Reset from active 0.98x pure resample restores speed=1 BEFORE audio-pitch-correction=true
+  ops.length = 0;
+  await ctrl.setRate(0.98, { preservePitch: false });
+  ops.length = 0;
+  const speedWasReset = await ctrl.reset({ restoreNative: true, resetSpeedToOne: true });
+  assert.equal(speedWasReset, true);
+  assert.deepEqual(ops, [
+    { name: "speed", value: 1 },
+    { name: "audio-pitch-correction", value: true },
+  ]);
+
+  // Failed pitch restoration keeps pitchSuppressed intact so subsequent reset retries
+  let failPitchRestore = true;
+  const retryOps: Array<{ name: string; value: unknown }> = [];
+  const retryCtrl = createMpvRateController(async (name, value) => {
+    if (failPitchRestore && name === "audio-pitch-correction" && value === true) {
+      throw new Error("ipc busy");
+    }
+    retryOps.push({ name, value });
+  });
+  await retryCtrl.setRate(0.98, { preservePitch: false });
+  retryOps.length = 0;
+  await retryCtrl.reset({ restoreNative: true, resetSpeedToOne: true });
+  assert.deepEqual(retryOps, [{ name: "speed", value: 1 }]);
+  failPitchRestore = false;
+  retryOps.length = 0;
+  await retryCtrl.reset({ restoreNative: true, resetSpeedToOne: true });
+  assert.deepEqual(retryOps, [
+    { name: "speed", value: 1 },
+    { name: "audio-pitch-correction", value: true },
+  ]);
+});
+
+test("Regression: host slowdown requires >= 2 fresh guest reports and does not advance on 1 stale report across multiple ticks", () => {
+  let livePos = 102.2;
+  let intervalCb: (() => void) | null = null;
+  let incomingCmdCb: ((from: string, cmd: any) => void) | null = null;
+  const rateCalls: number[] = [];
+  const snapObj = { status: "playing", durationSec: 1000, rate: 1.0, buffering: false };
+
+  const origNow = Date.now;
+  let mockNow = 300_000;
+  Date.now = () => mockNow;
+  try {
+    const localExports: any = {};
+    new Function("require", "exports", "window", syncCode)(
+      (name: string) => {
+        if (name.includes("player-utils")) return utilsExports;
+        if (name.includes("playback-clock")) {
+          return { getPlaybackPosition: () => livePos, getPlaybackBuffered: () => 10 };
+        }
+        return {
+          useRef: (init: any) => ({ current: init }),
+          useEffect: (fn: any) => fn(),
+        };
+      },
+      localExports,
+      {
+        setInterval: (cb: any) => { intervalCb = cb; return 1; },
+        clearInterval: () => {},
+        setTimeout: (cb: any) => cb(),
+        clearTimeout: () => {},
+      },
+    );
+
+    localExports.useRoomSync({
+      inRoom: true,
+      isHost: true,
+      hasStarted: true,
+      setHasStarted: () => {},
+      selfFrameReadyRef: { current: true },
+      roomSnapshot: {
+        participants: [{ id: "host" }, { id: "guest1" }],
+        started: true,
+      },
+      clientId: "host",
+      src: { meta: { id: "tt123" } },
+      snap: snapObj,
+      bridgeRef: {
+        current: {
+          seek: () => {},
+          setRate: (r: number) => rateCalls.push(r),
+          play: async () => {},
+          pause: () => {},
+        },
+      },
+      hostSourceRef: { current: null },
+      guestPickRef: { current: false },
+      publishState: () => {},
+      onIncomingState: () => () => {},
+      onIncomingCommand: (cb: any) => { incomingCmdCb = cb; return () => {}; },
+      markReady: () => {},
+      suppressOutgoingFor: () => {},
+      setForeignNotice: () => {},
+      syncSettings: { togetherSlowOnDesync: true, togetherRewindThresholdSec: 4.0 },
+    });
+
+    // Only ONE guest report arrives at t=0 (2.2s behind)
+    incomingCmdCb!("guest1", {
+      action: "report",
+      positionSeconds: 100.0,
+      playing: true,
+      buffering: false,
+      mediaId: "tt123",
+      updatedAt: mockNow,
+    });
+    for (let i = 0; i < 4; i++) {
+      mockNow += 1000;
+      livePos += 1.0;
+      intervalCb!();
+    }
+    assert.equal(rateCalls.length, 0, "Single stale guest report must never trigger host slowdown across ticks");
+  } finally {
+    Date.now = origNow;
+  }
+});
+
+test("Regression: host manual speed change during guest slowdown hysteresis fires manual popup and recalculates rate immediately", () => {
+  let livePos = 100.5;
+  let incomingCb: ((s: any) => void) | null = null;
+  const rateCalls: Array<{ rate: number; opts?: any }> = [];
+  const speedFeedbacks: Array<{ rate: number; reason?: string }> = [];
+  const snapObj = { status: "playing", durationSec: 5000, rate: 1.0, buffering: false, firstFrameReady: true };
+  let rateRefInstance: { current: any } | null = null;
+
+  const mockBridge = {
+    seek: () => {},
+    setRate: (r: number, opts?: any) => {
+      rateCalls.push({ rate: r, opts });
+      snapObj.rate = r;
+      if (rateRefInstance) rateRefInstance.current = r;
+    },
+    play: async () => {},
+    pause: () => {},
+  };
+
+  let refIndex = 0;
+  const refs: any[] = [];
+  const localExports: any = {};
+  const origNow = Date.now;
+  let mockNow = 700_000;
+  Date.now = () => mockNow;
+  try {
+    new Function("require", "exports", "window", syncCode)(
+      (name: string) => {
+        if (name.includes("player-utils")) return utilsExports;
+        if (name.includes("playback-clock")) {
+          return { getPlaybackPosition: () => livePos, getPlaybackBuffered: () => 20 };
+        }
+        return {
+          useRef: (init: any) => {
+            if (!refs[refIndex]) {
+              const r = { current: init };
+              if (init === 1.0 && !rateRefInstance) rateRefInstance = r;
+              refs[refIndex] = r;
+            }
+            return refs[refIndex++];
+          },
+          useEffect: (fn: any) => fn(),
+        };
+      },
+      localExports,
+      {
+        setInterval: () => 1,
+        clearInterval: () => {},
+        setTimeout: (cb: () => void) => { cb(); return 1; },
+        clearTimeout: () => {},
+      },
+    );
+
+    localExports.useRoomSync({
+      inRoom: true,
+      isHost: false,
+      hasStarted: true,
+      setHasStarted: () => {},
+      selfFrameReadyRef: { current: true },
+      roomSnapshot: {
+        participants: [{ id: "host" }, { id: "guest" }],
+        started: true,
+        hostClientId: "host",
+        syncState: {
+          mediaId: "tt123",
+          positionSeconds: 99.6,
+          playing: true,
+          updatedAt: mockNow,
+          updatedBy: "host",
+          speed: 1,
+        },
+      },
+      clientId: "guest",
+      src: { meta: { id: "tt123" } },
+      snap: snapObj,
+      bridgeRef: { current: mockBridge },
+      hostSourceRef: { current: null },
+      guestPickRef: { current: false },
+      publishState: () => {},
+      onIncomingState: (cb: any) => { incomingCb = cb; return () => {}; },
+      onIncomingCommand: () => () => {},
+      markReady: () => {},
+      suppressOutgoingFor: () => {},
+      setForeignNotice: () => {},
+      onSpeedFeedback: (rate: number, reason?: string) => speedFeedbacks.push({ rate, reason }),
+      syncSettings: { togetherSlowOnDesync: true, togetherRewindThresholdSec: 4.0 },
+    });
+
+    rateCalls.length = 0;
+    speedFeedbacks.length = 0;
+
+    // Enter 0.98x slowdown via sustained +2.0s ahead drift
+    livePos = 102.0;
+    mockNow += 1000;
+    incomingCb!({ mediaId: "tt123", positionSeconds: 100.0, playing: true, updatedAt: mockNow, updatedBy: "host", speed: 1 });
+    livePos = 105.1;
+    mockNow += 3100;
+    incomingCb!({ mediaId: "tt123", positionSeconds: 103.1, playing: true, updatedAt: mockNow, updatedBy: "host", speed: 1 });
+    assert.equal(rateCalls.length, 1);
+    assert.equal(Math.round(rateCalls[0].rate * 100) / 100, 0.98);
+
+    // Drift narrows into the 0.15s..1.5s hysteresis band (+0.8s ahead), while host switches room speed to 1.25x
+    mockNow += 1000;
+    livePos = 104.9;
+    incomingCb!({ mediaId: "tt123", positionSeconds: 104.1, playing: true, updatedAt: mockNow, updatedBy: "host", speed: 1.25 });
+    assert.equal(rateCalls.length, 2);
+    assert.ok(Math.abs(rateCalls[1].rate - 1.225) < 0.001, "Slowdown rate updates immediately to 1.25 * 0.98");
+    assert.deepEqual(rateCalls[1].opts, { preservePitch: true });
+    assert.deepEqual(speedFeedbacks, [{ rate: 1.25, reason: "manual" }]);
+  } finally {
+    Date.now = origNow;
+  }
+});
+
+test("Regression: paused guest with missed doSeek hard-seeks after sustained drift and leaving room restores base rate", () => {
+  let livePos = 50.0;
+  let incomingCb: ((s: any) => void) | null = null;
+  const seekCalls: number[] = [];
+  const rateCalls: number[] = [];
+  let rateRefInstance: { current: any } | null = null;
+  const snapObj = { status: "paused", durationSec: 5000, rate: 1.0, buffering: false, firstFrameReady: true };
+  const mockBridge = {
+    seek: (p: number) => {
+      seekCalls.push(p);
+      livePos = p;
+    },
+    setRate: (r: number) => {
+      rateCalls.push(r);
+      snapObj.rate = r;
+      if (rateRefInstance) rateRefInstance.current = r;
+    },
+    play: async () => {},
+    pause: () => {},
+  };
+
+  let refIndex = 0;
+  const refs: any[] = [];
+  const effects: Array<{ deps: any[]; cleanup: any }> = [];
+  let effectIndex = 0;
+  const localExports: any = {};
+  const origNow = Date.now;
+  let mockNow = 800_000;
+  Date.now = () => mockNow;
+  try {
+    new Function("require", "exports", "window", syncCode)(
+      (name: string) => {
+        if (name.includes("player-utils")) return utilsExports;
+        if (name.includes("playback-clock")) {
+          return { getPlaybackPosition: () => livePos, getPlaybackBuffered: () => 20 };
+        }
+        return {
+          useRef: (init: any) => {
+            if (!refs[refIndex]) {
+              const r = { current: init };
+              if (init === 1.0 && !rateRefInstance) rateRefInstance = r;
+              refs[refIndex] = r;
+            }
+            return refs[refIndex++];
+          },
+          useEffect: (fn: any, deps: any[] = []) => {
+            const idx = effectIndex++;
+            const prev = effects[idx];
+            const changed = !prev || deps.length !== prev.deps.length || deps.some((d, i) => !Object.is(d, prev.deps[i]));
+            if (changed) {
+              if (typeof prev?.cleanup === "function") prev.cleanup();
+              effects[idx] = { deps, cleanup: fn() };
+            }
+          },
+        };
+      },
+      localExports,
+      {
+        setInterval: () => 1,
+        clearInterval: () => {},
+        setTimeout: (cb: () => void) => { cb(); return 1; },
+        clearTimeout: () => {},
+      },
+    );
+
+    const render = (inRoom: boolean, status: "paused" | "playing") => {
+      snapObj.status = status;
+      refIndex = 0;
+      effectIndex = 0;
+      localExports.useRoomSync({
+        inRoom,
+        isHost: false,
+        hasStarted: true,
+        setHasStarted: () => {},
+        selfFrameReadyRef: { current: true },
+        roomSnapshot: {
+          participants: [{ id: "host" }, { id: "guest" }],
+          started: true,
+          hostClientId: "host",
+          syncState: { mediaId: "tt123", positionSeconds: 50.0, playing: false, updatedAt: mockNow, updatedBy: "host", speed: 1 },
+        },
+        clientId: "guest",
+        src: { url: "http://127.0.0.1:7000/play/ep1", meta: { id: "tt123" } },
+        snap: snapObj,
+        bridgeRef: { current: mockBridge },
+        hostSourceRef: { current: null },
+        guestPickRef: { current: false },
+        publishState: () => {},
+        onIncomingState: (cb: any) => { incomingCb = cb; return () => {}; },
+        onIncomingCommand: () => () => {},
+        markReady: () => {},
+        suppressOutgoingFor: () => {},
+        setForeignNotice: () => {},
+        syncSettings: { togetherSlowOnDesync: true, togetherRewindThresholdSec: 4.0 },
+      });
+    };
+
+    render(true, "paused");
+    seekCalls.length = 0;
+    // Wait out initial syncCatchUp 6s window while paused, then host sends non-doSeek paused heartbeats 20s away
+    mockNow += 6500;
+    incomingCb!({ mediaId: "tt123", positionSeconds: 70.0, playing: false, updatedAt: mockNow, updatedBy: "host", speed: 1 });
+    assert.equal(seekCalls.length, 0);
+    mockNow += 3100;
+    incomingCb!({ mediaId: "tt123", positionSeconds: 70.0, playing: false, updatedAt: mockNow, updatedBy: "host", speed: 1 });
+    assert.deepEqual(seekCalls, [70.0], "Paused guest must recover after sustained drift even without doSeek");
+
+    // Enter playing slowdown (0.98x) after the 3s post-seek cooldown, then leave room -> must restore 1.0x
+    render(true, "playing");
+    rateCalls.length = 0;
+    mockNow += 3500;
+    livePos = 72.0;
+    incomingCb!({ mediaId: "tt123", positionSeconds: 70.0, playing: true, updatedAt: mockNow, updatedBy: "host", speed: 1 });
+    mockNow += 3100;
+    livePos = 75.1;
+    incomingCb!({ mediaId: "tt123", positionSeconds: 73.1, playing: true, updatedAt: mockNow, updatedBy: "host", speed: 1 });
+    assert.equal(Math.round(rateCalls[0] * 100) / 100, 0.98);
+
+    rateCalls.length = 0;
+    render(false, "playing");
+    assert.equal(rateCalls[rateCalls.length - 1], 1.0, "Leaving room during slowdown must restore base rate");
+  } finally {
+    Date.now = origNow;
+  }
 });
 
 

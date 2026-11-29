@@ -225,6 +225,7 @@ const OBSERVED_PROPS: &[(&str, u64, PropertyKind)] = &[
     ("path", 20, PropertyKind::String),
     ("audio-device-list", 21, PropertyKind::Node),
     ("demuxer-cache-state", 22, PropertyKind::Node),
+    ("speed", 24, PropertyKind::Double),
     #[cfg(windows)]
     ("user-data/display-info/hdr-status", 23, PropertyKind::String),
 ];

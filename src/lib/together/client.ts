@@ -22,6 +22,44 @@ const RECONNECT_MAX_MS = 30_000;
 const MAX_RENAME_ATTEMPTS = 8;
 const CONNECT_TIMEOUT_MS = 10_000;
 const MAX_FAIL_STREAK = 4;
+const CLOCK_WINDOW_BUCKET_MS = 60_000;
+const MAX_STATE_AGE_MS = 30_000;
+
+type MinWindowState = {
+  bucketStart: number;
+  currentMin: number;
+  prevMin: number;
+};
+
+function pushMinWindow(
+  win: MinWindowState | null,
+  value: number,
+  now: number,
+): { win: MinWindowState; min: number } {
+  if (!win || now < win.bucketStart || now - win.bucketStart >= CLOCK_WINDOW_BUCKET_MS * 2) {
+    const next: MinWindowState = {
+      bucketStart: now,
+      currentMin: value,
+      prevMin: value,
+    };
+    return { win: next, min: value };
+  }
+  if (now - win.bucketStart >= CLOCK_WINDOW_BUCKET_MS) {
+    const next: MinWindowState = {
+      bucketStart: now,
+      currentMin: value,
+      prevMin: win.currentMin,
+    };
+    return { win: next, min: Math.min(next.currentMin, next.prevMin) };
+  }
+  const currentMin = Math.min(win.currentMin, value);
+  const next: MinWindowState = {
+    bucketStart: win.bucketStart,
+    currentMin,
+    prevMin: win.prevMin,
+  };
+  return { win: next, min: Math.min(currentMin, next.prevMin) };
+}
 
 function capAvatar(avatar: string | null): string | null {
   return avatar && avatar.length > AVATAR_MAX_CHARS ? null : avatar;
@@ -60,6 +98,11 @@ export class TogetherClient {
   private pingSentAt = 0;
   private lastInboundAt = 0;
   private lastRtt = 0;
+  private rttWindow: MinWindowState | null = null;
+  private hostClockAuthor: string | null = null;
+  private hostClockWindow: MinWindowState | null = null;
+  private lastRawHostSentAt: number | null = null;
+  private lastLocalizedAt: number | null = null;
 
   constructor(url: string, clientId: string, name: string, avatar: string | null = null, color: string | null = null) {
     this.url = url;
@@ -362,7 +405,7 @@ export class TogetherClient {
         this.attemptResolved = true;
         this.failStreak = 0;
         this.clearWatchdog();
-        if (msg.state) this.localizeStateClock(msg.state, msg.srvAt);
+        if (msg.state) this.localizeStateClock(msg.state, msg.srvAt, false);
         this.update({
           state: "joined",
           room: this.room,
@@ -462,7 +505,7 @@ export class TogetherClient {
         });
         return;
       case "state":
-        this.localizeStateClock(msg.state, msg.srvAt);
+        this.localizeStateClock(msg.state, msg.srvAt, true);
         this.update({ syncState: msg.state });
         this.emit({ kind: "incoming-state", state: msg.state });
         return;
@@ -603,32 +646,83 @@ export class TogetherClient {
 
   private recordPong(srvAt: number | undefined) {
     if (typeof srvAt !== "number" || this.pingSentAt === 0) return;
-    const rtt = Date.now() - this.pingSentAt;
+    const now = Date.now();
+    const rtt = now - this.pingSentAt;
     if (rtt < 0 || rtt > 10_000) return;
-    this.lastRtt = rtt;
+    const { win, min: minRtt } = pushMinWindow(this.rttWindow, rtt, now);
+    this.rttWindow = win;
+    const isCleanSample = !this.haveRttOffset || rtt <= Math.max(800, minRtt * 2.5);
+    if (isCleanSample) {
+      this.lastRtt = rtt;
+    } else if (this.lastRtt <= 0) {
+      this.lastRtt = minRtt;
+    }
     const sample = srvAt - (this.pingSentAt + rtt / 2);
     if (!this.haveRttOffset) {
       this.relayOffset = sample;
       this.haveRttOffset = true;
+      this.hostClockWindow = null;
+      this.lastRawHostSentAt = null;
+      this.lastLocalizedAt = null;
       console.info(
         `[together] rtt-offset calibrated: rtt=${rtt}ms offset=${Math.round(sample)}ms`,
       );
-    } else {
+    } else if (isCleanSample) {
       this.relayOffset = this.relayOffset! * 0.7 + sample * 0.3;
     }
     this.pingSentAt = 0;
   }
 
-  private localizeStateClock(state: SyncState, srvAt: number | undefined) {
+  private localizeStateClock(state: SyncState, srvAt: number | undefined, isLiveBroadcast = true) {
     if (typeof srvAt !== "number") return;
-    if (this.relayOffset == null) this.relayOffset = srvAt - Date.now();
-    state.updatedAt = srvAt - this.relayOffset;
+    const now = Date.now();
+    if (this.relayOffset == null) this.relayOffset = srvAt - now;
+    const relayLocalAt = srvAt - this.relayOffset;
+    if (
+      !isLiveBroadcast ||
+      typeof state.updatedAt !== "number" ||
+      !Number.isFinite(state.updatedAt)
+    ) {
+      state.updatedAt = relayLocalAt;
+      return;
+    }
+    const rawHostSentAt = state.updatedAt;
+    const author = state.updatedBy ?? null;
+    const backwardHostClockStep =
+      this.lastRawHostSentAt != null && rawHostSentAt < this.lastRawHostSentAt - 5_000;
+    if (this.hostClockAuthor !== author || backwardHostClockStep) {
+      this.hostClockAuthor = author;
+      this.hostClockWindow = null;
+      this.lastRawHostSentAt = null;
+      this.lastLocalizedAt = null;
+    }
+    const sample = relayLocalAt - rawHostSentAt;
+    const { win, min: minHostOffset } = pushMinWindow(this.hostClockWindow, sample, now);
+    this.hostClockWindow = win;
+    let estimatedLocalAt = Math.min(relayLocalAt, rawHostSentAt + minHostOffset);
+    estimatedLocalAt = Math.max(estimatedLocalAt, now - MAX_STATE_AGE_MS);
+    if (
+      this.lastRawHostSentAt != null &&
+      this.lastLocalizedAt != null &&
+      rawHostSentAt > this.lastRawHostSentAt
+    ) {
+      estimatedLocalAt = Math.min(now, Math.max(estimatedLocalAt, this.lastLocalizedAt));
+    }
+    this.lastRawHostSentAt = rawHostSentAt;
+    this.lastLocalizedAt = estimatedLocalAt;
+    state.updatedAt = estimatedLocalAt;
   }
 
   private resetClockState() {
     this.pingSentAt = 0;
+    this.lastRtt = 0;
     this.relayOffset = null;
     this.haveRttOffset = false;
+    this.rttWindow = null;
+    this.hostClockAuthor = null;
+    this.hostClockWindow = null;
+    this.lastRawHostSentAt = null;
+    this.lastLocalizedAt = null;
   }
 
   private stopPing() {

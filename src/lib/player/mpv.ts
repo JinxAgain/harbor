@@ -24,6 +24,7 @@ import { SubtitleSelectionCoordinator } from "./subtitle-selection";
 import { PreparedSubtitleSeedBatch } from "@/lib/subtitles/seed-batch";
 import { isSafeProviderSubtitleUrl } from "@/lib/subtitles/provider-url";
 import { resetSubStyleCache } from "./sub-style";
+import { createMpvRateController, hasCustomAudioPitchCorrection } from "./mpv-rate";
 import {
   initialPlayerSnapshot,
   type PlayerBridge,
@@ -262,6 +263,12 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
   let profileAf = "";
   let lastAppliedAf: string | null = null;
   let hdrToSdr = mpvOptions?.hdrToSdr ?? true;
+  const rateController = createMpvRateController(
+    (name, value) => invoke("mpv_set_property", { name, value }),
+    hasCustomAudioPitchCorrection(mpvOptions?.extraOptions),
+  );
+  let expectedRate: number | null = null;
+  let expectedRateSettleUntil = 0;
   const applyAudioFilters = () => {
     if (!mpvStarted) return;
     const parts: string[] = [];
@@ -693,6 +700,10 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
       mediaRevision += 1;
       invalidateSubtitleSelections();
       clearPreparedSubtitles();
+      void rateController.reset({ restoreNative: false });
+      expectedRate = null;
+      expectedRateSettleUntil = 0;
+      snap.rate = 1;
       mpvStarted = false;
       finishPlaybackTrace(activeTraceId, "failed");
       activeTraceId = null;
@@ -729,6 +740,23 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
       if (name === "eof-reached" && data === true) snap.status = "ended";
       if (name === "volume" && typeof data === "number") snap.volume = data / 100;
       if (name === "mute" && typeof data === "boolean") snap.muted = data;
+      if (
+        name === "speed" &&
+        typeof data === "number" &&
+        Number.isFinite(data) &&
+        !rateController.isBusy()
+      ) {
+        const now = Date.now();
+        if (expectedRate !== null) {
+          if (Math.abs(data - expectedRate) <= 0.005 || now >= expectedRateSettleUntil) {
+            snap.rate = data;
+            expectedRate = null;
+            expectedRateSettleUntil = 0;
+          }
+        } else {
+          snap.rate = data;
+        }
+      }
       if (name === "audio-device-list") scheduleAudioDeviceReload();
       if (name === "track-list" && Array.isArray(data)) {
         const list = data as Array<Record<string, unknown>>;
@@ -1026,6 +1054,15 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
       urlByExternalFilename.clear();
       emit();
       try {
+        const speedReset = await rateController.reset({
+          restoreNative: mpvStarted,
+          resetSpeedToOne: false,
+        });
+        if (speedReset) {
+          snap.rate = 1;
+        }
+        expectedRate = null;
+        expectedRateSettleUntil = 0;
         await resetSubtitleFpsBeforeMpvTransition();
       } catch (error) {
         console.warn(
@@ -1165,10 +1202,16 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
       emit();
       invoke("mpv_set_property", { name: "mute", value: m }).catch(() => {});
     },
-    setRate(r) {
+    setRate(r, options) {
       snap.rate = r;
+      expectedRate = r;
+      expectedRateSettleUntil = Date.now() + 600;
       emit();
-      invoke("mpv_set_property", { name: "speed", value: r }).catch(() => {});
+      void rateController.setRate(r, options).finally(() => {
+        if (expectedRate === r) {
+          expectedRateSettleUntil = Date.now() + 600;
+        }
+      });
     },
     setAudioTrack(id) {
       invoke("mpv_set_property", { name: "aid", value: Number(id) || id }).catch(() => {});
@@ -1615,6 +1658,8 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
       clearPreparedSubtitles();
       finishPlaybackTrace(activeTraceId, "aborted");
       activeTraceId = null;
+      expectedRate = null;
+      expectedRateSettleUntil = 0;
       const keepNativeSession =
         mpvStarted && currentIsLive != null && isWindowsDesktop() && mpvOptions?.embed === true;
       if (keepNativeSession) {
@@ -1624,7 +1669,12 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
           isLive: currentIsLive!,
           startupProfile: currentStartupProfile ?? "standard",
         };
-        const release = invoke<boolean>("mpv_release_media")
+        const release = rateController
+          .reset({ restoreNative: true, resetSpeedToOne: true })
+          .then((speedReset) => {
+            if (speedReset) snap.rate = 1;
+            return invoke<boolean>("mpv_release_media");
+          })
           .then(async (kept) => {
             if (kept) {
               retainedMpv = retained;
@@ -1644,6 +1694,8 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
           if (retainedMpvRelease === release) retainedMpvRelease = null;
         });
       } else {
+        void rateController.reset({ restoreNative: false });
+        snap.rate = 1;
         retainedMpv = null;
         markMpvSubtitleFpsSessionRecreated();
         invoke("mpv_stop").catch(() => {});
