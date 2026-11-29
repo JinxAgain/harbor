@@ -2,6 +2,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { StrictMode, useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "@/App";
+import { installBugReportErrorCapture } from "@/lib/bug-report";
+import "@/lib/diagnostics/collect-runtime";
 import { hydrateCustomThemes } from "@/lib/custom-themes";
 import { getUiLanguage } from "@/lib/i18n/store";
 import { ensureUiLocale } from "@/lib/i18n/load-locale";
@@ -106,6 +108,7 @@ if (isDjDeck) {
   });
 }
 const isRemote = detectRemoteMode();
+installBugReportErrorCapture();
 applyOsDataset();
 if (isRemote) {
   document.documentElement.style.overflow = "auto";

@@ -70,8 +70,12 @@ pub fn run() {
         .manage(proxy_state)
         .manage(download::DownloadState::new())
         .setup(|app| {
+            if let Err(error) = crate::app_log::initialize(app.handle()) {
+                eprintln!("[harbor::app-log] initialization failed: {error}");
+            }
             if let Err(error) = crash_report::initialize(app.handle()) {
                 eprintln!("[harbor::crash-report] initialization failed: {error}");
+                crate::app_log::error("crash-report", format!("initialization failed: {error}"));
             }
             torrent_engine::ensure_started_on_setup(app.handle());
             gamepad::spawn(app.handle().clone());
@@ -126,6 +130,7 @@ pub fn run() {
             download::download_start,
             download::download_cancel,
             diagnostics::diagnostics_collect,
+            diagnostics::diagnostics_export_local,
             diagnostics::diagnostics_cleanup,
             proc_mem::harbor_process_memory,
             temp_prune::temp_usage_bytes,
@@ -149,6 +154,7 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 stream_proxy::shutdown(app_handle);
                 torrent_engine::stop();
+                crate::app_log::info("app", "Harbor exiting cleanly");
                 crash_report::mark_clean_exit();
             }
         });

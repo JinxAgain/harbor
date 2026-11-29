@@ -5,7 +5,8 @@ use std::sync::{Mutex, OnceLock};
 use tauri::Manager;
 
 const MAX_REPORT_BYTES: usize = 64 * 1024;
-const PANIC_FILE: &str = "panic.json";
+pub const PANIC_FILE: &str = "panic.json";
+pub const LAST_PANIC_FILE: &str = "last-panic.json";
 const RUNNING_FILE: &str = "running";
 
 static PENDING: OnceLock<Mutex<Option<StartupCrashReport>>> = OnceLock::new();
@@ -84,6 +85,14 @@ fn install_panic_hook(path: PathBuf, version: String, platform: String) {
                 location.column()
             )
         });
+        crate::app_log::error(
+            "panic",
+            format!(
+                "{} ({})",
+                message,
+                location.as_deref().unwrap_or("unknown location")
+            ),
+        );
         let report = StartupCrashReport {
             kind: "panic".to_string(),
             version: version.clone(),
@@ -125,10 +134,22 @@ fn take_pending(
     let report = pending.lock().ok()?.take()?;
     if report.kind == "panic" {
         if let Some(path) = panic_path {
-            let _ = std::fs::remove_file(path);
+            archive_consumed_panic(path);
         }
     }
     Some(report)
+}
+
+fn archive_consumed_panic(panic_path: &Path) {
+    let Some(dir) = panic_path.parent() else {
+        let _ = std::fs::remove_file(panic_path);
+        return;
+    };
+    let last_path = dir.join(LAST_PANIC_FILE);
+    let _ = std::fs::remove_file(&last_path);
+    if std::fs::rename(panic_path, &last_path).is_err() {
+        let _ = std::fs::remove_file(panic_path);
+    }
 }
 
 fn write_bounded_report(path: &Path, report: &StartupCrashReport) -> Result<(), String> {
@@ -266,6 +287,7 @@ mod tests {
 
         assert!(take_pending(&pending, Some(&panic_path)).is_some());
         assert!(!panic_path.exists());
+        assert!(dir.join(super::LAST_PANIC_FILE).exists());
         assert!(take_pending(&pending, Some(&panic_path)).is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }

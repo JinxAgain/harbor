@@ -970,10 +970,33 @@ pub async fn mpv_start(
         if let Ok(dir) = app.path().app_data_dir() {
             let _ = std::fs::create_dir_all(&dir);
             let logp = dir.join("harbor-mpv.log");
-            let _ = mpv.set_property("log-file", logp.to_string_lossy().as_ref());
+            let prev_logp = dir.join("harbor-mpv.prev.log");
+            if let Ok(meta) = std::fs::metadata(&logp) {
+                if meta.len() > 0 {
+                    let _ = std::fs::remove_file(&prev_logp);
+                    if let Err(err) = std::fs::rename(&logp, &prev_logp) {
+                        crate::app_log::warn(
+                            "mpv",
+                            format!("failed to rotate harbor-mpv.log: {err}"),
+                        );
+                    }
+                }
+            }
+            if let Err(err) = mpv.set_property("log-file", logp.to_string_lossy().as_ref()) {
+                crate::app_log::warn("mpv", format!("failed to set log-file: {err:?}"));
+            }
         }
     }
     let use_render_api = (cfg!(target_os = "macos") || cfg!(target_os = "linux")) && want_embed;
+    crate::app_log::info(
+        "mpv",
+        format!(
+            "initializing mpv (embed={}, render_api={}, renderer={})",
+            want_embed,
+            use_render_api,
+            args.renderer.as_deref().unwrap_or("default")
+        ),
+    );
     if !use_render_api {
         let vo = match args.renderer.as_deref() {
             Some("gpu") => "gpu",
@@ -981,15 +1004,18 @@ pub async fn mpv_start(
         };
         if let Err(e) = mpv.set_property("vo", vo) {
             eprintln!("[harbor::mpv] vo set FAILED: {:?}", e);
+            crate::app_log::error("mpv", format!("vo={vo} failed: {e:?}"));
         }
         if args.force_yuv420p.unwrap_or(false) {
             if let Err(e) = mpv.set_property("vf-append", "format=yuv420p") {
                 eprintln!("[harbor::mpv] vf yuv420p rejected: {:?}", e);
+                crate::app_log::warn("mpv", format!("vf yuv420p rejected: {e:?}"));
             }
         }
     } else {
         if let Err(e) = mpv.set_property("vo", "libmpv") {
             eprintln!("[harbor::mpv] vo=libmpv FAILED: {:?}", e);
+            crate::app_log::error("mpv", format!("vo=libmpv failed: {e:?}"));
         }
         let _ = mpv.set_property("force-window", "no");
     }
@@ -1834,11 +1860,16 @@ pub fn mpv_export_log(app: AppHandle) -> Result<String, String> {
         .map_err(|e| e.to_string())?
         .join("harbor-mpv.log");
     if !src.exists() {
+        crate::app_log::warn("mpv", "mpv_export_log requested before harbor-mpv.log exists");
         return Err("No player log yet. Play something first, then export.".into());
     }
     let dl = app.path().download_dir().map_err(|e| e.to_string())?;
     let dst = dl.join("harbor-mpv-log.txt");
-    std::fs::copy(&src, &dst).map_err(|e| format!("copy: {}", e))?;
+    std::fs::copy(&src, &dst).map_err(|e| {
+        crate::app_log::error("mpv", format!("mpv_export_log copy failed: {e}"));
+        format!("copy: {}", e)
+    })?;
+    crate::app_log::info("mpv", format!("exported player log to {}", dst.display()));
     Ok(dst.to_string_lossy().into_owned())
 }
 

@@ -11,7 +11,9 @@ use zip::{CompressionMethod, ZipWriter};
 
 const REDACTED: &str = "[REDACTED]";
 const MAX_BUNDLE_BYTES: u64 = 25 * 1024 * 1024;
-const MAX_MPV_BYTES: usize = 20 * 1024 * 1024;
+const MAX_MPV_BYTES: usize = 16 * 1024 * 1024;
+const MAX_MPV_PREV_BYTES: usize = 4 * 1024 * 1024;
+const MAX_APP_LOG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_RUNTIME_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PANIC_BYTES: usize = 256 * 1024;
 
@@ -27,6 +29,14 @@ pub struct CollectInput {
 #[serde(rename_all = "camelCase")]
 pub struct CollectResult {
     pub temp_path: String,
+    pub bytes: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportLocalResult {
+    pub path: String,
+    pub file_name: String,
     pub bytes: u64,
 }
 
@@ -147,7 +157,8 @@ fn sanitize_id(id: &str) -> String {
 
 fn build_system_info(
     app: &AppHandle,
-    input: &CollectInput,
+    ticket: &str,
+    request_id: &str,
     mem: &crate::proc_mem::ProcMem,
 ) -> String {
     let version = app.package_info().version.to_string();
@@ -169,13 +180,31 @@ fn build_system_info(
         std::env::consts::OS,
         std::env::consts::ARCH,
         std::env::consts::FAMILY,
-        input.ticket,
-        input.request_id,
+        ticket,
+        request_id,
         mem.harbor_rss,
         mem.webview_rss,
         mem.total,
         mem.total_phys,
     )
+}
+
+fn read_crash_report(data_dir: &Path) -> String {
+    let crash_dir = data_dir.join("crash-recovery");
+    let current = crash_dir.join(crate::crash_report::PANIC_FILE);
+    if let Some(text) = read_text_capped(&current, MAX_PANIC_BYTES) {
+        return text;
+    }
+    let last = crash_dir.join(crate::crash_report::LAST_PANIC_FILE);
+    if let Some(text) = read_text_capped(&last, MAX_PANIC_BYTES) {
+        return text;
+    }
+    "No crash report recorded.".to_string()
+}
+
+fn format_export_stamp(now: SystemTime) -> String {
+    let (year, month, day, hour, minute, second, _) = crate::app_log::utc_components(now);
+    format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}")
 }
 
 fn add_member(
@@ -191,53 +220,151 @@ fn add_member(
     Ok(())
 }
 
+async fn build_diagnostics_bundle(
+    app: &AppHandle,
+    dest_path: &Path,
+    ticket: &str,
+    request_id: &str,
+    runtime_text: &str,
+) -> Result<u64, String> {
+    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let app_log_text = read_text_capped(&crate::app_log::current_log_path(&data_dir), MAX_APP_LOG_BYTES)
+        .unwrap_or_else(|| "No app log recorded yet.".to_string());
+    let app_prev_text = read_text_capped(&crate::app_log::prev_log_path(&data_dir), MAX_APP_LOG_BYTES)
+        .filter(|text| !text.trim().is_empty());
+
+    let mpv_log = data_dir.join("harbor-mpv.log");
+    let mpv_prev_log = data_dir.join("harbor-mpv.prev.log");
+    let mpv_text = read_text_capped(&mpv_log, MAX_MPV_BYTES)
+        .unwrap_or_else(|| "No player log yet. mpv has not been started this session.".to_string());
+    let mpv_prev_text = read_text_capped(&mpv_prev_log, MAX_MPV_PREV_BYTES)
+        .filter(|text| !text.trim().is_empty());
+
+    let panic_text = read_crash_report(&data_dir);
+    let mem = crate::proc_mem::harbor_process_memory().await;
+    let runtime_capped = cap_str(runtime_text, MAX_RUNTIME_BYTES);
+    let render_note = "Render diagnostics\nlibmpv GPU and render messages are folded into mpv.log \
+        (mpv_request_log_messages). Harbor has no separate on-disk render log."
+        .to_string();
+    let system_info = build_system_info(app, ticket, request_id, &mem);
+
+    let file = std::fs::File::create(dest_path).map_err(|e| format!("create bundle: {e}"))?;
+    let mut zipw = ZipWriter::new(file);
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+    add_member(&mut zipw, "system-info.txt", &system_info, opts)?;
+    add_member(&mut zipw, "app.log", &app_log_text, opts)?;
+    if let Some(prev) = app_prev_text {
+        add_member(&mut zipw, "app.prev.log", &prev, opts)?;
+    }
+    add_member(&mut zipw, "mpv.log", &mpv_text, opts)?;
+    if let Some(prev) = mpv_prev_text {
+        add_member(&mut zipw, "mpv.prev.log", &prev, opts)?;
+    }
+    add_member(&mut zipw, "render.txt", &render_note, opts)?;
+    add_member(&mut zipw, "runtime.txt", &runtime_capped, opts)?;
+    add_member(&mut zipw, "app-crash.json", &panic_text, opts)?;
+    zipw.finish().map_err(|e| format!("finish bundle: {e}"))?;
+
+    let bytes = std::fs::metadata(dest_path)
+        .map_err(|e| e.to_string())?
+        .len();
+    if bytes > MAX_BUNDLE_BYTES {
+        let _ = std::fs::remove_file(dest_path);
+        return Err(format!(
+            "diagnostics bundle {bytes} bytes exceeds {MAX_BUNDLE_BYTES} cap"
+        ));
+    }
+    Ok(bytes)
+}
+
 #[tauri::command]
 pub async fn diagnostics_collect(
     app: AppHandle,
     input: CollectInput,
 ) -> Result<CollectResult, String> {
-    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let mpv_log = data_dir.join("harbor-mpv.log");
-    let panic_file = data_dir.join("crash-recovery").join("panic.json");
-    let mem = crate::proc_mem::harbor_process_memory().await;
-
-    let mpv_text = read_text_capped(&mpv_log, MAX_MPV_BYTES)
-        .unwrap_or_else(|| "No player log yet. mpv has not been started this session.".to_string());
-    let panic_text = read_text_capped(&panic_file, MAX_PANIC_BYTES)
-        .unwrap_or_else(|| "No crash report recorded.".to_string());
-    let runtime_text = cap_str(&input.runtime_text, MAX_RUNTIME_BYTES);
-    let render_note = "Render diagnostics\nlibmpv GPU and render messages are folded into mpv.log \
-        (mpv_request_log_messages). Harbor has no separate on-disk render log."
-        .to_string();
-    let system_info = build_system_info(&app, &input, &mem);
-
+    crate::app_log::info(
+        "diagnostics",
+        format!("collecting remote diagnostics bundle (request={})", input.request_id),
+    );
     let temp_path: PathBuf = std::env::temp_dir().join(format!(
         "harbor-diag-{}.zip",
         sanitize_id(&input.request_id)
     ));
-    let file = std::fs::File::create(&temp_path).map_err(|e| format!("create bundle: {e}"))?;
-    let mut zipw = ZipWriter::new(file);
-    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-
-    add_member(&mut zipw, "system-info.txt", &system_info, opts)?;
-    add_member(&mut zipw, "mpv.log", &mpv_text, opts)?;
-    add_member(&mut zipw, "render.txt", &render_note, opts)?;
-    add_member(&mut zipw, "runtime.txt", &runtime_text, opts)?;
-    add_member(&mut zipw, "app-crash.json", &panic_text, opts)?;
-    zipw.finish().map_err(|e| format!("finish bundle: {e}"))?;
-
-    let bytes = std::fs::metadata(&temp_path)
-        .map_err(|e| e.to_string())?
-        .len();
-    if bytes > MAX_BUNDLE_BYTES {
-        let _ = std::fs::remove_file(&temp_path);
-        return Err(format!(
-            "diagnostics bundle {bytes} bytes exceeds {MAX_BUNDLE_BYTES} cap"
-        ));
-    }
+    let bytes = match build_diagnostics_bundle(
+        &app,
+        &temp_path,
+        &input.ticket,
+        &input.request_id,
+        &input.runtime_text,
+    )
+    .await
+    {
+        Ok(bytes) => {
+            crate::app_log::info(
+                "diagnostics",
+                format!("collected remote diagnostics bundle ({bytes} bytes)"),
+            );
+            bytes
+        }
+        Err(err) => {
+            crate::app_log::error("diagnostics", format!("remote diagnostics bundle failed: {err}"));
+            return Err(err);
+        }
+    };
 
     Ok(CollectResult {
         temp_path: temp_path.to_string_lossy().into_owned(),
+        bytes,
+    })
+}
+
+#[tauri::command]
+pub async fn diagnostics_export_local(
+    app: AppHandle,
+    runtime_text: String,
+) -> Result<ExportLocalResult, String> {
+    let dest_dir = app
+        .path()
+        .download_dir()
+        .or_else(|_| app.path().document_dir())
+        .or_else(|_| app.path().app_data_dir())
+        .map_err(|e| format!("resolve export directory: {e}"))?;
+    std::fs::create_dir_all(&dest_dir).map_err(|e| format!("create export directory: {e}"))?;
+
+    let now = SystemTime::now();
+    let stamp = format_export_stamp(now);
+    let base_name = format!("harbor-diagnostics-{stamp}.zip");
+    let mut dest_path = dest_dir.join(&base_name);
+    let mut file_name = base_name;
+    if dest_path.exists() {
+        let (_, _, _, _, _, _, millis) = crate::app_log::utc_components(now);
+        file_name = format!("harbor-diagnostics-{stamp}-{millis:03}.zip");
+        dest_path = dest_dir.join(&file_name);
+    }
+
+    crate::app_log::info(
+        "diagnostics",
+        format!("exporting local diagnostics bundle to {}", dest_path.display()),
+    );
+    let bytes = match build_diagnostics_bundle(&app, &dest_path, "local", &stamp, &runtime_text).await
+    {
+        Ok(bytes) => {
+            crate::app_log::info(
+                "diagnostics",
+                format!("exported local diagnostics bundle ({bytes} bytes)"),
+            );
+            bytes
+        }
+        Err(err) => {
+            crate::app_log::error("diagnostics", format!("local diagnostics export failed: {err}"));
+            return Err(err);
+        }
+    };
+
+    Ok(ExportLocalResult {
+        path: dest_path.to_string_lossy().into_owned(),
+        file_name,
         bytes,
     })
 }
@@ -262,7 +389,18 @@ pub fn diagnostics_cleanup(_app: AppHandle, temp_path: String) -> Result<(), Str
 
 #[cfg(test)]
 mod tests {
-    use super::diagnostics_scrub;
+    use super::{diagnostics_scrub, format_export_stamp, read_crash_report};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    fn temp_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "harbor-diag-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn redacts_authorization_bearer() {
@@ -305,5 +443,36 @@ mod tests {
     fn keeps_ordinary_prose() {
         let out = diagnostics_scrub("player started ok at position 42 seconds");
         assert_eq!(out, "player started ok at position 42 seconds");
+    }
+
+    #[test]
+    fn formats_export_stamp_as_compact_utc() {
+        let stamp = format_export_stamp(UNIX_EPOCH + Duration::from_millis(1_700_000_000_123));
+        assert_eq!(stamp, "20231114-221320");
+    }
+
+    #[test]
+    fn read_crash_report_prefers_panic_then_falls_back_to_last_panic() {
+        let dir = temp_dir();
+        let crash_dir = dir.join("crash-recovery");
+        std::fs::create_dir_all(&crash_dir).unwrap();
+
+        assert_eq!(read_crash_report(&dir), "No crash report recorded.");
+
+        std::fs::write(
+            crash_dir.join(crate::crash_report::LAST_PANIC_FILE),
+            r#"{"kind":"panic","message":"previous"}"#,
+        )
+        .unwrap();
+        assert!(read_crash_report(&dir).contains("previous"));
+
+        std::fs::write(
+            crash_dir.join(crate::crash_report::PANIC_FILE),
+            r#"{"kind":"panic","message":"current"}"#,
+        )
+        .unwrap();
+        assert!(read_crash_report(&dir).contains("current"));
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

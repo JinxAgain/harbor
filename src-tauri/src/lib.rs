@@ -6,6 +6,7 @@ mod ytmusic;
 // start_dragging, set_icon) is desktop-only in tauri 2, and so are
 // `tauri::menu` and `tauri::tray`. The getters are not, which is why
 // display geometry reads are fine and display geometry writes are not.
+mod app_log;
 mod binary_lookup;
 mod cast_hls;
 mod cast_subs;
@@ -168,6 +169,7 @@ pub(crate) fn shutdown_services(app: &tauri::AppHandle) {
     cast_server::stop();
     torrent_engine::stop();
     discord_rp::shutdown(app);
+    app_log::info("app", "Harbor exiting cleanly");
     crash_report::mark_clean_exit();
 }
 
@@ -832,8 +834,12 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            if let Err(error) = app_log::initialize(app.handle()) {
+                eprintln!("[harbor::app-log] initialization failed: {error}");
+            }
             if let Err(error) = crash_report::initialize(app.handle()) {
                 eprintln!("[harbor::crash-report] initialization failed: {error}");
+                app_log::error("crash-report", format!("initialization failed: {error}"));
             }
             proc_guard::init();
             proc_guard::reap_orphans();
@@ -1247,6 +1253,7 @@ pub fn run() {
             media_server::media_server_request,
             proc_mem::harbor_process_memory,
             diagnostics::diagnostics_collect,
+            diagnostics::diagnostics_export_local,
             diagnostics::diagnostics_cleanup,
             trailer::fetch_trailer,
             music::music_health,
