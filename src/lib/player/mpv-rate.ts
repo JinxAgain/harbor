@@ -59,6 +59,7 @@ export function createMpvRateController(
   const flush = (): Promise<void> => {
     if (activeFlush) return activeFlush;
     inFlight = true;
+    let settled = false;
     activeFlush = (async () => {
       try {
         while (pendingReset !== null || pending !== null) {
@@ -127,9 +128,15 @@ export function createMpvRateController(
       } finally {
         inFlight = false;
         activeFlush = null;
+        settled = true;
       }
     })();
-    return activeFlush;
+    // A drain that needs no property writes finishes synchronously, running `finally`
+    // before this assignment. Keeping the settled promise would make every later
+    // flush() a no-op, so reset() would never resolve and mpv would never be released.
+    const flushPromise = activeFlush;
+    if (settled) activeFlush = null;
+    return flushPromise;
   };
 
   return {
