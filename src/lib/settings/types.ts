@@ -11,6 +11,8 @@ import type { BufferSizeId } from "@/lib/player/buffer-profile";
 import type { UiLanguage } from "@/lib/i18n/languages";
 import type { DisplaySelection } from "@/lib/monitors";
 
+export type DynamicRangeKind = "sdr" | "hdr" | "dv";
+
 export type StreamingService =
   | "netflix"
   | "disney"
@@ -307,6 +309,8 @@ export type Settings = {
   seasonSourceLock: boolean;
   rememberLastStream: boolean;
   keepSourceNextEpisode: boolean;
+  keepSourceDynamicRangePriority: DynamicRangeKind[];
+  keepSourceMatchPreviousDynamicRange: boolean;
   playerHdrToSdr: boolean;
   playerRtxHdr: boolean;
   playerRtxVsr: boolean;

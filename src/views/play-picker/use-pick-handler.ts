@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 
 import type { Meta } from "@/lib/cinemeta";
 import type { DebridStore } from "@/lib/debrid/types";
 import { invalidatePreparedDebridLink } from "@/lib/debrid/playback-preparation";
-import { savePlayback } from "@/lib/playback-history";
+import { buildPlaybackEntry, savePlayback } from "@/lib/playback-history";
 import { saveSeasonLock } from "@/lib/season-lock";
 import { markStreamDead, recordStubEvent } from "@/lib/dead-streams";
 
@@ -415,9 +415,11 @@ export function usePickHandler({
           infoHash: stream.infoHash ?? null,
           fileIdx: r.data.fileIdx ?? stream.fileIdx ?? null,
           addonId: stream.addonId ?? null,
+          addonUrl: stream.addonUrl ?? null,
           title: stream.title ?? null,
           parsedTitle: stream.parsedTitle ?? null,
           resolution: stream.resolution ?? null,
+          hdrFormat: stream.hdrFormat ?? null,
           quality: formatStreamQuality(stream),
           releaseGroup: stream.releaseGroupNormalized ?? null,
           source: stream.source ?? null,
@@ -434,22 +436,12 @@ export function usePickHandler({
       opened = true;
       sameSourceRetryRef.current = 0;
       if (meta.id && !meta.id.startsWith("iptv:")) {
-        const entry = {
-          infoHash: stream.infoHash ?? null,
-          fileIdx: r.data.fileIdx ?? stream.fileIdx ?? null,
-          addonId: stream.addonId ?? null,
-          url: r.data.url,
+        const entry = buildPlaybackEntry({
+          stream,
+          resolvedUrl: r.data.url,
+          resolvedFileIdx: r.data.fileIdx,
           title: meta.name,
-          parsedTitle: stream.parsedTitle ?? null,
-          resolution: stream.resolution ?? null,
-          releaseGroup: stream.releaseGroupNormalized ?? null,
-          source: stream.source ?? null,
-          size: stream.size ?? null,
-          bingeGroup: stream.behaviorHints?.bingeGroup ?? null,
-          cachedSlugs: Object.entries(stream.cached ?? {})
-            .filter(([, v]) => v === true)
-            .map(([k]) => k),
-        };
+        });
         savePlayback(meta.id, entry, episode?.season, episode?.episode);
         if (imdbId && imdbId !== meta.id) {
           savePlayback(imdbId, entry, episode?.season, episode?.episode);

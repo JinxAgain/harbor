@@ -26,18 +26,18 @@ import { HostSourceBanner } from "@/components/host-source-banner";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { StreamModeToggle } from "@/components/stream-mode-toggle";
 import { filterStreamsByMode } from "@/lib/streams/mode";
-import { consumeRecentStubEvent } from "@/lib/dead-streams";
+import { consumeRecentStubEvent, isStreamDead } from "@/lib/dead-streams";
+import { episodeSpanContains } from "@/lib/episode-span";
 import { peekCachedLogo, resolveLogo } from "@/lib/logo";
 import {
   readPlayback,
   readLastSeriesPlayback,
   preferredSourceAddonPending,
   streamMatchesEntry,
-  streamMatchesReleaseLineage,
-  streamMatchesSource,
 } from "@/lib/playback-history";
 import { readSeasonLock } from "@/lib/season-lock";
 import { useSettings } from "@/lib/settings";
+import { selectSameSourceMatches, type SameSourcePolicy } from "@/lib/streams/same-source-match";
 import type { ScoredStream, Tier } from "@/lib/streams/types";
 import { isAddonRanked } from "@/lib/streams/addon-detect";
 import { isFilterEmpty, matchesCustomFilter } from "@/lib/streams/custom-filters";
@@ -59,6 +59,7 @@ import {
   debridBanner,
   isExplicitlyUncached,
   isEngineWarmingError,
+  isWatchHub,
   normalizeLangCode,
   orderByAddonNative,
   playError,
@@ -236,6 +237,7 @@ export function PlayPicker({
   const [resolving, setResolving] = useState<ResolvingSelection | null>(null);
   const [failedStreams, setFailedStreams] = useState<Set<ScoredStream>>(new Set());
   const [selectedTier, setSelectedTier] = useState<Tier | null>(null);
+  const userSelectedTierRef = useRef(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [strictMode, setStrictMode] = useState(settings.streamFilterLevel === "strict");
   const [forceShowAll, setForceShowAll] = useState(false);
@@ -449,11 +451,6 @@ export function PlayPicker({
     [filteredPicker],
   );
 
-  useEffect(() => {
-    if (!filteredPicker?.primary) return;
-    setSelectedTier((s) => s ?? filteredPicker.primary!.tier);
-  }, [filteredPicker]);
-
   const isAnimeMetaId = /^(kitsu|mal|anilist|anidb):/.test(meta.id);
   const previousPlayback = useMemo(
     () =>
@@ -522,15 +519,29 @@ export function PlayPicker({
       autoPlay,
     ],
   );
-  const lastSeriesSourceIsLineage = seasonLockEntry == null;
+  const sameSourcePolicy = useMemo<SameSourcePolicy>(
+    () => ({
+      dynamicRangePriority: settings.keepSourceDynamicRangePriority,
+      matchPreviousDynamicRange: settings.keepSourceMatchPreviousDynamicRange,
+    }),
+    [settings.keepSourceDynamicRangePriority, settings.keepSourceMatchPreviousDynamicRange],
+  );
+  const allowUncachedSameSource =
+    settings.keepSourceNextEpisode && !!autoPlay && lastSeriesSource != null;
 
   const kidProfile = useActiveKid();
   const p2pAutoConsent = settings.p2pAutoConsent || !!kidProfile;
+  const canAttemptUncachedSameSource = useCallback(
+    (s: ScoredStream) => Boolean(s.url) || debrids.length > 0 || p2pAutoConsent,
+    [debrids.length, p2pAutoConsent],
+  );
   const autoCandidates = useAutoCandidates({
     filteredPicker,
     previousPlayback,
     sourceEntry: lastSeriesSource,
-    sourceEntryLineage: lastSeriesSourceIsLineage,
+    sameSourcePolicy,
+    allowUncachedSourceMatch: allowUncachedSameSource,
+    canAttemptUncached: canAttemptUncachedSameSource,
     isCached,
     addons,
     hasStrongAddon,
@@ -589,23 +600,64 @@ export function PlayPicker({
     return m;
   }, [filteredPicker, previousPlayback, episode, isAnimeMetaId]);
 
-  const sameSourceMatch: ScoredStream | null = useMemo(() => {
-    if (!filteredPicker || !lastSeriesSource || previousMatch) return null;
-    const directMatch =
-      filteredPicker.allRaw.find((s) => streamMatchesSource(s, lastSeriesSource)) ?? null;
-    if (directMatch) return directMatch;
-    return (
-      filteredPicker.allRaw.find((s) => streamMatchesReleaseLineage(s, lastSeriesSource)) ?? null
-    );
-  }, [filteredPicker, lastSeriesSource, previousMatch]);
+  const sameSourceSelection = useMemo(() => {
+    if (!filteredPicker || !lastSeriesSource) {
+      return {
+        best: null,
+        bestCached: null,
+        bestUncached: null,
+        cachedMatches: [],
+        uncachedMatches: [],
+        matchKind: null,
+      };
+    }
+    const effSeason = !isAnimeMetaId ? (episode?.season ?? null) : null;
+    const effEp = !isAnimeMetaId ? (episode?.episode ?? null) : null;
+    return selectSameSourceMatches(filteredPicker.allRaw, lastSeriesSource, {
+      isCached,
+      isEligible: (s) => {
+        if (isStreamDead(s) || isWatchHub(s)) return false;
+        if (effEp != null && s.episode != null) {
+          if (effSeason != null && s.season != null)
+            return episodeSpanContains(s, effSeason, effEp);
+          return s.episode === effEp;
+        }
+        return true;
+      },
+      policy: sameSourcePolicy,
+    });
+  }, [
+    filteredPicker,
+    lastSeriesSource,
+    isAnimeMetaId,
+    episode?.season,
+    episode?.episode,
+    isCached,
+    sameSourcePolicy,
+  ]);
+  const sameSourceMatch: ScoredStream | null = previousMatch ? null : sameSourceSelection.best;
+
+  useEffect(() => {
+    const preferred = previousMatch ?? sameSourceMatch;
+    const target = preferred ?? filteredPicker?.primary;
+    if (!target) return;
+    if (preferred && !userSelectedTierRef.current) {
+      setSelectedTier(preferred.tier);
+    } else {
+      setSelectedTier((s) => s ?? target.tier);
+    }
+  }, [filteredPicker, previousMatch, sameSourceMatch]);
 
   const currentPick: ScoredStream | null = useMemo(() => {
     if (!filteredPicker) return null;
-    if (selectedTier && filteredPicker.byTier[selectedTier]) {
+    if (userSelectedTierRef.current && selectedTier && filteredPicker.byTier[selectedTier]) {
       return filteredPicker.byTier[selectedTier]!;
     }
     if (previousMatch) return previousMatch;
     if (sameSourceMatch) return sameSourceMatch;
+    if (selectedTier && filteredPicker.byTier[selectedTier]) {
+      return filteredPicker.byTier[selectedTier]!;
+    }
     return filteredPicker.primary;
   }, [filteredPicker, selectedTier, previousMatch, sameSourceMatch]);
 
@@ -798,7 +850,16 @@ export function PlayPicker({
     expectHostSource,
     hostSource: hostSourceForMedia,
     preferredSourceEntry: lastSeriesSource,
-    preferredSourceMatched: sameSourceMatch != null || previousMatch != null,
+    preferredSourceMatched:
+      previousMatch != null ||
+      sameSourceSelection.bestCached != null ||
+      (allowUncachedSameSource &&
+        sameSourceSelection.bestUncached != null &&
+        canAttemptUncachedSameSource(sameSourceSelection.bestUncached) &&
+        !preferredSourceAddonPending(lastSeriesSource, false, pipelineDone, addonQuorum)),
+    preferredSourceStream: sameSourceMatch,
+    allowUncachedPreferredSource: allowUncachedSameSource,
+    hasDebrids: debrids.length > 0,
     seasonLockOnly:
       !settings.instantPlay && seasonLock && !(wasInvitedTo(inviteKey) && !roomGuestPick),
     season: !isAnimeMetaId ? (episode?.season ?? null) : null,
@@ -1230,7 +1291,10 @@ export function PlayPicker({
               <TierStrip
                 tiers={populatedTiers}
                 selected={selectedTier}
-                onSelect={setSelectedTier}
+                onSelect={(t) => {
+                  userSelectedTierRef.current = true;
+                  setSelectedTier(t);
+                }}
                 byTier={filteredPicker.byTier}
                 debrids={debrids}
                 langFilterSlot={

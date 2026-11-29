@@ -1,14 +1,17 @@
 import { useSyncExternalStore } from "react";
 import type { AddonProgress } from "./streams/addons";
+import type { HdrFormat } from "./streams/types";
 
 export type PlaybackEntry = {
   infoHash?: string | null;
   fileIdx?: number | null;
   addonId?: string | null;
+  addonUrl?: string | null;
   url?: string | null;
   title?: string | null;
   parsedTitle?: string | null;
   resolution?: string | null;
+  hdrFormat?: HdrFormat | null;
   releaseGroup?: string | null;
   source?: string | null;
   size?: number | null;
@@ -140,6 +143,46 @@ export function playbackHistoryRawKeys(): string[] {
   } catch {
     return [];
   }
+}
+
+export function buildPlaybackEntry(params: {
+  stream: {
+    infoHash?: string | null;
+    fileIdx?: number | null;
+    addonId?: string | null;
+    addonUrl?: string | null;
+    parsedTitle?: string | null;
+    resolution?: string | null;
+    hdrFormat?: HdrFormat | null;
+    releaseGroupNormalized?: string | null;
+    source?: string | null;
+    size?: number | null;
+    behaviorHints?: { bingeGroup?: string };
+    cached?: Partial<Record<string, boolean>>;
+  };
+  resolvedUrl: string;
+  resolvedFileIdx?: number | null;
+  title: string;
+}): Omit<PlaybackEntry, "savedAt"> {
+  const { stream, resolvedUrl, resolvedFileIdx, title } = params;
+  return {
+    infoHash: stream.infoHash ?? null,
+    fileIdx: resolvedFileIdx ?? stream.fileIdx ?? null,
+    addonId: stream.addonId ?? null,
+    addonUrl: stream.addonUrl ?? null,
+    url: resolvedUrl,
+    title,
+    parsedTitle: stream.parsedTitle ?? null,
+    resolution: stream.resolution ?? null,
+    hdrFormat: stream.hdrFormat ?? null,
+    releaseGroup: stream.releaseGroupNormalized ?? null,
+    source: stream.source ?? null,
+    size: stream.size ?? null,
+    bingeGroup: stream.behaviorHints?.bingeGroup ?? null,
+    cachedSlugs: Object.entries(stream.cached ?? {})
+      .filter(([, v]) => v === true)
+      .map(([k]) => k),
+  };
 }
 
 export function savePlayback(
@@ -357,7 +400,7 @@ export function readLastSeriesPlayback(
     if (!bestAny || entry.savedAt > bestAny.savedAt) {
       bestAny = entry;
     }
-    if (Boolean(entry.infoHash || entry.addonId || entry.url)) {
+    if (entry.infoHash || entry.addonId || entry.url) {
       if (!bestWithIdentity || entry.savedAt > bestWithIdentity.savedAt) {
         bestWithIdentity = entry;
       }
@@ -371,7 +414,7 @@ export function readLastSeriesPlayback(
     let bestTitleMatch: PlaybackEntry | null = null;
     for (const [key, entry] of Object.entries(all)) {
       if (!key.includes("|s")) continue;
-      if (!Boolean(entry.infoHash || entry.addonId || entry.url)) continue;
+      if (!(entry.infoHash || entry.addonId || entry.url)) continue;
       if (
         watchTitleKey(entry.title) === wantTitle ||
         watchTitleKey(entry.parsedTitle) === wantTitle
@@ -402,9 +445,7 @@ export function streamMatchesSource(
   }
   const sBinge = s.behaviorHints?.bingeGroup ?? null;
   if (e.bingeGroup && sBinge) return sBinge === e.bingeGroup;
-  return (
-    !!e.addonId && s.addonId === e.addonId && e.resolution === s.resolution && e.source === s.source
-  );
+  return false;
 }
 
 export function streamMatchesReleaseLineage(
@@ -421,8 +462,7 @@ export function streamMatchesReleaseLineage(
   if (streamMatchesSource(s, e)) return true;
   if (!e.releaseGroup || !s.releaseGroupNormalized) return false;
   if (s.releaseGroupNormalized !== e.releaseGroup) return false;
-  if (e.addonId && s.addonId !== e.addonId) return false;
-  return e.resolution === s.resolution && e.source === s.source;
+  return e.resolution === s.resolution;
 }
 
 export function preferredSourceAddonPending(

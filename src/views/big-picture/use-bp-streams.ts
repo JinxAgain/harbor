@@ -16,22 +16,28 @@ import type {
   MediaServerItem,
   PlayableCopy,
 } from "@/lib/media-server/types";
+import { isStreamDead } from "@/lib/dead-streams";
+import { episodeSpanContains } from "@/lib/episode-span";
 import {
+  readLastSeriesPlayback,
   readPlayback,
   streamMatchesEntry,
-  streamMatchesReleaseLineage,
-  streamMatchesSource,
   type PlaybackEntry,
 } from "@/lib/playback-history";
 import { readSeasonLock } from "@/lib/season-lock";
 import { useSettings } from "@/lib/settings";
 import type { PipelineResult } from "@/lib/streams/pipeline";
+import {
+  selectSameSourceMatches,
+  type SameSourcePolicy,
+  type SameSourceSelection,
+} from "@/lib/streams/same-source-match";
 import type { ScoredStream } from "@/lib/streams/types";
 import { useTogether } from "@/lib/together/provider";
 import { hostSourceMatchesMedia } from "@/lib/together/room-derive";
 import { buildMatchScores, matchBadge } from "@/lib/together/source-match";
 import type { PlayEpisode } from "@/lib/view";
-import { streamIsCached } from "@/views/play-picker/picker-utils";
+import { isWatchHub, streamIsCached } from "@/views/play-picker/picker-utils";
 import { useAddons } from "@/views/play-picker/use-addons";
 import { useAnimeAltTitles } from "@/views/play-picker/use-anime-alt-titles";
 import { useImdbId } from "@/views/play-picker/use-imdb-id";
@@ -57,7 +63,11 @@ export type BpStreams = BpStreamFilters & {
   pipelineStartedAt: number | null;
   setAutoSettleReady: (v: boolean) => void;
   previousPlayback: PlaybackEntry | null;
+  seasonLockEntry: PlaybackEntry | null;
   sourceEntry: PlaybackEntry | null;
+  sameSourceSelection: SameSourceSelection<ScoredStream>;
+  sameSourcePolicy: SameSourcePolicy;
+  allowUncachedSameSource: boolean;
   animeTitles: string[] | null;
   isAnimeRequest: boolean;
   filterDisabled: boolean;
@@ -84,8 +94,12 @@ export type BpStreams = BpStreamFilters & {
   showEverything: () => void;
 };
 
-export function useBpStreams(params: { meta: Meta; episode?: PlayEpisode }): BpStreams {
-  const { meta, episode } = params;
+export function useBpStreams(params: {
+  meta: Meta;
+  episode?: PlayEpisode;
+  autoPlay?: boolean;
+}): BpStreams {
+  const { meta, episode, autoPlay } = params;
   const { settings } = useSettings();
   const { authKey } = useAuth();
   const debrids = useDebridClients();
@@ -216,13 +230,92 @@ export function useBpStreams(params: { meta: Meta; episode?: PlayEpisode }): BpS
     ],
   );
 
-  const sourceEntry = useMemo(
+  const seasonLockEntry = useMemo(
     () =>
       settings.seasonSourceLock && (meta.type === "series" || isAnimeMetaId)
-        ? readSeasonLock(meta.id, isAnimeMetaId ? null : (episode?.season ?? null))
+        ? (readSeasonLock(meta.id, isAnimeMetaId ? null : (episode?.season ?? null)) ??
+          (resolvedImdb.id
+            ? readSeasonLock(resolvedImdb.id, isAnimeMetaId ? null : (episode?.season ?? null))
+            : null))
         : null,
-    [meta.id, meta.type, isAnimeMetaId, episode?.season, settings.seasonSourceLock],
+    [
+      meta.id,
+      meta.type,
+      resolvedImdb.id,
+      isAnimeMetaId,
+      episode?.season,
+      settings.seasonSourceLock,
+    ],
   );
+
+  const sourceEntry = useMemo(
+    () =>
+      seasonLockEntry ??
+      (settings.keepSourceNextEpisode && !!autoPlay && (meta.type === "series" || isAnimeMetaId)
+        ? readLastSeriesPlayback(meta.id, {
+            altIds: [resolvedImdb.id, episode?.sourceMetaId],
+            title: meta.name,
+          })
+        : null),
+    [
+      seasonLockEntry,
+      meta.id,
+      meta.name,
+      meta.type,
+      resolvedImdb.id,
+      episode?.sourceMetaId,
+      isAnimeMetaId,
+      settings.keepSourceNextEpisode,
+      autoPlay,
+    ],
+  );
+
+  const sameSourcePolicy = useMemo<SameSourcePolicy>(
+    () => ({
+      dynamicRangePriority: settings.keepSourceDynamicRangePriority,
+      matchPreviousDynamicRange: settings.keepSourceMatchPreviousDynamicRange,
+    }),
+    [settings.keepSourceDynamicRangePriority, settings.keepSourceMatchPreviousDynamicRange],
+  );
+  const allowUncachedSameSource =
+    settings.keepSourceNextEpisode && !!autoPlay && sourceEntry != null;
+
+  const sameSourceSelection = useMemo(() => {
+    const pool = result?.picker.all ?? [];
+    if (!sourceEntry || pool.length === 0) {
+      return {
+        best: null,
+        bestCached: null,
+        bestUncached: null,
+        cachedMatches: [],
+        uncachedMatches: [],
+        matchKind: null,
+      };
+    }
+    const effSeason = !isAnimeMetaId ? (episode?.season ?? null) : null;
+    const effEp = !isAnimeMetaId ? (episode?.episode ?? null) : null;
+    return selectSameSourceMatches(pool, sourceEntry, {
+      isCached,
+      isEligible: (s) => {
+        if (isStreamDead(s) || isWatchHub(s)) return false;
+        if (effEp != null && s.episode != null) {
+          if (effSeason != null && s.season != null)
+            return episodeSpanContains(s, effSeason, effEp);
+          return s.episode === effEp;
+        }
+        return true;
+      },
+      policy: sameSourcePolicy,
+    });
+  }, [
+    result,
+    sourceEntry,
+    isAnimeMetaId,
+    episode?.season,
+    episode?.episode,
+    isCached,
+    sameSourcePolicy,
+  ]);
 
   const rememberedEntry = useMemo(() => {
     if (previousPlayback) return { entry: previousPlayback, kind: "playback" as const };
@@ -233,13 +326,9 @@ export function useBpStreams(params: { meta: Meta; episode?: PlayEpisode }): BpS
   const rememberedStream = useMemo(() => {
     const pool = result?.picker.all ?? [];
     if (!rememberedEntry || pool.length === 0) return null;
-    const match =
-      rememberedEntry.kind === "playback"
-        ? (pool.find((s) => streamMatchesEntry(s, rememberedEntry.entry)) ?? null)
-        : (pool.find((s) => streamMatchesSource(s, rememberedEntry.entry)) ??
-           pool.find((s) => streamMatchesReleaseLineage(s, rememberedEntry.entry)) ??
-           null);
-    if (!match || isAnimeMetaId || !episode || rememberedEntry.kind === "source") return match;
+    if (rememberedEntry.kind === "source") return sameSourceSelection.best;
+    const match = pool.find((s) => streamMatchesEntry(s, rememberedEntry.entry)) ?? null;
+    if (!match || isAnimeMetaId || !episode) return match;
     if (match.episode != null && match.episode !== episode.episode) return null;
     if (
       match.episode != null &&
@@ -250,7 +339,7 @@ export function useBpStreams(params: { meta: Meta; episode?: PlayEpisode }): BpS
       return null;
     }
     return match;
-  }, [result, rememberedEntry, episode, isAnimeMetaId]);
+  }, [result, rememberedEntry, sameSourceSelection.best, episode, isAnimeMetaId]);
 
   const filters = useBpStreamFilters({
     result,
@@ -337,7 +426,11 @@ export function useBpStreams(params: { meta: Meta; episode?: PlayEpisode }): BpS
     pipelineStartedAt,
     setAutoSettleReady,
     previousPlayback,
+    seasonLockEntry,
     sourceEntry,
+    sameSourceSelection,
+    sameSourcePolicy,
+    allowUncachedSameSource,
     animeTitles,
     isAnimeRequest,
     filterDisabled,

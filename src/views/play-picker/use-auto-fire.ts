@@ -40,6 +40,9 @@ export function useAutoFire(args: {
   hostSource?: SourceDescriptor | null;
   preferredSourceEntry?: PlaybackEntry | null;
   preferredSourceMatched?: boolean;
+  preferredSourceStream?: ScoredStream | null;
+  allowUncachedPreferredSource?: boolean;
+  hasDebrids?: boolean;
   seasonLockOnly?: boolean;
   season?: number | null;
   episode?: number | null;
@@ -69,6 +72,9 @@ export function useAutoFire(args: {
     hostSource,
     preferredSourceEntry,
     preferredSourceMatched,
+    preferredSourceStream,
+    allowUncachedPreferredSource,
+    hasDebrids,
     seasonLockOnly,
     season,
     episode,
@@ -90,6 +96,14 @@ export function useAutoFire(args: {
   const nameAbsent = (s: ScoredStream) => s.nameAbsent === true;
   const topInstantPlayable = (s: ScoredStream) =>
     isCached(s) || (p2pAutoConsent && !isExplicitlyUncached(s) && engineP2pEligible(s));
+  const isAllowedUncachedPreferred = (s: ScoredStream | null | undefined) =>
+    Boolean(
+      allowUncachedPreferredSource &&
+      preferredSourceStream &&
+      s === preferredSourceStream &&
+      !isCached(s) &&
+      (Boolean(s.url) || hasDebrids || p2pAutoConsent),
+    );
   const isHighConfidence = (s: ScoredStream, langOk: boolean) =>
     hasInstantMarker(s) &&
     isCached(s) &&
@@ -172,7 +186,10 @@ export function useAutoFire(args: {
     const topLangOk =
       preferredLangs.length === 0 || (top != null && streamMatchesLangs(top, preferredLangs));
     const floorEligible =
-      top != null && topInstantPlayable(top) && !nameAbsent(top) && episodeQualifies(top);
+      top != null &&
+      (topInstantPlayable(top) || isAllowedUncachedPreferred(top)) &&
+      !nameAbsent(top) &&
+      episodeQualifies(top);
 
     const hasCachedExact = autoCandidates.some((c) => isCached(c) && episodeQualifies(c));
     const baselineSettleMs =
@@ -223,6 +240,9 @@ export function useAutoFire(args: {
     episode,
     season,
     preferredLangs,
+    preferredSourceStream,
+    allowUncachedPreferredSource,
+    hasDebrids,
     setAutoSettleReady,
   ]);
 
@@ -258,11 +278,16 @@ export function useAutoFire(args: {
     if (!pick) return;
     const pickInstant =
       isCached(pick) || (p2pAutoConsent && !isExplicitlyUncached(pick) && engineP2pEligible(pick));
-    if (!pickInstant) {
+    const allowUncachedPick = isAllowedUncachedPreferred(pick);
+    if (!pickInstant && !allowUncachedPick) {
       if (pipelineDone) setAutoCancelled(true);
       return;
     }
     autoFiredRef.current = true;
+    if (allowUncachedPick) {
+      onPlay(pick, true, Boolean(pick.url), true);
+      return;
+    }
     const p2pConsentPick =
       !isCached(pick) && !pick.url && p2pAutoConsent && engineP2pEligible(pick);
     onPlay(pick, p2pConsentPick, p2pConsentPick, true);
@@ -288,5 +313,8 @@ export function useAutoFire(args: {
     seasonLockOnly,
     protectingPreferredSource,
     preferredWaitElapsed,
+    preferredSourceStream,
+    allowUncachedPreferredSource,
+    hasDebrids,
   ]);
 }

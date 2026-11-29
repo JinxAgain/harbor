@@ -4,7 +4,7 @@ import { getPlaybackPosition, usePlaybackFlag } from "@/lib/player/playback-cloc
 import { pinPickerCache, unpinPickerCache } from "@/lib/picker-cache";
 import { readResumeMs } from "@/lib/resume";
 import { SHORT_PLAYBACK_SEC } from "@/lib/dead-streams";
-import { savePlayback } from "@/lib/playback-history";
+import { buildPlaybackEntry, savePlayback } from "@/lib/playback-history";
 import { saveSeasonLock } from "@/lib/season-lock";
 import { useSettings } from "@/lib/settings";
 import { resolveStream } from "@/lib/streams/resolve";
@@ -170,9 +170,11 @@ export function useStreamSwitcher(params: {
         infoHash: stream.infoHash ?? null,
         fileIdx: r.data.fileIdx ?? stream.fileIdx ?? null,
         addonId: stream.addonId ?? null,
+        addonUrl: stream.addonUrl ?? null,
         title: stream.title ?? null,
         parsedTitle: stream.parsedTitle ?? null,
         resolution: stream.resolution ?? null,
+        hdrFormat: stream.hdrFormat ?? null,
         releaseGroup: stream.releaseGroupNormalized ?? null,
         source: stream.source ?? null,
         size: stream.size ?? null,
@@ -182,42 +184,32 @@ export function useStreamSwitcher(params: {
           .map(([k]) => k),
       });
       if (src.meta.id && !src.meta.id.startsWith("iptv:")) {
-        const entry = {
-          infoHash: stream.infoHash ?? null,
-          fileIdx: r.data.fileIdx ?? stream.fileIdx ?? null,
-          addonId: stream.addonId ?? null,
-          url: r.data.url,
+        const entry = buildPlaybackEntry({
+          stream,
+          resolvedUrl: r.data.url,
+          resolvedFileIdx: r.data.fileIdx,
           title: src.meta.name,
-          parsedTitle: stream.parsedTitle ?? null,
-          resolution: stream.resolution ?? null,
-          releaseGroup: stream.releaseGroupNormalized ?? null,
-          source: stream.source ?? null,
-          size: stream.size ?? null,
-          bingeGroup: stream.behaviorHints?.bingeGroup ?? null,
-          cachedSlugs: Object.entries(stream.cached ?? {})
-            .filter(([, v]) => v === true)
-            .map(([k]) => k),
-        };
-        savePlayback(
-          src.meta.id,
-          entry,
-          src.episode?.season,
-          src.episode?.episode,
-        );
+        });
+        savePlayback(src.meta.id, entry, src.episode?.season, src.episode?.episode);
         if (src.imdbId && src.imdbId !== src.meta.id) {
-          savePlayback(
-            src.imdbId,
-            entry,
-            src.episode?.season,
-            src.episode?.episode,
-          );
+          savePlayback(src.imdbId, entry, src.episode?.season, src.episode?.episode);
         }
         if (settings.seasonSourceLock && src.episode) {
           const animeId = /^(kitsu|mal|anilist|anidb):/.test(src.meta.id);
           if (src.meta.type === "series" || animeId) {
-            saveSeasonLock(src.meta.id, entry, animeId ? null : (src.episode.season ?? null), animeId);
+            saveSeasonLock(
+              src.meta.id,
+              entry,
+              animeId ? null : (src.episode.season ?? null),
+              animeId,
+            );
             if (src.imdbId && src.imdbId !== src.meta.id) {
-              saveSeasonLock(src.imdbId, entry, animeId ? null : (src.episode.season ?? null), animeId);
+              saveSeasonLock(
+                src.imdbId,
+                entry,
+                animeId ? null : (src.episode.season ?? null),
+                animeId,
+              );
             }
           }
         }

@@ -238,6 +238,8 @@ export const DEFAULT: Settings = {
   seasonSourceLock: false,
   rememberLastStream: true,
   keepSourceNextEpisode: false,
+  keepSourceDynamicRangePriority: ["dv", "hdr", "sdr"],
+  keepSourceMatchPreviousDynamicRange: true,
   playerHdrToSdr: true,
   playerRtxHdr: false,
   playerRtxVsr: false,

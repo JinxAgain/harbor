@@ -2,12 +2,12 @@ import { useMemo } from "react";
 import { isStreamDead } from "@/lib/dead-streams";
 import { engineP2pEligible } from "@/lib/torrent/stremio-stream";
 import type { ScoredStream } from "@/lib/streams/types";
+import { streamMatchesEntry, type PlaybackEntry } from "@/lib/playback-history";
 import {
-  streamMatchesEntry,
-  streamMatchesReleaseLineage,
-  streamMatchesSource,
-  type PlaybackEntry,
-} from "@/lib/playback-history";
+  DEFAULT_SAME_SOURCE_POLICY,
+  selectSameSourceMatches,
+  type SameSourcePolicy,
+} from "@/lib/streams/same-source-match";
 import type { SourceDescriptor } from "@/lib/together/protocol";
 import { buildMatchScores } from "@/lib/together/source-match";
 import { hostSourceStream } from "@/lib/together/host-stream";
@@ -26,7 +26,9 @@ export function useAutoCandidates(args: {
   } | null;
   previousPlayback: PlaybackEntry | null;
   sourceEntry: PlaybackEntry | null;
-  sourceEntryLineage?: boolean;
+  sameSourcePolicy?: SameSourcePolicy;
+  allowUncachedSourceMatch?: boolean;
+  canAttemptUncached?: (s: ScoredStream) => boolean;
   isCached: (s: ScoredStream) => boolean;
   addons: Array<{ manifest?: { id?: string } }> | null;
   hasStrongAddon: boolean;
@@ -46,7 +48,9 @@ export function useAutoCandidates(args: {
     filteredPicker,
     previousPlayback,
     sourceEntry,
-    sourceEntryLineage,
+    sameSourcePolicy,
+    allowUncachedSourceMatch,
+    canAttemptUncached,
     isCached,
     addons,
     hasStrongAddon,
@@ -160,31 +164,41 @@ export function useAutoCandidates(args: {
     });
     const out: ScoredStream[] = [];
     const seen = new Set<string>();
-    const push = (s: ScoredStream | null | undefined) => {
+    const push = (s: ScoredStream | null | undefined, allowUncached = false) => {
       if (!s) return;
       s.nameAbsent = !nameKnown(s);
       if (isStreamDead(s)) return;
       if (isWatchHub(s)) return;
       if (episodeConflict(s)) return;
-      if (!isCached(s) && !engineP2pEligible(s)) return;
+      if (!allowUncached && !isCached(s) && !engineP2pEligible(s)) return;
       const k = key(s);
       if (seen.has(k)) return;
       seen.add(k);
       out.push(s);
     };
-    const matchStreamSource = (s: ScoredStream) =>
-      !isStreamDead(s) && !episodeConflict(s) && streamMatchesSource(s, sourceEntry!);
-    const matchStreamLineage = (s: ScoredStream) =>
-      !isStreamDead(s) && !episodeConflict(s) && streamMatchesReleaseLineage(s, sourceEntry!);
-    const sourceMatch = sourceEntry
-      ? (filteredPicker.allRaw.find(matchStreamSource) ??
-         filteredPicker.allRaw.find(matchStreamLineage) ??
-         null)
+    const effectivePolicy = sameSourcePolicy ?? DEFAULT_SAME_SOURCE_POLICY;
+    const sameSource = sourceEntry
+      ? selectSameSourceMatches(filteredPicker.allRaw, sourceEntry, {
+          isCached,
+          isEligible: (s) => !isStreamDead(s) && !isWatchHub(s) && !episodeConflict(s),
+          policy: effectivePolicy,
+        })
       : null;
-    const instantPlayable = (s: ScoredStream | null) => !!s && isCached(s);
     if (!matchScores || preferPacks) {
-      if (instantPlayable(sourceMatch)) push(sourceMatch);
-      if (instantPlayable(previousMatch)) push(previousMatch);
+      if (sameSource) {
+        if (sameSource.cachedMatches.length > 0) {
+          for (const s of sameSource.cachedMatches) push(s);
+        } else if (
+          allowUncachedSourceMatch &&
+          sameSource.bestUncached &&
+          (canAttemptUncached
+            ? canAttemptUncached(sameSource.bestUncached)
+            : Boolean(sameSource.bestUncached.url) || engineP2pEligible(sameSource.bestUncached))
+        ) {
+          push(sameSource.bestUncached, true);
+        }
+      }
+      if (previousMatch && isCached(previousMatch)) push(previousMatch);
     }
     for (const s of sorted) push(s);
     if (out.length > 0) return out;
@@ -199,7 +213,9 @@ export function useAutoCandidates(args: {
     filteredPicker,
     previousPlayback,
     sourceEntry,
-    sourceEntryLineage,
+    sameSourcePolicy,
+    allowUncachedSourceMatch,
+    canAttemptUncached,
     isCached,
     addons,
     hasStrongAddon,

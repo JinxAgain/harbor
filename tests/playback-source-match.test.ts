@@ -3,10 +3,18 @@ import assert from "node:assert/strict";
 // @ts-expect-error Node test types are intentionally outside the browser-only tsconfig.
 import test from "node:test";
 import {
+  buildPlaybackEntry,
   preferredSourceAddonPending,
+  streamMatchesEntry,
   streamMatchesReleaseLineage,
   streamMatchesSource,
 } from "../src/lib/playback-history.ts";
+import {
+  dynamicRangeOf,
+  dynamicRangeRank,
+  normalizeDynamicRangePriority,
+  selectSameSourceMatches,
+} from "../src/lib/streams/same-source-match.ts";
 
 test("season-pack episodes match by torrent hash when their file-specific binge groups differ", () => {
   const entry = {
@@ -93,7 +101,7 @@ test("next episode keeps the same release group when binge groups are file-speci
   assert.equal(streamMatchesReleaseLineage(nextEpisode, entry), true);
 });
 
-test("next episode does not cross addons, release groups, or unparsed titles", () => {
+test("next episode allows cross-addon lineage while rejecting different groups, resolutions, or unparsed titles", () => {
   const entry = {
     infoHash: "episode-one-hash",
     addonId: "comet",
@@ -102,7 +110,7 @@ test("next episode does not cross addons, release groups, or unparsed titles", (
     source: "WEB-DL",
     savedAt: Date.now(),
   };
-  const otherAddon = {
+  const otherAddonSameLineage = {
     infoHash: "episode-two-hash",
     addonId: "torrentio",
     resolution: "1080p",
@@ -116,6 +124,13 @@ test("next episode does not cross addons, release groups, or unparsed titles", (
     releaseGroupNormalized: "FLUX",
     source: "WEB-DL",
   };
+  const otherResolution = {
+    infoHash: "episode-two-hash",
+    addonId: "comet",
+    resolution: "4K",
+    releaseGroupNormalized: "NTB",
+    source: "WEB-DL",
+  };
   const unknownGroup = {
     infoHash: "episode-two-hash",
     addonId: "comet",
@@ -125,10 +140,29 @@ test("next episode does not cross addons, release groups, or unparsed titles", (
   };
   const entryWithoutGroup = { ...entry, releaseGroup: null };
 
-  assert.equal(streamMatchesReleaseLineage(otherAddon, entry), false);
+  assert.equal(streamMatchesReleaseLineage(otherAddonSameLineage, entry), true);
   assert.equal(streamMatchesReleaseLineage(otherGroup, entry), false);
+  assert.equal(streamMatchesReleaseLineage(otherResolution, entry), false);
   assert.equal(streamMatchesReleaseLineage(unknownGroup, entry), false);
   assert.equal(streamMatchesReleaseLineage(otherGroup, entryWithoutGroup), false);
+});
+
+test("streamMatchesSource does not match unrelated HTTP debrid streams lacking infoHash and bingeGroup", () => {
+  const entry = {
+    addonId: "stremthru",
+    resolution: "4K",
+    releaseGroup: "PLAYWEB",
+    source: "WEB-DL",
+    savedAt: Date.now(),
+  };
+  const differentReleaseSameAddon = {
+    addonId: "stremthru",
+    resolution: "4K",
+    releaseGroupNormalized: "FLUX",
+    source: "WEB-DL",
+  };
+  assert.equal(streamMatchesSource(differentReleaseSameAddon, entry), false);
+  assert.equal(streamMatchesReleaseLineage(differentReleaseSameAddon, entry), false);
 });
 
 test("auto-play waits while the remembered source addon is still loading", () => {
@@ -193,49 +227,70 @@ test("buildPlayInvite preserves sourceMetaId and tags series/anime/episodes as s
   const epRef = toEpisodeRef(ep);
   assert.equal(epRef.sourceMetaId, "kitsu:12345");
 
-  const animeInvite = buildPlayInvite({ id: "kitsu:123", type: "anime", name: "Anime Show" } as any, ep);
+  const animeInvite = buildPlayInvite(
+    { id: "kitsu:123", type: "anime", name: "Anime Show" } as any,
+    ep,
+  );
   assert.equal(animeInvite.mediaType, "series");
   assert.equal(animeInvite.episode?.sourceMetaId, "kitsu:12345");
 
-  const movieWithEpInvite = buildPlayInvite({ id: "tt123", type: "movie", name: "Movie Mini" } as any, ep);
+  const movieWithEpInvite = buildPlayInvite(
+    { id: "tt123", type: "movie", name: "Movie Mini" } as any,
+    ep,
+  );
   assert.equal(movieWithEpInvite.mediaType, "series");
 
-  const pureMovieInvite = buildPlayInvite({ id: "tt999", type: "movie", name: "Movie Alone" } as any);
+  const pureMovieInvite = buildPlayInvite({
+    id: "tt999",
+    type: "movie",
+    name: "Movie Alone",
+  } as any);
   assert.equal(pureMovieInvite.mediaType, "movie");
 });
 
-test("useAutoCandidates falls back to release lineage and respects preferPacks when hostSource is present", async () => {
-  // Mock react useMemo to execute directly
-  const origUseMemo = (await import("react")).useMemo;
-  // Transpile useAutoCandidates or test with node
+test("useAutoCandidates falls back to release lineage, respects preferPacks with hostSource, and handles uncached same-source", async () => {
   const { readFileSync } = await import("node:fs");
   const ts = (await import("typescript")).default;
-  const source = readFileSync(new URL("../src/views/play-picker/use-auto-candidates.ts", import.meta.url), "utf8");
+  const source = readFileSync(
+    new URL("../src/views/play-picker/use-auto-candidates.ts", import.meta.url),
+    "utf8",
+  );
   const code = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const modExports: any = {};
-  new Function("require", "exports", code)(
-    (name: string) => {
-      if (name === "react") return { useMemo: (fn: any) => fn() };
-      if (name.includes("playback-history")) {
-        return {
-          streamMatchesEntry: () => false,
-          streamMatchesSource: (s: any, e: any) => s.infoHash === e.infoHash,
-          streamMatchesReleaseLineage: (s: any, e: any) => s.releaseGroupNormalized === e.releaseGroup,
-        };
-      }
-      if (name.includes("source-match")) return { buildMatchScores: () => new Map() };
-      if (name.includes("host-stream")) return { hostSourceStream: () => [] };
-      if (name.includes("dead-streams")) return { isStreamDead: () => false };
-      if (name.includes("stremio-stream")) return { engineP2pEligible: () => true };
-      if (name.includes("picker-utils")) return { hasInstantMarker: () => false, isWatchHub: () => false, needsDownload: () => false, streamMatchesLangs: () => true };
-      if (name.includes("trust")) return { titleTokensPresent: () => true };
-      if (name.includes("episode-span")) return { episodeSpanContains: () => true };
-      return {};
-    },
-    modExports,
-  );
+  new Function("require", "exports", code)((name: string) => {
+    if (name === "react") return { useMemo: (fn: any) => fn() };
+    if (name.includes("playback-history")) {
+      return {
+        streamMatchesEntry,
+      };
+    }
+    if (name.includes("same-source-match")) {
+      return {
+        DEFAULT_SAME_SOURCE_POLICY: {
+          dynamicRangePriority: ["dv", "hdr", "sdr"],
+          matchPreviousDynamicRange: true,
+        },
+        selectSameSourceMatches,
+      };
+    }
+    if (name.includes("source-match")) return { buildMatchScores: () => new Map() };
+    if (name.includes("host-stream")) return { hostSourceStream: () => [] };
+    if (name.includes("dead-streams")) return { isStreamDead: () => false };
+    if (name.includes("stremio-stream"))
+      return { engineP2pEligible: (s: any) => Boolean(s?.infoHash) };
+    if (name.includes("picker-utils"))
+      return {
+        hasInstantMarker: () => false,
+        isWatchHub: () => false,
+        needsDownload: () => false,
+        streamMatchesLangs: () => true,
+      };
+    if (name.includes("trust")) return { titleTokensPresent: () => true };
+    if (name.includes("episode-span")) return { episodeSpanContains: () => true };
+    return {};
+  }, modExports);
   const { useAutoCandidates } = modExports;
 
   const lockedSourceEntry = {
@@ -244,6 +299,7 @@ test("useAutoCandidates falls back to release lineage and respects preferPacks w
     resolution: "1080p",
     releaseGroup: "SUBSPLEASE",
     source: "WEB-DL",
+    savedAt: Date.now(),
   };
 
   const ep2LineageStream: any = {
@@ -272,7 +328,6 @@ test("useAutoCandidates falls back to release lineage and respects preferPacks w
     },
     previousPlayback: null,
     sourceEntry: lockedSourceEntry,
-    sourceEntryLineage: false, // seasonLockEntry was non-null, so lineage was false!
     isCached: () => true,
     addons: [],
     hasStrongAddon: false,
@@ -288,6 +343,75 @@ test("useAutoCandidates falls back to release lineage and respects preferPacks w
     "SUBSPLEASE",
     "Must select locked season release lineage as candidate 0 even when hostSource is present",
   );
+
+  // Uncached same-source match (e.g. [PikPak 🧲]) is placed first when allowUncachedSourceMatch is true,
+  // with cached non-matching streams following as fallbacks.
+  const uncachedPlayweb: any = {
+    url: "https://pikpak.example/uncached-sdr",
+    addonId: "stremthru",
+    resolution: "4K",
+    hdrFormat: null,
+    releaseGroupNormalized: "PLAYWEB",
+    source: "WEB-DL",
+    cached: {},
+    tier: "4K",
+  };
+  const cachedOtherGroup: any = {
+    url: "https://pikpak.example/cached-flux",
+    addonId: "stremthru",
+    resolution: "4K",
+    hdrFormat: "DV",
+    releaseGroupNormalized: "FLUX",
+    source: "WEB-DL",
+    cached: { rd: true },
+    tier: "4K_DV",
+  };
+  const prevPlaywebEntry = {
+    addonId: "stremthru",
+    resolution: "4K",
+    hdrFormat: null,
+    releaseGroup: "PLAYWEB",
+    source: "WEB-DL",
+    savedAt: Date.now(),
+  };
+
+  const withUncachedAllowed = useAutoCandidates({
+    filteredPicker: {
+      all: [cachedOtherGroup, uncachedPlayweb],
+      allRaw: [cachedOtherGroup, uncachedPlayweb],
+      primary: cachedOtherGroup,
+    },
+    previousPlayback: null,
+    sourceEntry: prevPlaywebEntry,
+    allowUncachedSourceMatch: true,
+    canAttemptUncached: (s: any) => Boolean(s.url),
+    isCached: (s: any) => Boolean(s.cached?.rd),
+    addons: [],
+    hasStrongAddon: false,
+    isTorrentioStream: () => false,
+    preferredLangs: [],
+  });
+  assert.equal(withUncachedAllowed[0], uncachedPlayweb);
+  assert.equal(withUncachedAllowed[1], cachedOtherGroup);
+
+  const withoutUncachedAllowed = useAutoCandidates({
+    filteredPicker: {
+      all: [cachedOtherGroup, uncachedPlayweb],
+      allRaw: [cachedOtherGroup, uncachedPlayweb],
+      primary: cachedOtherGroup,
+    },
+    previousPlayback: null,
+    sourceEntry: prevPlaywebEntry,
+    allowUncachedSourceMatch: false,
+    canAttemptUncached: (s: any) => Boolean(s.url),
+    isCached: (s: any) => Boolean(s.cached?.rd),
+    addons: [],
+    hasStrongAddon: false,
+    isTorrentioStream: () => false,
+    preferredLangs: [],
+  });
+  assert.equal(withoutUncachedAllowed.length, 1);
+  assert.equal(withoutUncachedAllowed[0], cachedOtherGroup);
 });
 
 test("PlayPicker autoActive and useRoomInvite respect roomGuestPick and guestSeasonLockReady", async () => {
@@ -295,19 +419,16 @@ test("PlayPicker autoActive and useRoomInvite respect roomGuestPick and guestSea
   const ts = (await import("typescript")).default;
 
   // 1. Verify PlayPicker autoActive expression allows guestSeasonLockReady when roomGuestPick is true
-  const pickerSource = readFileSync(new URL("../src/views/play-picker.tsx", import.meta.url), "utf8");
-  assert.match(
-    pickerSource,
-    /const guestSeasonLockReady = seasonLock && seasonLockEntry != null;/,
+  const pickerSource = readFileSync(
+    new URL("../src/views/play-picker.tsx", import.meta.url),
+    "utf8",
   );
+  assert.match(pickerSource, /const guestSeasonLockReady = seasonLock && seasonLockEntry != null;/);
   assert.match(
     pickerSource,
     /\(wasInvitedTo\(inviteKey\) && \(!roomGuestPick \|\| guestSeasonLockReady\)\)/,
   );
-  assert.match(
-    pickerSource,
-    /\(!roomGuestPick \|\| guestSeasonLockReady\);/,
-  );
+  assert.match(pickerSource, /\(!roomGuestPick \|\| guestSeasonLockReady\);/);
 
   // 2. Verify useRoomInvite suppresses hostSourceForMedia and expectHostSource when roomGuestPick is true
   const roomInviteSource = readFileSync(
@@ -318,24 +439,21 @@ test("PlayPicker autoActive and useRoomInvite respect roomGuestPick and guestSea
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const modExports: any = {};
-  new Function("require", "exports", code)(
-    (name: string) => {
-      if (name === "react") {
-        return {
-          useRef: (init: any) => ({ current: init }),
-          useEffect: () => {},
-        };
-      }
-      if (name.includes("room-derive")) {
-        return { hostSourceMatchesMedia: () => true };
-      }
-      if (name.includes("build-invite")) {
-        return { buildPlayInvite: () => ({}) };
-      }
-      return {};
-    },
-    modExports,
-  );
+  new Function("require", "exports", code)((name: string) => {
+    if (name === "react") {
+      return {
+        useRef: (init: any) => ({ current: init }),
+        useEffect: () => {},
+      };
+    }
+    if (name.includes("room-derive")) {
+      return { hostSourceMatchesMedia: () => true };
+    }
+    if (name.includes("build-invite")) {
+      return { buildPlayInvite: () => ({}) };
+    }
+    return {};
+  }, modExports);
 
   const { useRoomInvite } = modExports;
   const resGuestPick = useRoomInvite({
@@ -353,6 +471,200 @@ test("PlayPicker autoActive and useRoomInvite respect roomGuestPick and guestSea
     sendInvite: () => {},
   });
 
-  assert.equal(resGuestPick.hostSourceForMedia, null, "hostSourceForMedia must be null when roomGuestPick is true");
-  assert.equal(resGuestPick.expectHostSource, false, "expectHostSource must be false when roomGuestPick is true");
+  assert.equal(
+    resGuestPick.hostSourceForMedia,
+    null,
+    "hostSourceForMedia must be null when roomGuestPick is true",
+  );
+  assert.equal(
+    resGuestPick.expectHostSource,
+    false,
+    "expectHostSource must be false when roomGuestPick is true",
+  );
+});
+
+test("same-source dynamic range priority disambiguates playWEB 4K SDR vs DV vs HDR10", () => {
+  const prevSdrEntry = {
+    addonId: "stremthru",
+    addonUrl: "https://stremthru.example/1",
+    resolution: "4K",
+    hdrFormat: null,
+    releaseGroup: "PLAYWEB",
+    source: "WEB-DL",
+    savedAt: Date.now(),
+  };
+
+  const ep3Dv = {
+    id: "dv",
+    addonId: "stremthru",
+    addonUrl: "https://stremthru.example/1",
+    resolution: "4K",
+    hdrFormat: "DV" as const,
+    releaseGroupNormalized: "PLAYWEB",
+    source: "WEB-DL",
+    score: 95,
+    cached: true,
+  };
+  const ep3Hdr10 = {
+    id: "hdr10",
+    addonId: "stremthru",
+    addonUrl: "https://stremthru.example/1",
+    resolution: "4K",
+    hdrFormat: "HDR10" as const,
+    releaseGroupNormalized: "PLAYWEB",
+    source: "WEB-DL",
+    score: 90,
+    cached: true,
+  };
+  const ep3Sdr = {
+    id: "sdr",
+    addonId: "stremthru",
+    addonUrl: "https://stremthru.example/1",
+    resolution: "4K",
+    hdrFormat: null,
+    releaseGroupNormalized: "PLAYWEB",
+    source: "WEB-DL",
+    score: 85,
+    cached: true,
+  };
+  const streams = [ep3Dv, ep3Hdr10, ep3Sdr];
+
+  // 1. User priority SDR > HDR > DV picks SDR even though DV has highest Harbor score
+  const sdrPriority = selectSameSourceMatches(streams, prevSdrEntry, {
+    isCached: (s) => s.cached,
+    policy: { dynamicRangePriority: ["sdr", "hdr", "dv"], matchPreviousDynamicRange: false },
+  });
+  assert.equal(sdrPriority.best?.id, "sdr");
+
+  // 2. Without SDR, priority SDR > HDR > DV picks HDR10 (3rd stream) over DV (2nd stream)
+  const noSdrFallback = selectSameSourceMatches([ep3Dv, ep3Hdr10], prevSdrEntry, {
+    isCached: (s) => s.cached,
+    policy: { dynamicRangePriority: ["sdr", "hdr", "dv"], matchPreviousDynamicRange: false },
+  });
+  assert.equal(noSdrFallback.best?.id, "hdr10");
+
+  // 3. matchPreviousDynamicRange=true overrides ["dv", "hdr", "sdr"] when SDR is present,
+  //    and falls back to DV when SDR is missing
+  const matchPrevOnWithSdr = selectSameSourceMatches(streams, prevSdrEntry, {
+    isCached: (s) => s.cached,
+    policy: { dynamicRangePriority: ["dv", "hdr", "sdr"], matchPreviousDynamicRange: true },
+  });
+  assert.equal(matchPrevOnWithSdr.best?.id, "sdr");
+
+  const matchPrevOnWithoutSdr = selectSameSourceMatches([ep3Dv, ep3Hdr10], prevSdrEntry, {
+    isCached: (s) => s.cached,
+    policy: { dynamicRangePriority: ["dv", "hdr", "sdr"], matchPreviousDynamicRange: true },
+  });
+  assert.equal(matchPrevOnWithoutSdr.best?.id, "dv");
+
+  // 4. matchPreviousDynamicRange=false strictly follows ["dv", "hdr", "sdr"]
+  const matchPrevOff = selectSameSourceMatches(streams, prevSdrEntry, {
+    isCached: (s) => s.cached,
+    policy: { dynamicRangePriority: ["dv", "hdr", "sdr"], matchPreviousDynamicRange: false },
+  });
+  assert.equal(matchPrevOff.best?.id, "dv");
+
+  // 5. Hybrid DV+HDR10 is bucketed as DV, and ranks ahead of pure DV when HDR ranks above DV
+  assert.equal(dynamicRangeOf("DV+HDR10"), "dv");
+  assert.equal(dynamicRangeOf("HDR10"), "hdr");
+  assert.equal(dynamicRangeOf(null), "sdr");
+  const ep3Hybrid = { ...ep3Dv, id: "dv-hdr10", hdrFormat: "DV+HDR10" as const, score: 92 };
+  const hybridPref = selectSameSourceMatches([ep3Dv, ep3Hybrid], prevSdrEntry, {
+    isCached: (s) => s.cached,
+    policy: { dynamicRangePriority: ["hdr", "dv", "sdr"], matchPreviousDynamicRange: false },
+  });
+  assert.equal(hybridPref.best?.id, "dv-hdr10");
+
+  // 6. Legacy PlaybackEntry without hdrFormat (undefined) must not pretend to be SDR
+  const legacyEntry = { ...prevSdrEntry, hdrFormat: undefined };
+  const legacySelection = selectSameSourceMatches(streams, legacyEntry, {
+    isCached: (s) => s.cached,
+    policy: { dynamicRangePriority: ["dv", "hdr", "sdr"], matchPreviousDynamicRange: true },
+  });
+  assert.equal(legacySelection.best?.id, "dv");
+});
+
+test("selectSameSourceMatches prevents uncached shadowing, prefers exact infoHash packs, and handles cross-addon affinity", () => {
+  const entry = buildPlaybackEntry({
+    stream: {
+      infoHash: "pack-hash-1",
+      addonId: "comet",
+      addonUrl: "https://comet.example/rd",
+      resolution: "4K",
+      hdrFormat: null,
+      releaseGroupNormalized: "PLAYWEB",
+      source: "WEB-DL",
+      behaviorHints: { bingeGroup: "comet|rd|pack" },
+      cached: { rd: true },
+    },
+    resolvedUrl: "https://debrid.example/ep1",
+    title: "Blade Runner 2099",
+  });
+  assert.equal(entry.hdrFormat, null);
+  assert.equal(entry.addonUrl, "https://comet.example/rd");
+
+  // Uncached higher-ranked stream before a cached match must never shadow the cached match
+  const uncachedDv = {
+    id: "uncached-dv",
+    infoHash: "ep-hash-dv",
+    addonId: "comet",
+    addonUrl: "https://comet.example/rd",
+    resolution: "4K",
+    hdrFormat: "DV" as const,
+    releaseGroupNormalized: "PLAYWEB",
+    source: "WEB-DL",
+    score: 100,
+    cached: false,
+  };
+  const cachedSdrOtherAddon = {
+    id: "cached-sdr-other-addon",
+    infoHash: "ep-hash-sdr",
+    addonId: "torrentio",
+    addonUrl: "https://torrentio.example/rd",
+    resolution: "4K",
+    hdrFormat: null,
+    releaseGroupNormalized: "PLAYWEB",
+    source: "WEBRip",
+    score: 70,
+    cached: true,
+  };
+  const cachedPack = {
+    id: "cached-pack",
+    infoHash: "pack-hash-1",
+    addonId: "comet",
+    addonUrl: "https://comet.example/rd",
+    resolution: "4K",
+    hdrFormat: "DV" as const,
+    releaseGroupNormalized: "PLAYWEB",
+    source: "WEB-DL",
+    score: 80,
+    cached: true,
+  };
+
+  // Cached match on another addon beats uncached match on original addon
+  const crossAddonCached = selectSameSourceMatches([uncachedDv, cachedSdrOtherAddon], entry, {
+    isCached: (s) => s.cached,
+    policy: { dynamicRangePriority: ["dv", "hdr", "sdr"], matchPreviousDynamicRange: false },
+  });
+  assert.equal(crossAddonCached.best?.id, "cached-sdr-other-addon");
+  assert.equal(crossAddonCached.bestCached?.id, "cached-sdr-other-addon");
+  assert.equal(crossAddonCached.bestUncached?.id, "uncached-dv");
+
+  // Exact season-pack infoHash beats lineage dynamic-range preference
+  const exactPackWins = selectSameSourceMatches([cachedSdrOtherAddon, cachedPack], entry, {
+    isCached: (s) => s.cached,
+    policy: { dynamicRangePriority: ["sdr", "hdr", "dv"], matchPreviousDynamicRange: true },
+  });
+  assert.equal(exactPackWins.best?.id, "cached-pack");
+  assert.equal(exactPackWins.matchKind, "exact");
+
+  // Normalize dynamic range priority handles malformed/partial values
+  assert.deepEqual(normalizeDynamicRangePriority(["sdr", "bogus", "sdr"]), ["sdr", "dv", "hdr"]);
+  assert.deepEqual(
+    dynamicRangeRank("HDR10", null, {
+      dynamicRangePriority: ["sdr", "hdr", "dv"],
+      matchPreviousDynamicRange: true,
+    }),
+    [2, 0],
+  );
 });

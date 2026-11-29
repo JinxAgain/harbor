@@ -1,5 +1,6 @@
-import { Timer } from "../icons";
-import { useSettings } from "@/lib/settings";
+import { ChevronDown, ChevronUp, Timer } from "../icons";
+import { useSettings, type DynamicRangeKind } from "@/lib/settings";
+import { normalizeDynamicRangePriority } from "@/lib/streams/same-source-match";
 import { isAndroid } from "@/lib/platform";
 import { useT } from "@/lib/i18n";
 import { STALL_WAIT_OPTIONS, stallWaitSec } from "@/lib/player/stall-wait";
@@ -28,7 +29,11 @@ export function PlayModeChoice() {
       <div className="flex min-w-0 flex-col items-start gap-3">
         <div className="flex flex-col gap-1">
           <RowTitle>{t("When you press Play")}</RowTitle>
-          <RowDesc>{t("Instant starts the best-ranked stream straight away. Pick a source opens the stream list every time, so you choose the release, quality and provider yourself.")}</RowDesc>
+          <RowDesc>
+            {t(
+              "Instant starts the best-ranked stream straight away. Pick a source opens the stream list every time, so you choose the release, quality and provider yourself.",
+            )}
+          </RowDesc>
         </div>
         <Segmented<"instant" | "manual">
           value={settings.instantPlay ? "instant" : "manual"}
@@ -220,6 +225,30 @@ export function PlayModePanel() {
           value={settings.keepSourceNextEpisode}
           onChange={(v) => update({ keepSourceNextEpisode: v })}
         />
+        {settings.keepSourceNextEpisode && (
+          <Nested>
+            <ToggleRow
+              label={t("Match previous episode's format first")}
+              sub={t(
+                "Prefer the same dynamic range (SDR, HDR, or Dolby Vision) you just watched before using the priority order below.",
+              )}
+              value={settings.keepSourceMatchPreviousDynamicRange}
+              onChange={(v) => update({ keepSourceMatchPreviousDynamicRange: v })}
+            />
+            <SettingRow
+              wide
+              label={t("Dynamic range priority")}
+              desc={t(
+                "When matching the same release group and resolution, pick SDR, HDR, or Dolby Vision in this order. Hybrid DV+HDR10 streams rank ahead of pure DV whenever HDR is placed above DV.",
+              )}
+            >
+              <DynamicRangePriorityList
+                value={settings.keepSourceDynamicRangePriority}
+                onChange={(next) => update({ keepSourceDynamicRangePriority: next })}
+              />
+            </SettingRow>
+          </Nested>
+        )}
         <ToggleRow
           label={t("Download the whole file while streaming")}
           sub={t(
@@ -230,8 +259,75 @@ export function PlayModePanel() {
         />
         {!isAndroid() && <PlaybackCacheFolder />}
       </SettingGroup>
+    </div>
+  );
+}
 
+function DynamicRangePriorityList({
+  value,
+  onChange,
+}: {
+  value: DynamicRangeKind[];
+  onChange: (next: DynamicRangeKind[]) => void;
+}) {
+  const t = useT();
+  const order = normalizeDynamicRangePriority(value);
+  const labelFor = (kind: DynamicRangeKind): string => {
+    switch (kind) {
+      case "sdr":
+        return t("SDR");
+      case "hdr":
+        return t("HDR (HDR10 / HDR10+ / HLG)");
+      case "dv":
+        return t("Dolby Vision");
+    }
+  };
+  const move = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= order.length) return;
+    const next = order.slice();
+    [next[index], next[target]] = [next[target], next[index]];
+    onChange(next);
+  };
 
+  return (
+    <div className="flex w-full max-w-[420px] flex-col gap-1.5" role="list">
+      {order.map((kind, i) => (
+        <div
+          key={kind}
+          role="listitem"
+          className="flex items-center justify-between gap-3 rounded-lg border border-edge bg-canvas px-3 py-2"
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-elevated text-[12px] font-bold text-ink-muted">
+              {i + 1}
+            </span>
+            <span className="truncate text-[14.5px] font-medium text-ink">{labelFor(kind)}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              disabled={i === 0}
+              onClick={() => move(i, -1)}
+              aria-label={t("Move up")}
+              title={t("Move up")}
+              className="flex h-8 w-8 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-raised hover:text-ink disabled:pointer-events-none disabled:opacity-30"
+            >
+              <ChevronUp size={16} strokeWidth={2.2} />
+            </button>
+            <button
+              type="button"
+              disabled={i === order.length - 1}
+              onClick={() => move(i, 1)}
+              aria-label={t("Move down")}
+              title={t("Move down")}
+              className="flex h-8 w-8 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-raised hover:text-ink disabled:pointer-events-none disabled:opacity-30"
+            >
+              <ChevronDown size={16} strokeWidth={2.2} />
+            </button>
+          </div>
+        </div>
+      ))}
     </div>
   );
 }

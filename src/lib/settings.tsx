@@ -38,6 +38,7 @@ import { syncLiquidGlassRootState } from "@/lib/liquid-glass";
 export type {
   ContentCategory,
   ContentFilters,
+  DynamicRangeKind,
   Settings,
   StreamingService,
   StreamPriorityEntry,

@@ -140,7 +140,7 @@ export function BpStreams({
     },
     [setModalNode],
   );
-  const s = useBpStreams({ meta, episode });
+  const s = useBpStreams({ meta, episode, autoPlay });
   const play = useBpStreamPlay({ meta, episode, s, autoPlay, resume, intent, onPick });
   const download = intent === "download";
   const switching = mode === "switch";

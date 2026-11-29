@@ -7,6 +7,7 @@ import type { ScoredStream } from "@/lib/streams/types";
 import { useTogether } from "@/lib/together/provider";
 import { useView, type PlayEpisode, type PlayerSrc } from "@/lib/view";
 import { isLivePlaybackSrc } from "@/lib/player/live-src";
+import { preferredSourceAddonPending } from "@/lib/playback-history";
 import { playError, streamIdentity, type PickerError } from "@/views/play-picker/picker-utils";
 import { useAutoCandidates } from "@/views/play-picker/use-auto-candidates";
 import { useAutoFire } from "@/views/play-picker/use-auto-fire";
@@ -103,7 +104,7 @@ export function useBpStreamPlay(params: {
     !!((autoPlay && !isLiveLike) || wasInvitedTo(inviteKey)) &&
     !autoCancelled &&
     !autoExhausted &&
-    (!roomGuestPick || (seasonLock && s.sourceEntry != null));
+    (!roomGuestPick || (seasonLock && s.seasonLockEntry != null));
 
   const hasStrongAddon = useMemo(
     () => (s.addons ?? []).some((a) => /mediafusion|comet/i.test(a.manifest?.name ?? "")),
@@ -122,10 +123,18 @@ export function useBpStreamPlay(params: {
     [s.result, s.streams],
   );
 
+  const canAttemptUncachedSameSource = useCallback(
+    (stream: ScoredStream) => Boolean(stream.url) || s.debrids.length > 0 || p2pAutoConsent,
+    [s.debrids.length, p2pAutoConsent],
+  );
+
   const autoCandidates = useAutoCandidates({
     filteredPicker,
     previousPlayback: s.previousPlayback,
     sourceEntry: s.sourceEntry,
+    sameSourcePolicy: s.sameSourcePolicy,
+    allowUncachedSourceMatch: s.allowUncachedSameSource,
+    canAttemptUncached: canAttemptUncachedSameSource,
     isCached: s.isCached,
     addons: s.addons,
     hasStrongAddon,
@@ -191,6 +200,13 @@ export function useBpStreamPlay(params: {
       setResolving,
     });
 
+  const preferredSourceMatched =
+    s.sameSourceSelection.bestCached != null ||
+    (s.allowUncachedSameSource &&
+      s.sameSourceSelection.bestUncached != null &&
+      canAttemptUncachedSameSource(s.sameSourceSelection.bestUncached) &&
+      !preferredSourceAddonPending(s.sourceEntry, false, s.done, s.addonQuorum));
+
   useAutoFire({
     autoActive,
     autoCandidates,
@@ -206,6 +222,13 @@ export function useBpStreamPlay(params: {
     isTorrentioStream,
     expectHostSource,
     hostSource: hostSourceForMedia,
+    preferredSourceEntry: s.sourceEntry,
+    preferredSourceMatched,
+    preferredSourceStream: s.sameSourceSelection.best,
+    allowUncachedPreferredSource: s.allowUncachedSameSource,
+    hasDebrids: s.debrids.length > 0,
+    seasonLockOnly:
+      !settings.instantPlay && seasonLock && !(wasInvitedTo(inviteKey) && !roomGuestPick),
     season,
     episode: episodeNo,
     addonQuorum: s.addonQuorum,

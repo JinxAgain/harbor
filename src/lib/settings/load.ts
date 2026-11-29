@@ -44,6 +44,7 @@ import { adoptLegacyPlaylists, readPlaylists } from "@/lib/iptv/playlists-store"
 import { sanitizeDisplaySelection } from "@/lib/monitors";
 import { clampGlassOpacity } from "@/lib/liquid-glass";
 import { HOTKEY_MAP, type HotkeyId } from "@/lib/hotkeys";
+import { normalizeDynamicRangePriority } from "@/lib/streams/same-source-match";
 
 function sanitizeAutoSyncMode(value: unknown): Settings["autoSyncMode"] {
   return value === "quick" || value === "thorough" ? value : DEFAULT.autoSyncMode;
@@ -612,6 +613,13 @@ export function parseStoredSettings(raw: string | null): Settings {
       streamPriority: Array.isArray(parsed.streamPriority)
         ? parsed.streamPriority
         : DEFAULT.streamPriority,
+      keepSourceDynamicRangePriority: normalizeDynamicRangePriority(
+        parsed.keepSourceDynamicRangePriority,
+      ),
+      keepSourceMatchPreviousDynamicRange:
+        typeof parsed.keepSourceMatchPreviousDynamicRange === "boolean"
+          ? parsed.keepSourceMatchPreviousDynamicRange
+          : DEFAULT.keepSourceMatchPreviousDynamicRange,
       animeFavoriteGenres: Array.isArray(parsed.animeFavoriteGenres)
         ? parsed.animeFavoriteGenres.filter((g): g is number => typeof g === "number")
         : DEFAULT.animeFavoriteGenres,
