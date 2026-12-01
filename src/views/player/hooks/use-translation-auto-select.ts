@@ -1,10 +1,12 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, type RefObject } from "react";
 import type { PlayerBridge } from "@/lib/player/bridge";
 import { markAddedSub } from "@/lib/subtitles/added-subs";
 import {
+  activeTranslationJobs,
   clearTranslationJobs,
   completeTranslationJob,
   expiredTranslationJobs,
+  TRANSLATION_JOB_MAX_MS,
   useTranslationJobs,
 } from "@/lib/subtitles/translation-jobs";
 
@@ -26,8 +28,6 @@ export function useTranslationAutoSelect({
   mediaUrl: string;
 }) {
   const jobs = useTranslationJobs();
-  const jobsRef = useRef(jobs);
-  jobsRef.current = jobs;
 
   useEffect(() => {
     clearTranslationJobs();
@@ -36,19 +36,28 @@ export function useTranslationAutoSelect({
   useEffect(() => {
     if (jobs.length === 0) return;
     let cancelled = false;
+    let inFlight = false;
     const tick = async () => {
+      if (inFlight) return;
       const bridge = bridgeRef.current;
       if (!bridge) return;
-      for (const job of expiredTranslationJobs()) completeTranslationJob(job.url);
-      for (const job of jobsRef.current) {
-        if (cancelled) return;
-        const ok = await bridge
-          .addSubtitle(job.url, job.lang, job.title, true, job.metadata)
-          .catch(() => false);
-        if (ok === true) {
-          markAddedSub(job.url);
-          completeTranslationJob(job.url);
+      inFlight = true;
+      try {
+        for (const job of expiredTranslationJobs()) completeTranslationJob(job.url);
+        for (const job of activeTranslationJobs()) {
+          if (cancelled) return;
+          const ok = await bridge
+            .addSubtitle(job.url, job.lang, job.title, true, job.metadata)
+            .catch(() => false);
+          if (ok === true) {
+            markAddedSub(job.url);
+            completeTranslationJob(job.url);
+          } else if (Date.now() - job.startedAt >= TRANSLATION_JOB_MAX_MS) {
+            completeTranslationJob(job.url);
+          }
         }
+      } finally {
+        inFlight = false;
       }
     };
     const timer = window.setInterval(() => void tick(), POLL_MS);

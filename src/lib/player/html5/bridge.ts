@@ -280,6 +280,7 @@ export function createHtml5Bridge(): PlayerBridge {
             release: track.metadata?.release,
             filename: track.metadata?.rawFilename,
             allowLocalNetwork: track.metadata?.localTrusted === true,
+            translation: track.metadata?.translation === true,
             requestHeaders: subtitleTrackDownloadHeaders(
               track.metadata?.downloadAuth,
               track.url,
@@ -316,11 +317,12 @@ export function createHtml5Bridge(): PlayerBridge {
           error: e instanceof Error ? e.name : "unknown",
         });
         if (
-          track.metadata?.refreshable === true &&
+          track.metadata?.translation === true &&
           e instanceof SubtitlePreparationError &&
-          (e.reason === "invalid-cues" || e.reason === "unsupported-format")
+          e.reason === "translation-pending"
         ) {
-          // The addon answered before the subtitle was ready: a pending job, not a failure.
+          // Only explicit translation-pending responses from translation offers register a
+          // pending job; corrupt/HTML failures from ordinary addons are treated as normal errors.
           const pendingUrl = track.originalUrl ?? track.url;
           markPendingSub(pendingUrl);
           registerTranslationJob({

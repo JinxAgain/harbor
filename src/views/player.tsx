@@ -1765,12 +1765,16 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
             openPicker(src.meta, src.episode, { autoPlay: false });
           }}
           onRetry={() => {
-            if (src.autoFired === false && !sourceError.exhausted) {
+            if ((src.autoFired === false || sourceError.midPlayback) && !sourceError.exhausted) {
               retryCurrentSource();
               return;
             }
             clearSourceError();
-            openPicker(src.meta, src.episode, { autoPlay: true });
+            const pos = getPlaybackPosition();
+            openPicker(src.meta, src.episode, {
+              autoPlay: true,
+              startPositionMs: pos > 5 ? Math.round(pos * 1000) : src.startPositionMs,
+            });
           }}
         />
       )}

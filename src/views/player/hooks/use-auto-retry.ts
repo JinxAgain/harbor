@@ -36,6 +36,7 @@ export type SourceError = {
   reason?: SourceErrorReason;
   detail?: string;
   exhausted?: boolean;
+  midPlayback?: boolean;
   probing?: boolean;
   autoRetryInSec?: number | null;
   autoRetryAttempt?: number;
@@ -133,9 +134,27 @@ export function useAutoRetry(params: {
   const truncatedReloadedRef = useRef(false);
   const resumedAfterTruncatedRef = useRef(false);
   const firstFrameRenderedRef = useRef(false);
+  const resumeAtSecRef = useRef<number | undefined>(undefined);
+  const midPlaybackReloadingRef = useRef(false);
   if (snap.firstFrameReady || snap.videoWidth > 0) {
     firstFrameRenderedRef.current = true;
   }
+  if (
+    snap.firstFrameReady ||
+    (snap.videoWidth > 0 && snap.videoHeight > 0 && snap.status === "playing")
+  ) {
+    midPlaybackReloadingRef.current = false;
+  }
+  if (snap.status !== "error" && snap.positionSec > 5) {
+    resumeAtSecRef.current = snap.positionSec;
+  }
+  const recoveryStartAtSec = useCallback(
+    () =>
+      !isLive && resumeAtSecRef.current != null && resumeAtSecRef.current > 5
+        ? resumeAtSecRef.current
+        : undefined,
+    [isLive],
+  );
   const [transcodedUrl, setTranscodedUrl] = useState<string | null>(null);
   const [sourceError, setSourceError] = useState<SourceError | null>(null);
   const sourceErrorRef = useRef<SourceError | null>(null);
@@ -158,6 +177,8 @@ export function useAutoRetry(params: {
     truncatedReloadedRef.current = false;
     resumedAfterTruncatedRef.current = false;
     firstFrameRenderedRef.current = false;
+    resumeAtSecRef.current = undefined;
+    midPlaybackReloadingRef.current = false;
     dlRef.current = { bytes: 0, at: Date.now() };
     setTranscodedUrl(null);
   }, [src.url]);
@@ -169,7 +190,7 @@ export function useAutoRetry(params: {
   }, []);
 
   const reportSourceError = useCallback(
-    (exhausted = false) => {
+    (exhausted = false, opts?: { midPlayback?: boolean }) => {
       if (sourceErrorRef.current != null) return;
       const probeUrl = src.url;
       const canProbe =
@@ -178,6 +199,7 @@ export function useAutoRetry(params: {
         status: 0,
         host: hostOf(probeUrl),
         exhausted: exhausted || undefined,
+        midPlayback: opts?.midPlayback || undefined,
         probing: canProbe,
       };
       sourceErrorRef.current = initialError;
@@ -201,6 +223,7 @@ export function useAutoRetry(params: {
                 reason: "archive_restoring",
                 detail: result.detail || undefined,
                 exhausted: prev.exhausted,
+                midPlayback: prev.midPlayback,
                 probing: false,
                 autoRetryInSec: prev.exhausted ? null : clampRetryAfterSec(result.retryAfterSec),
                 autoRetryAttempt: 0,
@@ -213,6 +236,7 @@ export function useAutoRetry(params: {
                 viaHost: result.viaHost || undefined,
                 detail: result.detail || undefined,
                 exhausted: prev.exhausted,
+                midPlayback: prev.midPlayback,
                 probing: false,
               };
             }
@@ -223,6 +247,7 @@ export function useAutoRetry(params: {
               reason: result.reason,
               detail: result.detail || undefined,
               exhausted: prev.exhausted,
+              midPlayback: prev.midPlayback,
               probing: false,
             };
           });
@@ -277,7 +302,18 @@ export function useAutoRetry(params: {
         console.warn(`[player] live channel: skipping auto-retry (${reason})`);
         return;
       }
+      const deadMidPlaybackReload =
+        midPlaybackReloadingRef.current &&
+        !startedPlaying &&
+        !snapRef.current.firstFrameReady &&
+        snapRef.current.videoWidth <= 0 &&
+        getPlaybackPosition() < 0.5;
       if (startedPlaying || selfFrameReadyRef.current) {
+        if (deadMidPlaybackReload) {
+          console.warn(`[player] mid-playback reload failed (${reason}) — surfacing source error`);
+          reportSourceError(false, { midPlayback: true });
+          return;
+        }
         console.warn(
           `[player] playback already started: skipping auto-retry/picker exit (${reason})`,
         );
@@ -437,11 +473,16 @@ export function useAutoRetry(params: {
       sameUrlRetriedRef.current = true;
       const b = bridgeRef.current;
       if (b) {
+        const startAtSec = recoveryStartAtSec();
+        if (firstFrameRenderedRef.current || selfFrameReadyRef.current || startAtSec != null) {
+          midPlaybackReloadingRef.current = true;
+        }
         console.warn(`[player] error "${snap.errorCode}" before playback — reloading same URL`);
         void b.load({
           url: src.url,
           subtitles: src.subtitles,
           notWebReady: src.notWebReady,
+          startAtSec,
           isLive,
           headers: src.headers,
         });
@@ -458,6 +499,10 @@ export function useAutoRetry(params: {
       proxyRetriedRef.current = true;
       const b = bridgeRef.current;
       if (b) {
+        const startAtSec = recoveryStartAtSec();
+        if (firstFrameRenderedRef.current || selfFrameReadyRef.current || startAtSec != null) {
+          midPlaybackReloadingRef.current = true;
+        }
         console.warn(`[player] error "${snap.errorCode}" — retrying via local stream proxy`);
         void registerStreamProxy(src.url, src.headers)
           .then((p) => {
@@ -466,6 +511,7 @@ export function useAutoRetry(params: {
                 url: p.url,
                 subtitles: src.subtitles,
                 notWebReady: src.notWebReady,
+                startAtSec,
               });
           })
           .catch(retry);
@@ -482,11 +528,20 @@ export function useAutoRetry(params: {
       transcodeRescueRef.current = true;
       const b = bridgeRef.current;
       if (b) {
+        const startAtSec = recoveryStartAtSec();
+        if (firstFrameRenderedRef.current || selfFrameReadyRef.current || startAtSec != null) {
+          midPlaybackReloadingRef.current = true;
+        }
         console.warn(`[player] error "${snap.errorCode}" — remuxing via ffmpeg`);
         void registerStreamProxy(src.url, src.headers, { transcode: true })
           .then((p) => {
             if (current())
-              void recoveryBridge.load({ url: p.url, subtitles: src.subtitles, notWebReady: true });
+              void recoveryBridge.load({
+                url: p.url,
+                subtitles: src.subtitles,
+                notWebReady: true,
+                startAtSec,
+              });
           })
           .catch(retry);
         return cancel;
@@ -520,6 +575,8 @@ export function useAutoRetry(params: {
     snap.errorCode,
     snap.status,
     triggerAutoRetry,
+    recoveryStartAtSec,
+    selfFrameReadyRef,
     stremioServerTranscode,
     transcodedUrl,
     src.url,
@@ -545,11 +602,13 @@ export function useAutoRetry(params: {
     if (isLive) return;
     const pos = snap.positionSec > 0 ? snap.positionSec : getPlaybackPosition();
     if (!isTruncatedEnd(snap, pos)) return;
+    if (pos > 5) resumeAtSecRef.current = pos;
     const b = bridgeRef.current;
     if (!b) return;
     if (!truncatedReloadedRef.current) {
       truncatedReloadedRef.current = true;
       resumedAfterTruncatedRef.current = false;
+      midPlaybackReloadingRef.current = true;
       console.warn(
         `[player] stream ended prematurely at ${pos.toFixed(1)}s of ${snap.durationSec.toFixed(1)}s — reloading same URL for a fresh session`,
       );
@@ -557,7 +616,7 @@ export function useAutoRetry(params: {
         url: src.url,
         subtitles: src.subtitles,
         notWebReady: src.notWebReady,
-        startAtSec: pos > 5 ? pos : undefined,
+        startAtSec: pos > 5 ? pos : recoveryStartAtSec(),
         isLive,
         headers: src.headers,
       });
@@ -570,6 +629,7 @@ export function useAutoRetry(params: {
     snap.durationSec,
     snap.positionSec,
     triggerAutoRetry,
+    recoveryStartAtSec,
     isLocal,
     isLive,
     src.url,
@@ -824,6 +884,10 @@ export function useAutoRetry(params: {
     p2pCompleteReloadedAtRef.current = 0;
     truncatedReloadedRef.current = false;
     resumedAfterTruncatedRef.current = false;
+    const startAtSec = recoveryStartAtSec();
+    if (firstFrameRenderedRef.current || selfFrameReadyRef.current || startAtSec != null) {
+      midPlaybackReloadingRef.current = true;
+    }
     urlAtRef.current = Date.now();
     const b = bridgeRef.current;
     if (!b) return;
@@ -831,10 +895,20 @@ export function useAutoRetry(params: {
       url: src.url,
       subtitles: src.subtitles,
       notWebReady: src.notWebReady,
+      startAtSec,
       isLive,
       headers: src.headers,
     });
-  }, [bridgeRef, src.url, src.subtitles, src.notWebReady, isLive, src.headers]);
+  }, [
+    bridgeRef,
+    recoveryStartAtSec,
+    selfFrameReadyRef,
+    src.url,
+    src.subtitles,
+    src.notWebReady,
+    isLive,
+    src.headers,
+  ]);
 
   useEffect(() => {
     if (

@@ -6,6 +6,8 @@ import * as selection from "../../src/lib/player/subtitle-selection.ts";
 import * as cleanups from "../../src/lib/player/prepared-subtitle-cleanups.ts";
 import * as seeds from "../../src/lib/subtitles/seed-batch.ts";
 import * as failures from "../../src/lib/player/mpv-failure.ts";
+import * as mpvRate from "../../src/lib/player/mpv-rate.ts";
+import { SubtitlePreparationError } from "../../src/lib/subtitles/prepare.ts";
 import type { PlayerBridge, PlayerSnapshot } from "../../src/lib/player/bridge.ts";
 import type { MpvOptions } from "../../src/lib/player/mpv.ts";
 
@@ -50,6 +52,8 @@ export function mpvBridgeHarness(prefs = { volume: 0.35, muted: false }, options
   const handlers = new Map<string, (event: { payload: unknown }) => void>();
   const commands: Array<{ command: string; args: Record<string, unknown> }> = [];
   const errors: string[] = [];
+  const translationJobs: Array<{ url: string; lang?: string; title?: string; metadata?: unknown }> =
+    [];
   const properties = new Map<string, unknown>([
     ["sid", "no"],
     ["secondary-sid", "no"],
@@ -58,7 +62,9 @@ export function mpvBridgeHarness(prefs = { volume: 0.35, muted: false }, options
   let write: (name: string, value: unknown) => Promise<void> = async () => {};
   let nativeInvoke: ((command: string, args: Record<string, unknown>) => Promise<unknown>) | null =
     null;
-  let prepare: (input: { url: string }) => Promise<unknown> = async ({ url }) => ({
+  let prepare: (input: { url: string; translation?: boolean }) => Promise<unknown> = async ({
+    url,
+  }) => ({
     playableUrl: url,
     format: "srt",
     cues: [{ start: 0, end: 1, text: "fixture" }],
@@ -83,15 +89,8 @@ export function mpvBridgeHarness(prefs = { volume: 0.35, muted: false }, options
       },
     },
     "@/lib/subtitles/prepare": {
-      prepareSubtitle: (input: { url: string }) => prepare(input),
-      SubtitlePreparationError: class SubtitlePreparationError extends Error {
-        reason: string;
-        constructor(reason: string, message: string) {
-          super(message);
-          this.name = "SubtitlePreparationError";
-          this.reason = reason;
-        }
-      },
+      prepareSubtitle: (input: { url: string; translation?: boolean }) => prepare(input),
+      SubtitlePreparationError,
     },
     "@/lib/subtitles/provider-auth": { subtitleTrackDownloadHeaders: () => undefined },
     "@/lib/subtitles/prepared-registry": { takePreparedSubtitle: () => null },
@@ -101,8 +100,18 @@ export function mpvBridgeHarness(prefs = { volume: 0.35, muted: false }, options
       clearPendingSub() {},
       wasPendingSub: () => false,
     },
-    "@/lib/subtitles/translation-jobs": { registerTranslationJob() {} },
+    "@/lib/subtitles/translation-jobs": {
+      registerTranslationJob(job: {
+        url: string;
+        lang?: string;
+        title?: string;
+        metadata?: unknown;
+      }) {
+        translationJobs.push(job);
+      },
+    },
     "./mpv-failure": failures,
+    "./mpv-rate": mpvRate,
     "@/lib/platform": {
       isWindowsDesktop: () => true,
       isLinuxDesktop: () => false,
@@ -166,6 +175,7 @@ export function mpvBridgeHarness(prefs = { volume: 0.35, muted: false }, options
     bridge,
     commands,
     errors,
+    translationJobs,
     emitWindow(name: string) {
       windowEvents.dispatchEvent(new Event(name));
     },

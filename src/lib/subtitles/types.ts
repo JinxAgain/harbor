@@ -115,6 +115,8 @@ export type SubtitleLoadMetadata = {
    * and to replace a previous track for the same source instead of duplicating it.
    */
   refreshable?: boolean;
+  /** True only when the subtitle is a generated AI translation offer (e.g. "Make Hindi"). */
+  translation?: boolean;
   timingStatus?: SubtitleTimingStatus;
   timingMeasurementStatus?: "measured" | "unknown";
   matchExplanation?: SubtitleMatchExplanation;

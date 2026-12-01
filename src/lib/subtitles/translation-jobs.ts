@@ -47,6 +47,11 @@ export function expiredTranslationJobs(now = Date.now()): TranslationJob[] {
   return jobs.filter((job) => now - job.startedAt >= TRANSLATION_JOB_MAX_MS);
 }
 
+/** Synchronous snapshot of currently tracked pending translation jobs. */
+export function activeTranslationJobs(): TranslationJob[] {
+  return jobs;
+}
+
 export function useTranslationJobs(): TranslationJob[] {
   return useSyncExternalStore(
     (cb) => {

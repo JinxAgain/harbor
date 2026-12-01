@@ -917,6 +917,9 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
       const reason = (raw as { reason?: string }).reason?.toLowerCase();
       if (reason === "stop" || reason === "quit" || reason === "redirect") return;
       if (Date.now() < suppressEndFileUntil) return;
+      // Ignore a stale EOF left over from the previous file while loadfile is still opening
+      // the new URL; fast load errors (reason === "error") must always surface immediately.
+      if (awaitingFileLoaded && reason === "eof") return;
       hasActiveFile = false;
       snap.buffering = false;
       if (reason && reason !== "eof") {
@@ -1108,6 +1111,9 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
               0,
               `start=${startAt}`,
             ];
+            // Only suppress end-file events emitted by the stop command above, never fast
+            // load failures (e.g. HTTP 403/404) from the incoming loadfile request.
+            suppressEndFileUntil = 0;
             await invoke("mpv_command", { cmd });
             preparedSubtitleCleanups.clearBefore(activeLoadId);
             currentIsLive = nextIsLive;
@@ -1388,6 +1394,7 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
             release: metadata?.release,
             filename: metadata?.rawFilename,
             allowLocalNetwork: metadata?.localTrusted === true,
+            translation: metadata?.translation === true,
             requestHeaders: subtitleTrackDownloadHeaders(
               metadata?.downloadAuth,
               url,
@@ -1416,12 +1423,12 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
             markLimitReached(url);
           }
           if (
-            metadata?.refreshable === true &&
+            metadata?.translation === true &&
             e instanceof SubtitlePreparationError &&
-            (e.reason === "invalid-cues" || e.reason === "unsupported-format")
+            e.reason === "translation-pending"
           ) {
-            // The addon answered before the subtitle was ready. Treat it as a pending
-            // job so the UI says "try again shortly", and never surface the placeholder.
+            // Only explicit translation-pending responses from translation offers register a
+            // pending job; corrupt/HTML failures from ordinary addons are treated as normal errors.
             markPendingSub(url);
             registerTranslationJob({ url, lang, title, metadata });
           }
