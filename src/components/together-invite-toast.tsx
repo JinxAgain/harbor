@@ -59,7 +59,8 @@ export function TogetherInviteToast() {
       (player && player.meta.id === invite.mediaId) ||
       (picker && picker.meta.id === invite.mediaId);
     const autoPlayForInvite =
-      invite.guestPick !== true || (Boolean(invite.episode) && settings.seasonSourceLock);
+      invite.guestPick !== true ||
+      (Boolean(invite.episode) && (settings.seasonSourceLock || settings.keepSourceNextEpisode));
     if (sameMedia) {
       const activeEp = player?.meta.id === invite.mediaId ? player.episode : picker?.episode;
       const sameSeason = (activeEp?.season ?? null) === (invite.episode?.season ?? null);
@@ -104,17 +105,26 @@ export function TogetherInviteToast() {
       openPicker(meta, invite.episode, { autoPlay: autoPlayForInvite });
       dismissInvite();
     }
-  }, [incomingInvite, openPicker, dismissInvite, player, picker, settings.seasonSourceLock]);
+  }, [
+    incomingInvite,
+    openPicker,
+    dismissInvite,
+    player,
+    picker,
+    settings.seasonSourceLock,
+    settings.keepSourceNextEpisode,
+  ]);
 
   if (!incomingInvite) return null;
   if (handledRef.current === incomingInvite.at) return null;
   const { name, invite } = incomingInvite;
   const sameMedia =
-    (player && player.meta.id === invite.mediaId) ||
-    (picker && picker.meta.id === invite.mediaId);
+    (player && player.meta.id === invite.mediaId) || (picker && picker.meta.id === invite.mediaId);
   if (sameMedia) return null;
   const guestPick = invite.guestPick === true;
-  const autoPlayForInvite = !guestPick || (Boolean(invite.episode) && settings.seasonSourceLock);
+  const autoPlayForInvite =
+    !guestPick ||
+    (Boolean(invite.episode) && (settings.seasonSourceLock || settings.keepSourceNextEpisode));
   const subtitle = invite.episode
     ? `S${invite.episode.imdbSeason ?? invite.episode.season} · E${String(invite.episode.imdbEpisode ?? invite.episode.episode).padStart(2, "0")}`
     : null;
@@ -152,7 +162,9 @@ export function TogetherInviteToast() {
           <span className="flex items-center gap-2 truncate text-[13.5px] font-semibold text-ink">
             <span className="max-w-[280px] truncate">{invite.mediaTitle}</span>
             {subtitle && (
-              <span className="font-mono text-[11px] tracking-[0.1em] text-ink-subtle">{subtitle}</span>
+              <span className="font-mono text-[11px] tracking-[0.1em] text-ink-subtle">
+                {subtitle}
+              </span>
             )}
           </span>
         </div>
@@ -161,7 +173,8 @@ export function TogetherInviteToast() {
           onClick={onJoin}
           className="inline-flex h-9 items-center gap-1.5 rounded-full bg-ink px-4 text-[12.5px] font-semibold text-canvas transition-transform hover:scale-[1.04]"
         >
-          {guestPick ? t("Choose") : t("Join")} <ArrowRight size={13} strokeWidth={2.4} className="dir-icon" />
+          {guestPick ? t("Choose") : t("Join")}{" "}
+          <ArrowRight size={13} strokeWidth={2.4} className="dir-icon" />
         </button>
 
         <button

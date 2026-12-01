@@ -9,8 +9,9 @@ import {
   type SameSourcePolicy,
 } from "@/lib/streams/same-source-match";
 import type { SourceDescriptor } from "@/lib/together/protocol";
-import { buildMatchScores } from "@/lib/together/source-match";
+import { buildMatchScores, MATCH_SAME_FILE } from "@/lib/together/source-match";
 import { hostSourceStream } from "@/lib/together/host-stream";
+import { isExplicitlyCached } from "@/lib/streams/cached";
 import { hasInstantMarker, isWatchHub, needsDownload, streamMatchesLangs } from "./picker-utils";
 import { titleTokensPresent } from "@/lib/streams/trust";
 import { episodeSpanContains } from "@/lib/episode-span";
@@ -113,18 +114,27 @@ export function useAutoCandidates(args: {
       if (a.manifest?.id) addonRank.set(a.manifest.id, i);
     });
     const matchScores = hostSource ? buildMatchScores(filteredPicker.all, hostSource) : null;
+    const hostFallbackTier = (s: ScoredStream): number => {
+      const score = matchScores?.get(s) ?? 0;
+      if (score >= MATCH_SAME_FILE && isCached(s)) return 0;
+      if (isExplicitlyCached(s) && isCached(s)) return 1;
+      if (score >= MATCH_SAME_FILE) return 2;
+      return 3;
+    };
     const previousMatch = previousPlayback
       ? (filteredPicker.allRaw.find((s) => streamMatchesEntry(s, previousPlayback)) ?? null)
       : null;
     for (const s of filteredPicker.all) s.nameAbsent = !nameKnown(s);
     const sorted = filteredPicker.all.slice().sort((a, b) => {
-      if (matchScores) {
-        const dm = (matchScores.get(b) ?? 0) - (matchScores.get(a) ?? 0);
-        if (dm !== 0) return dm;
-      }
       const aw = isWatchHub(a) ? 1 : 0;
       const bw = isWatchHub(b) ? 1 : 0;
       if (aw !== bw) return aw - bw;
+      if (matchScores) {
+        const dt = hostFallbackTier(a) - hostFallbackTier(b);
+        if (dt !== 0) return dt;
+        const dm = (matchScores.get(b) ?? 0) - (matchScores.get(a) ?? 0);
+        if (dm !== 0) return dm;
+      }
       const ai0 = instantTier(a);
       const bi0 = instantTier(b);
       if (ai0 !== bi0) return ai0 - bi0;
@@ -184,20 +194,20 @@ export function useAutoCandidates(args: {
           policy: effectivePolicy,
         })
       : null;
-    if (!matchScores || preferPacks) {
-      if (sameSource) {
-        if (sameSource.cachedMatches.length > 0) {
-          for (const s of sameSource.cachedMatches) push(s);
-        } else if (
-          allowUncachedSourceMatch &&
-          sameSource.bestUncached &&
-          (canAttemptUncached
-            ? canAttemptUncached(sameSource.bestUncached)
-            : Boolean(sameSource.bestUncached.url) || engineP2pEligible(sameSource.bestUncached))
-        ) {
-          push(sameSource.bestUncached, true);
-        }
+    if (sameSource) {
+      if (sameSource.cachedMatches.length > 0) {
+        for (const s of sameSource.cachedMatches) push(s);
+      } else if (
+        allowUncachedSourceMatch &&
+        sameSource.bestUncached &&
+        (canAttemptUncached
+          ? canAttemptUncached(sameSource.bestUncached)
+          : Boolean(sameSource.bestUncached.url) || engineP2pEligible(sameSource.bestUncached))
+      ) {
+        push(sameSource.bestUncached, true);
       }
+    }
+    if (!matchScores || preferPacks) {
       if (previousMatch && isCached(previousMatch)) push(previousMatch);
     }
     for (const s of sorted) push(s);

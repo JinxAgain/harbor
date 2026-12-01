@@ -1,11 +1,6 @@
 import { useCallback, type RefObject } from "react";
 import { clearOnePickerCache } from "@/lib/picker-cache";
-import {
-  clearPlayback,
-  readPlayback,
-  savePlayback,
-  streamMatchesEntry,
-} from "@/lib/playback-history";
+import { clearMatchingPlayback, savePlayback } from "@/lib/playback-history";
 import type { PlayerBridge } from "@/lib/player/bridge";
 import { getPlaybackPosition } from "@/lib/player/playback-clock";
 import { DEFAULT_WATCHED_THRESHOLD_PCT, isPlaybackFinished } from "@/lib/player/playback-finished";
@@ -162,12 +157,10 @@ export function usePlayerExit(params: {
       bridgeRef.current.destroy();
       bridgeRef.current = null;
     }
-    if (src.streamRef) {
-      const remembered = readPlayback(src.meta.id, season, episode);
-      if (remembered && streamMatchesEntry(src.streamRef, remembered)) {
-        clearPlayback(src.meta.id, season, episode);
-      }
-    }
+    const failedCandidate = src.streamRef
+      ? { ...src.streamRef, url: src.historyUrl ?? src.url }
+      : { url: src.historyUrl ?? src.url };
+    clearMatchingPlayback([src.meta.id, src.imdbId], failedCandidate, season, episode);
     if (nextAttempt > MAX_AUTORETRY_ATTEMPTS) {
       void closePlayer();
       return;
@@ -192,9 +185,12 @@ export function usePlayerExit(params: {
   }, [
     src.attempt,
     src.meta,
+    src.imdbId,
     src.episode,
     src.resume,
     src.startPositionMs,
+    src.historyUrl,
+    src.url,
     src.streamRef,
     season,
     episode,

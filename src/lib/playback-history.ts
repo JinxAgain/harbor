@@ -281,6 +281,30 @@ export function clearPlayback(metaId: string, season?: number, episode?: number)
   writeAll(all);
 }
 
+export function clearMatchingPlayback(
+  metaIds: Array<string | null | undefined>,
+  candidate: Parameters<typeof streamMatchesEntry>[0] | null | undefined,
+  season?: number,
+  episode?: number,
+): void {
+  if (!candidate) return;
+  const ids = Array.from(
+    new Set(metaIds.filter((id): id is string => typeof id === "string" && id.length > 0)),
+  );
+  if (ids.length === 0) return;
+  const all = readAll();
+  let changed = false;
+  for (const id of ids) {
+    const key = entryKey(id, season, episode);
+    const existing = all[key];
+    if (existing && streamMatchesEntry(candidate, existing)) {
+      delete all[key];
+      changed = true;
+    }
+  }
+  if (changed) writeAll(all);
+}
+
 export function streamMatchesEntry(
   s: {
     infoHash?: string | null;

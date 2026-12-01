@@ -1,10 +1,15 @@
+import "./_localstorage-stub.ts";
 // @ts-expect-error Node test types are intentionally outside the browser-only tsconfig.
 import assert from "node:assert/strict";
 // @ts-expect-error Node test types are intentionally outside the browser-only tsconfig.
 import test from "node:test";
 import {
   buildPlaybackEntry,
+  clearMatchingPlayback,
   preferredSourceAddonPending,
+  readLastSeriesPlayback,
+  readPlayback,
+  savePlayback,
   streamMatchesEntry,
   streamMatchesReleaseLineage,
   streamMatchesSource,
@@ -15,6 +20,8 @@ import {
   normalizeDynamicRangePriority,
   selectSameSourceMatches,
 } from "../src/lib/streams/same-source-match.ts";
+import { isExplicitlyCached } from "../src/lib/streams/cached.ts";
+import { buildMatchScores, MATCH_SAME_FILE } from "../src/lib/together/source-match.ts";
 
 test("season-pack episodes match by torrent hash when their file-specific binge groups differ", () => {
   const entry = {
@@ -275,7 +282,8 @@ test("useAutoCandidates falls back to release lineage, respects preferPacks with
         selectSameSourceMatches,
       };
     }
-    if (name.includes("source-match")) return { buildMatchScores: () => new Map() };
+    if (name.includes("source-match")) return { buildMatchScores, MATCH_SAME_FILE };
+    if (name.includes("cached")) return { isExplicitlyCached };
     if (name.includes("host-stream")) return { hostSourceStream: () => [] };
     if (name.includes("dead-streams")) return { isStreamDead: () => false };
     if (name.includes("stremio-stream"))
@@ -412,13 +420,142 @@ test("useAutoCandidates falls back to release lineage, respects preferPacks with
   });
   assert.equal(withoutUncachedAllowed.length, 1);
   assert.equal(withoutUncachedAllowed[0], cachedOtherGroup);
+
+  // Watch Together guest with keepSourceNextEpisode (preferPacks=false) and hostSource present:
+  // guest's [PikPak ⚡] StremList [ToonsHub] source still ranks #0 ahead of host-matched HTTP links.
+  const toonshubEntry = {
+    addonId: "com.stremlist.addon",
+    addonUrl: "https://stremlist.example/manifest.json",
+    url: "http://10.0.0.2:7000/play/ep3",
+    resolution: "1080p",
+    releaseGroup: "TOONSHUB",
+    source: "WEB-DL",
+    savedAt: Date.now(),
+  };
+  const hdhubHostFuzzyMatch: any = {
+    url: "https://r2.example/Fool.Night.S01E04.1080p.mkv",
+    addonId: "hdhub",
+    addonName: "HdHub",
+    name: "HdHub 1080p",
+    title: "Fool Night S01E04 1080p WEB-DL",
+    parsedTitle: "Fool Night",
+    resolution: "1080p",
+    releaseGroupNormalized: "HOSTGROUP",
+    source: "WEB-DL",
+    cached: {},
+    tier: "1080p",
+    size: 1_100_000_000,
+  };
+  const penguHostFuzzyMatch: any = {
+    url: "https://pengu.example/ep4.mp4",
+    addonId: "penguplay",
+    addonName: "PenguPlay",
+    name: "PenguPlay 1080p",
+    title: "Fool Night S01E04 1080p",
+    parsedTitle: "Fool Night",
+    resolution: "1080p",
+    releaseGroupNormalized: "HOSTGROUP",
+    source: "WEB-DL",
+    cached: {},
+    tier: "1080p",
+    size: 1_080_000_000,
+  };
+  const pikpakToonshubEp4: any = {
+    url: "http://10.0.0.2:7000/play/ep4",
+    addonId: "com.stremlist.addon",
+    addonUrl: "https://stremlist.example/manifest.json",
+    addonName: "StremList (115 / PikPak)",
+    name: "[PikPak ⚡ ] StremList 1080p",
+    title:
+      "Torrentio 1080p\n[ToonsHub] Fool Night S01 1080p NF WEB-DL [BATCH]\nFool.Night.S01E04.1080p.NF.WEB-DL-ToonsHub.mkv",
+    parsedTitle: "Fool Night",
+    resolution: "1080p",
+    releaseGroupNormalized: "TOONSHUB",
+    source: "WEB-DL",
+    cached: {},
+    tier: "1080p",
+    size: 1_060_000_000,
+  };
+  const fuzzyHostSource = {
+    title: "Fool Night S01E04 1080p WEB-DL HOSTGROUP",
+    resolution: "1080p",
+    sizeBytes: 1_100_000_000,
+  };
+
+  const wtKeepSameSource = useAutoCandidates({
+    filteredPicker: {
+      all: [hdhubHostFuzzyMatch, penguHostFuzzyMatch, pikpakToonshubEp4],
+      allRaw: [hdhubHostFuzzyMatch, penguHostFuzzyMatch, pikpakToonshubEp4],
+      primary: hdhubHostFuzzyMatch,
+    },
+    previousPlayback: null,
+    sourceEntry: toonshubEntry,
+    allowUncachedSourceMatch: true,
+    canAttemptUncached: (s: any) => Boolean(s.url),
+    isCached: (s: any) => isExplicitlyCached(s) || Boolean(s.url && !s.infoHash),
+    addons: [],
+    hasStrongAddon: false,
+    isTorrentioStream: () => false,
+    preferredLangs: [],
+    hostSource: fuzzyHostSource,
+    preferPacks: false,
+  });
+  assert.equal(wtKeepSameSource[0], pikpakToonshubEp4);
+
+  // Watch Together fallback (no sourceEntry) with fuzzy hostSource:
+  // explicitly cached [PikPak ⚡] stream ranks ahead of plain HTTP direct links that match hostSource better.
+  const wtFallbackCachedFirst = useAutoCandidates({
+    filteredPicker: {
+      all: [hdhubHostFuzzyMatch, penguHostFuzzyMatch, pikpakToonshubEp4],
+      allRaw: [hdhubHostFuzzyMatch, penguHostFuzzyMatch, pikpakToonshubEp4],
+      primary: hdhubHostFuzzyMatch,
+    },
+    previousPlayback: null,
+    sourceEntry: null,
+    isCached: (s: any) => isExplicitlyCached(s) || Boolean(s.url && !s.infoHash),
+    addons: [],
+    hasStrongAddon: false,
+    isTorrentioStream: () => false,
+    preferredLangs: [],
+    hostSource: fuzzyHostSource,
+  });
+  assert.equal(wtFallbackCachedFirst[0], pikpakToonshubEp4);
+
+  // Watch Together fallback with exact infoHash hostSource match (>= MATCH_SAME_FILE):
+  // exact cached host infoHash stream still ranks #0 ahead of other explicitly cached streams.
+  const exactHostHashStream: any = {
+    infoHash: "deadbeef12345678",
+    addonId: "torrentio",
+    name: "[RD+] Torrentio 1080p",
+    title: "Fool.Night.S01E04.1080p.mkv",
+    parsedTitle: "Fool Night",
+    resolution: "1080p",
+    cached: { rd: true },
+    tier: "1080p",
+  };
+  const wtExactHostMatch = useAutoCandidates({
+    filteredPicker: {
+      all: [pikpakToonshubEp4, exactHostHashStream],
+      allRaw: [pikpakToonshubEp4, exactHostHashStream],
+      primary: pikpakToonshubEp4,
+    },
+    previousPlayback: null,
+    sourceEntry: null,
+    isCached: (s: any) => isExplicitlyCached(s) || Boolean(s.cached?.rd),
+    addons: [],
+    hasStrongAddon: false,
+    isTorrentioStream: () => false,
+    preferredLangs: [],
+    hostSource: { infoHash: "deadbeef12345678", resolution: "1080p" },
+  });
+  assert.equal(wtExactHostMatch[0], exactHostHashStream);
 });
 
-test("PlayPicker autoActive and useRoomInvite respect roomGuestPick and guestSeasonLockReady", async () => {
+test("PlayPicker autoActive and useRoomInvite respect roomGuestPick and guestAutoSourceReady", async () => {
   const { readFileSync } = await import("node:fs");
   const ts = (await import("typescript")).default;
 
-  // 1. Verify PlayPicker autoActive expression allows guestSeasonLockReady when roomGuestPick is true
+  // 1. Verify PlayPicker autoActive expression allows guestAutoSourceReady (seasonLock or keepSourceNextEpisode) when roomGuestPick is true
   const pickerSource = readFileSync(
     new URL("../src/views/play-picker.tsx", import.meta.url),
     "utf8",
@@ -426,9 +563,39 @@ test("PlayPicker autoActive and useRoomInvite respect roomGuestPick and guestSea
   assert.match(pickerSource, /const guestSeasonLockReady = seasonLock && seasonLockEntry != null;/);
   assert.match(
     pickerSource,
-    /\(wasInvitedTo\(inviteKey\) && \(!roomGuestPick \|\| guestSeasonLockReady\)\)/,
+    /const guestKeepSourceReady =\s*settings\.keepSourceNextEpisode &&\s*\(meta\.type === "series" \|\| meta\.type === "anime" \|\| isAnimeMetaId\) &&\s*lastSeriesSource != null;/,
   );
-  assert.match(pickerSource, /\(!roomGuestPick \|\| guestSeasonLockReady\);/);
+  assert.match(
+    pickerSource,
+    /const guestAutoSourceReady = guestSeasonLockReady \|\| guestKeepSourceReady;/,
+  );
+  assert.match(
+    pickerSource,
+    /\(wasInvitedTo\(inviteKey\) && \(!roomGuestPick \|\| guestAutoSourceReady\)\)/,
+  );
+  assert.match(pickerSource, /\(!roomGuestPick \|\| guestAutoSourceReady\);/);
+  assert.match(pickerSource, /\(Boolean\(roomGuestPick\) && guestAutoSourceReady\)/);
+
+  // 2. Verify TogetherInviteToast and Big Picture parity for guestPick + keepSourceNextEpisode
+  const inviteToastSource = readFileSync(
+    new URL("../src/components/together-invite-toast.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    inviteToastSource,
+    /\(settings\.seasonSourceLock \|\| settings\.keepSourceNextEpisode\)/,
+  );
+
+  const bpPlaySource = readFileSync(
+    new URL("../src/views/big-picture/use-bp-stream-play.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(bpPlaySource, /useRoomInvite\(\{[\s\S]*?roomGuestPick,/);
+  assert.match(
+    bpPlaySource,
+    /const guestAutoSourceReady = guestSeasonLockReady \|\| guestKeepSourceReady;/,
+  );
+  assert.match(bpPlaySource, /\(!roomGuestPick \|\| guestAutoSourceReady\);/);
 
   // 2. Verify useRoomInvite suppresses hostSourceForMedia and expectHostSource when roomGuestPick is true
   const roomInviteSource = readFileSync(
@@ -790,4 +957,76 @@ test("audit regressions: DV+HDR10 vs DV exact sub-format match, uncached auto-at
     /const previousMatch = s\.previousPlayback \? s\.rememberedStream : null;/,
   );
   assert.match(bpPlaySrc, /previousMatch != null \|\|/);
+});
+
+test("clearMatchingPlayback clears failed multi-ID direct-link candidates without erasing previous episode history", async () => {
+  localStorage.clear();
+
+  const pikpakEntry = buildPlaybackEntry({
+    stream: {
+      addonId: "com.stremlist.addon",
+      addonUrl: "https://stremlist.example/manifest.json",
+      parsedTitle: "Fool Night",
+      resolution: "1080p",
+      releaseGroupNormalized: "TOONSHUB",
+      source: "WEB-DL",
+    },
+    resolvedUrl: "http://10.0.0.2:7000/play/ep3",
+    title: "Fool Night",
+  });
+  savePlayback("kitsu:50792", pikpakEntry, 1, 3);
+  savePlayback("tt43613803", pikpakEntry, 1, 3);
+
+  // Ensure E4 receives a strictly newer Date.now() timestamp than E3.
+  await new Promise((resolve) => setTimeout(resolve, 5));
+
+  // Failed E4 direct-link candidate (no infoHash or bingeGroup) written before mpv failed.
+  const failedDirectEntry = buildPlaybackEntry({
+    stream: {
+      addonId: "hdhub",
+      addonUrl: "https://hdhub.example/manifest.json",
+      parsedTitle: "Fool Night",
+      resolution: "1080p",
+      source: "WEB-DL",
+    },
+    resolvedUrl: "https://r2.example/failed-ep4.mkv",
+    title: "Fool Night",
+  });
+  savePlayback("kitsu:50792", failedDirectEntry, 1, 4);
+  savePlayback("tt43613803", failedDirectEntry, 1, 4);
+
+  assert.equal(
+    readLastSeriesPlayback("kitsu:50792", { altIds: ["tt43613803"], title: "Fool Night" })?.addonId,
+    "hdhub",
+    "Failed E4 entry should have shadowed E3 before cleanup",
+  );
+
+  // Simulate auto-retry cleanup with URL-only candidate (plus streamRef fields if present)
+  clearMatchingPlayback(
+    ["kitsu:50792", "tt43613803"],
+    { url: "https://r2.example/failed-ep4.mkv" },
+    1,
+    4,
+  );
+
+  assert.equal(readPlayback("kitsu:50792", 1, 4), null);
+  assert.equal(readPlayback("tt43613803", 1, 4), null);
+  assert.equal(
+    readLastSeriesPlayback("kitsu:50792", { altIds: ["tt43613803"], title: "Fool Night" })?.addonId,
+    "com.stremlist.addon",
+    "Clearing failed E4 candidate must restore E3 PikPak StremList as last series playback",
+  );
+});
+
+test("mpv loadfile fallback resets suppressEndFileUntil before recreating mpv session", async () => {
+  const { readFileSync } = await import("node:fs");
+  const mpvSource = readFileSync(new URL("../src/lib/player/mpv.ts", import.meta.url), "utf8");
+  assert.match(
+    mpvSource,
+    /loadfile reload failed, falling back to recreate[\s\S]*?suppressEndFileUntil = 0;/,
+  );
+  assert.match(
+    mpvSource,
+    /suppressEndFileUntil = 0;\s*retainedMpv = null;\s*await invoke\("mpv_start"/,
+  );
 });

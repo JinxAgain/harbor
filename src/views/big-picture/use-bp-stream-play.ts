@@ -80,6 +80,7 @@ export function useBpStreamPlay(params: {
       clientId,
       hostSource,
       lastInviteProto,
+      roomGuestPick,
       wasInvitedTo,
       claimHost,
       sendInvite,
@@ -102,6 +103,12 @@ export function useBpStreamPlay(params: {
   const episodeNo = isAnimeMetaId ? null : (episode?.episode ?? null);
 
   const isLiveLike = isLivePlaybackSrc({ meta });
+  const guestSeasonLockReady = seasonLock && s.seasonLockEntry != null;
+  const guestKeepSourceReady =
+    settings.keepSourceNextEpisode &&
+    (meta.type === "series" || meta.type === "anime" || isAnimeMetaId) &&
+    s.sourceEntry != null;
+  const guestAutoSourceReady = guestSeasonLockReady || guestKeepSourceReady;
   // onPick means the caller owns playback (switch source), so auto-fire must not
   // reach past it into openPlayer and start a second session.
   const autoActive =
@@ -110,7 +117,7 @@ export function useBpStreamPlay(params: {
     !!((autoPlay && !isLiveLike) || wasInvitedTo(inviteKey)) &&
     !autoCancelled &&
     !autoExhausted &&
-    (!roomGuestPick || (seasonLock && s.seasonLockEntry != null));
+    (!roomGuestPick || guestAutoSourceReady);
 
   const hasStrongAddon = useMemo(
     () => (s.addons ?? []).some((a) => /mediafusion|comet/i.test(a.manifest?.name ?? "")),
@@ -238,7 +245,8 @@ export function useBpStreamPlay(params: {
     allowUncachedPreferredSource: s.allowUncachedSameSource,
     hasDebrids: s.debrids.length > 0,
     seasonLockOnly:
-      !settings.instantPlay && seasonLock && !(wasInvitedTo(inviteKey) && !roomGuestPick),
+      (!settings.instantPlay && seasonLock && !(wasInvitedTo(inviteKey) && !roomGuestPick)) ||
+      (Boolean(roomGuestPick) && guestAutoSourceReady),
     season,
     episode: episodeNo,
     addonQuorum: s.addonQuorum,

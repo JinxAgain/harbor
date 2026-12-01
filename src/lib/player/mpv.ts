@@ -1120,9 +1120,11 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
             return;
           } catch (err) {
             console.warn("[mpv] loadfile reload failed, falling back to recreate", err);
+            suppressEndFileUntil = 0;
             mpvStarted = false;
           }
         }
+        suppressEndFileUntil = 0;
         retainedMpv = null;
         await invoke("mpv_start", {
           args: {
@@ -1651,6 +1653,7 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
       };
     },
     destroy() {
+      suppressEndFileUntil = 0;
       stopGeometryTracking?.();
       stopGeometryTracking = null;
       mediaRevision += 1;

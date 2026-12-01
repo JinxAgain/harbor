@@ -9,6 +9,7 @@ import { isTruncatedEnd } from "@/lib/player/playback-end";
 import { isLocalUrl } from "@/lib/player/local-url";
 import { probeStreamStatus } from "@/lib/player/stream-probe";
 import { clearOnePickerCache } from "@/lib/picker-cache";
+import { clearMatchingPlayback } from "@/lib/playback-history";
 import { resolveViaDebrids } from "@/lib/streams/resolve";
 import { registerStreamProxy } from "@/lib/stream-proxy";
 import { buildTranscodedUrl, probeStremioServer } from "@/lib/stremio-server";
@@ -292,6 +293,15 @@ export function useAutoRetry(params: {
         reportSourceError(false);
         return;
       }
+      const failedCandidate = src.streamRef
+        ? { ...src.streamRef, url: src.historyUrl ?? src.url }
+        : { url: src.historyUrl ?? src.url };
+      clearMatchingPlayback(
+        [src.meta.id, src.imdbId],
+        failedCandidate,
+        src.episode?.season,
+        src.episode?.episode,
+      );
       const currentAttempt = src.attempt ?? 0;
       if (currentAttempt >= MAX_AUTORETRY_ATTEMPTS) {
         console.warn(`[player] giving up after ${currentAttempt} attempts (${reason})`);
@@ -330,9 +340,12 @@ export function useAutoRetry(params: {
     [
       src.attempt,
       src.meta,
+      src.imdbId,
       src.episode,
       src.resume,
       src.startPositionMs,
+      src.historyUrl,
+      src.streamRef,
       openPicker,
       canAutoSwitch,
       isLocal,

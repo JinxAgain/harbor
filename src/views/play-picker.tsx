@@ -571,15 +571,20 @@ export function PlayPicker({
   const isLiveLikeContent = isLivePlaybackSrc({ meta });
   const seasonLockAutoEligible = settings.instantPlay || !seasonLock || seasonLockEntry != null;
   const guestSeasonLockReady = seasonLock && seasonLockEntry != null;
+  const guestKeepSourceReady =
+    settings.keepSourceNextEpisode &&
+    (meta.type === "series" || meta.type === "anime" || isAnimeMetaId) &&
+    lastSeriesSource != null;
+  const guestAutoSourceReady = guestSeasonLockReady || guestKeepSourceReady;
   const autoActive =
     !!(
       (autoPlay && !isLiveLikeContent && seasonLockAutoEligible) ||
-      (wasInvitedTo(inviteKey) && (!roomGuestPick || guestSeasonLockReady))
+      (wasInvitedTo(inviteKey) && (!roomGuestPick || guestAutoSourceReady))
     ) &&
     !autoCancelled &&
     !autoExhausted &&
     !isDownload &&
-    (!roomGuestPick || guestSeasonLockReady);
+    (!roomGuestPick || guestAutoSourceReady);
   useEffect(() => {
     if (!autoActive) return;
     const t = window.setTimeout(() => setAutoCancelled(true), 45_000);
@@ -867,7 +872,8 @@ export function PlayPicker({
     allowUncachedPreferredSource: allowUncachedSameSource,
     hasDebrids: debrids.length > 0,
     seasonLockOnly:
-      !settings.instantPlay && seasonLock && !(wasInvitedTo(inviteKey) && !roomGuestPick),
+      (!settings.instantPlay && seasonLock && !(wasInvitedTo(inviteKey) && !roomGuestPick)) ||
+      (Boolean(roomGuestPick) && guestAutoSourceReady),
     season: !isAnimeMetaId ? (episode?.season ?? null) : null,
     episode: !isAnimeMetaId ? (episode?.episode ?? null) : null,
     addonQuorum,
