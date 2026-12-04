@@ -1328,7 +1328,10 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
       invoke("mpv_set_property", { name: "video-zoom", value: log2 }).catch(() => {});
     },
     setAspectOverride(ratio) {
-      invoke("mpv_set_property", { name: "video-aspect-override", value: ratio }).catch(() => {});
+      invoke("mpv_set_property", {
+        name: "video-aspect-override",
+        value: ratio === "-1" ? "no" : ratio,
+      }).catch(() => {});
     },
     setStretch(on) {
       invoke("mpv_set_property", { name: "keepaspect", value: !on }).catch(() => {});

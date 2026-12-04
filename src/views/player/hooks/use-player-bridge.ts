@@ -7,6 +7,7 @@ import {
 } from "@/lib/player/bridge";
 import { probeMpv } from "@/lib/player/mpv";
 import { mergeMpvOptions } from "@/lib/player/mpv-tuning";
+import { motionInterpPreInitLine } from "@/lib/player/motion-interp";
 import { metaIsAnime } from "@/lib/player/anime-src";
 import { anime4kShadersFor, type Anime4kChoice } from "./use-anime4k";
 import {
@@ -140,7 +141,19 @@ export function usePlayerBridge(params: {
             : null,
         separateCoverTaskbar: settings.playerSeparateCoverTaskbar,
         cacheDir: settings.playbackCacheDir,
-        extraOptions: [mergeMpvOptions(settings, svpOn), shaderCompanionOptions(settings)]
+        extraOptions: [
+          motionInterpPreInitLine({
+            isWindows: isWindowsDesktop(),
+            embed: embedActive,
+            hdrOpaqueWindow: settings.playerHdrOpaqueWindow,
+            motionInterp: settings.playerMotionInterp,
+            svpActive: svpOn,
+            extraOptions: settings.mpvExtraOptions,
+            tweaks: settings.mpvTweaks,
+          }),
+          mergeMpvOptions(settings, svpOn),
+          shaderCompanionOptions(settings),
+        ]
           .filter(Boolean)
           .join("\n"),
         getEmbedRect,

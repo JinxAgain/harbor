@@ -1,7 +1,7 @@
 import { createPortal } from "react-dom";
 import { HelpCircle, Plus, X } from "lucide-react";
 import { useState } from "react";
-import { usePlaybackPosition } from "@/lib/player/playback-clock";
+import { usePlaybackPositionGated } from "@/lib/player/playback-clock";
 import { useT } from "@/lib/i18n";
 import { useEscape } from "@/components/modal-shell";
 import type { AdRange } from "@/lib/ad-report/submit";
@@ -19,7 +19,7 @@ export function AdReportModal({
 }) {
   const t = useT();
   useEscape(onClose, open);
-  const position = usePlaybackPosition();
+  const position = usePlaybackPositionGated(open);
   const [view, setView] = useState<"report" | "about">("report");
   const [ranges, setRanges] = useState<AdRange[]>([]);
   const [status, setStatus] = useState<"idle" | "sending" | "sent" | "error">("idle");
@@ -88,7 +88,9 @@ export function AdReportModal({
           ) : (
             <>
               <p className="text-[12.5px] leading-relaxed text-ink-muted">
-                {t("Play to where the ad starts and add it, then play to the end and tap Now. You can also type the times. Add more than one if there are several.")}
+                {t(
+                  "Play to where the ad starts and add it, then play to the end and tap Now. You can also type the times. Add more than one if there are several.",
+                )}
               </p>
               {ranges.length > 0 && (
                 <div className="flex flex-col gap-2">

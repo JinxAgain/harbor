@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { usePlaybackPosition } from "@/lib/player/playback-clock";
+import { usePlaybackPositionGated } from "@/lib/player/playback-clock";
 import { SkipPill } from "@/components/player/skip-pill";
 import { BpSkipPill } from "@/views/big-picture/player/bp-skip-pill";
 import { activeSegment, type SkipSegment } from "@/lib/skip-intro";
@@ -44,9 +44,12 @@ export function SkipPillContainer({
   onCancelAutoNext: () => void;
 }) {
   const { settings } = useSettings();
-  const positionSec = usePlaybackPosition();
-  const realActiveSkip = activeSegment(skipSegments, positionSec);
   const leadSec = nextEpisodeLead(settings.nextEpisodeLeadSec, durationSec);
+  const needsClock =
+    skipSegments.length > 0 ||
+    ((hasNextEpisode || hasNextEpDisplay) && durationSec > 0 && leadSec > 0);
+  const positionSec = usePlaybackPositionGated(needsClock);
+  const realActiveSkip = activeSegment(skipSegments, positionSec);
   const syntheticOutro = useMemo(() => {
     if (realActiveSkip) return null;
     if (!hasNextEpisode && !hasNextEpDisplay) return null;
@@ -62,7 +65,15 @@ export function SkipPillContainer({
       endSec: durationSec,
       source: "chapters" as const,
     };
-  }, [realActiveSkip, hasNextEpisode, hasNextEpDisplay, durationSec, positionSec, skipSegments, leadSec]);
+  }, [
+    realActiveSkip,
+    hasNextEpisode,
+    hasNextEpDisplay,
+    durationSec,
+    positionSec,
+    skipSegments,
+    leadSec,
+  ]);
   const remainingSec = Math.max(0, durationSec - positionSec);
 
   const autoSkippedRef = useRef<SkipSegment | null>(null);
@@ -105,7 +116,10 @@ export function SkipPillContainer({
       : null;
   useEffect(() => {
     if (!buttonKey || settings.skipButtonHideSec <= 0) return;
-    const id = window.setTimeout(() => setAutoHiddenKey(buttonKey), settings.skipButtonHideSec * 1000);
+    const id = window.setTimeout(
+      () => setAutoHiddenKey(buttonKey),
+      settings.skipButtonHideSec * 1000,
+    );
     return () => window.clearTimeout(id);
   }, [buttonKey, settings.skipButtonHideSec]);
   useEffect(() => {

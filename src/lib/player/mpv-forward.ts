@@ -134,7 +134,7 @@ export function createForwardingMpvBridge(): ForwardingBridge {
       void set("video-zoom", log2);
     },
     setAspectOverride(ratio) {
-      void set("video-aspect-override", ratio);
+      void set("video-aspect-override", ratio === "-1" ? "no" : ratio);
     },
     setStretch(on) {
       void set("keepaspect", !on);

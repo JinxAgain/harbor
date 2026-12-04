@@ -16,6 +16,12 @@ type MpvStats = {
   hwdec: string | null;
   containerFps: number | null;
   cacheBufferingState: number | null;
+  mistimed: number | null;
+  voDelayed: number | null;
+  vsyncJitter: number | null;
+  displayFps: number | null;
+  videoSync: string | null;
+  interpolation: boolean | null;
 };
 
 const EMPTY_STATS: MpvStats = {
@@ -29,6 +35,12 @@ const EMPTY_STATS: MpvStats = {
   hwdec: null,
   containerFps: null,
   cacheBufferingState: null,
+  mistimed: null,
+  voDelayed: null,
+  vsyncJitter: null,
+  displayFps: null,
+  videoSync: null,
+  interpolation: null,
 };
 
 async function getProp<T = unknown>(name: string): Promise<T | null> {
@@ -49,18 +61,25 @@ export function StatsOverlay({ snap, engine }: { snap: PlayerSnapshot; engine: "
     if (engine !== "mpv") return;
     let cancelled = false;
     const tick = async () => {
-      const [vb, ab, fdd, fdo, fps, vc, ac, hw, cfps, cb] = await Promise.all([
-        getProp<number>("video-bitrate"),
-        getProp<number>("audio-bitrate"),
-        getProp<number>("decoder-frame-drop-count"),
-        getProp<number>("frame-drop-count"),
-        getProp<number>("estimated-vf-fps"),
-        getProp<string>("video-codec"),
-        getProp<string>("audio-codec"),
-        getProp<string>("hwdec-current"),
-        getProp<number>("container-fps"),
-        getProp<number>("cache-buffering-state"),
-      ]);
+      const [vb, ab, fdd, fdo, fps, vc, ac, hw, cfps, cb, mis, vod, jit, dfps, vsync, interp] =
+        await Promise.all([
+          getProp<number>("video-bitrate"),
+          getProp<number>("audio-bitrate"),
+          getProp<number>("decoder-frame-drop-count"),
+          getProp<number>("frame-drop-count"),
+          getProp<number>("estimated-vf-fps"),
+          getProp<string>("video-codec"),
+          getProp<string>("audio-codec"),
+          getProp<string>("hwdec-current"),
+          getProp<number>("container-fps"),
+          getProp<number>("cache-buffering-state"),
+          getProp<number>("mistimed-frame-count"),
+          getProp<number>("vo-delayed-frame-count"),
+          getProp<number>("vsync-jitter"),
+          getProp<number>("display-fps"),
+          getProp<string>("video-sync"),
+          getProp<string | boolean>("interpolation"),
+        ]);
       if (cancelled) return;
       setStats({
         videoBitrate: vb,
@@ -73,6 +92,12 @@ export function StatsOverlay({ snap, engine }: { snap: PlayerSnapshot; engine: "
         hwdec: hw,
         containerFps: cfps,
         cacheBufferingState: cb,
+        mistimed: mis,
+        voDelayed: vod,
+        vsyncJitter: jit,
+        displayFps: dfps,
+        videoSync: vsync,
+        interpolation: interp == null ? null : interp === true || interp === "yes",
       });
     };
     void tick();
@@ -106,6 +131,17 @@ export function StatsOverlay({ snap, engine }: { snap: PlayerSnapshot; engine: "
       tr("Dropped (decode / vo)"),
       `${stats.frameDropDecoder ?? "—"} / ${stats.frameDropOutput ?? "—"}`,
     ]);
+  if (stats.mistimed != null || stats.voDelayed != null)
+    rows.push([tr("Mistimed / Delayed"), `${stats.mistimed ?? "—"} / ${stats.voDelayed ?? "—"}`]);
+  {
+    const sync = [
+      stats.displayFps != null && stats.displayFps > 0 ? `${stats.displayFps.toFixed(2)} Hz` : null,
+      stats.videoSync ? `${stats.videoSync}${stats.interpolation ? " + interp" : ""}` : null,
+    ].filter(Boolean);
+    if (sync.length) rows.push([tr("Display / Sync"), sync.join(" · ")]);
+  }
+  if (stats.vsyncJitter != null && Number.isFinite(stats.vsyncJitter))
+    rows.push([tr("VSync jitter"), stats.vsyncJitter.toFixed(3)]);
   if (stats.cacheBufferingState != null)
     rows.push([tr("Cache buffering"), `${stats.cacheBufferingState.toFixed(0)}%`]);
   rows.push([

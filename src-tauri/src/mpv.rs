@@ -359,6 +359,7 @@ fn apply_pre_init(
     embed_hwnd: Option<&str>,
     separate_screen: Option<i32>,
     separate_screen_size: Option<(u32, u32)>,
+    shader_cache_dir: Option<&str>,
 ) -> Result<(), String> {
     #[cfg(not(windows))]
     {
@@ -546,10 +547,112 @@ fn apply_pre_init(
             set("start", &format!("{}", start));
         }
     }
+    // Persist compiled shaders and ICC 3D LUTs so they are not rebuilt on every launch.
+    if let Some(dir) = shader_cache_dir {
+        set("gpu-shader-cache-dir", dir);
+        set("icc-cache-dir", dir);
+    }
     for (key, value) in &joined_init_only {
         set(key, value);
     }
     Ok(())
+}
+
+/// Strips filter parameter values and local paths from an mpv `vf` chain so
+/// only filter names (and optional `@label:name` prefixes) are written to logs.
+fn sanitize_vf_for_log(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "-" {
+        return "-".to_string();
+    }
+    let mut parts = Vec::new();
+    let mut depth: usize = 0;
+    let mut start = 0;
+    for (idx, ch) in trimmed.char_indices() {
+        match ch {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&trimmed[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&trimmed[start..]);
+
+    let mut out = Vec::new();
+    for item in parts {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let before_eq = item.split('=').next().unwrap_or("").trim();
+        let name = if let Some(rest) = before_eq.strip_prefix('@') {
+            let mut segs = rest.split(':');
+            match (segs.next(), segs.next()) {
+                (Some(label), Some(filter)) if !filter.is_empty() => {
+                    format!("@{label}:{filter}")
+                }
+                (Some(label), _) => format!("@{label}"),
+                _ => String::new(),
+            }
+        } else {
+            before_eq.split(':').next().unwrap_or("").trim().to_string()
+        };
+        if !name.is_empty() {
+            out.push(name);
+        }
+    }
+    if out.is_empty() {
+        "-".to_string()
+    } else {
+        out.join(",")
+    }
+}
+
+/// Formats one compact frame-pacing snapshot. Must run before `stop`/`quit`,
+/// because mpv resets its per-file drop counters once the file unloads.
+fn format_playback_pacing_summary(mpv: &Mpv) -> Option<String> {
+    let container_fps = mpv.get_property::<f64>("container-fps").ok();
+    let dropped = mpv.get_property::<i64>("frame-drop-count").ok();
+    if container_fps.is_none() && dropped.is_none() {
+        return None;
+    }
+    let s = |name: &str| mpv.get_property::<String>(name).unwrap_or_else(|_| "-".into());
+    let i = |name: &str| {
+        mpv.get_property::<i64>(name)
+            .map(|v| v.to_string())
+            .unwrap_or_else(|_| "-".into())
+    };
+    let f = |name: &str| {
+        mpv.get_property::<f64>(name)
+            .map(|v| format!("{v:.3}"))
+            .unwrap_or_else(|_| "-".into())
+    };
+    Some(format!(
+        "gpu-api={} swapchain-depth={} video-sync={} interpolation={} display-fps={} container-fps={} estimated-vf-fps={} hwdec={} vf={} drop-vo={} drop-decoder={} mistimed={} vo-delayed={} vsync-jitter={}",
+        s("gpu-api"),
+        i("swapchain-depth"),
+        s("video-sync"),
+        s("interpolation"),
+        f("display-fps"),
+        f("container-fps"),
+        f("estimated-vf-fps"),
+        s("hwdec-current"),
+        sanitize_vf_for_log(&s("vf")),
+        i("frame-drop-count"),
+        i("decoder-frame-drop-count"),
+        i("mistimed-frame-count"),
+        i("vo-delayed-frame-count"),
+        f("vsync-jitter"),
+    ))
+}
+
+fn log_playback_pacing_summary(mpv: &Mpv, reason: &str) {
+    if let Some(summary) = format_playback_pacing_summary(mpv) {
+        crate::app_log::info("mpv", format!("pacing summary ({reason}): {summary}"));
+    }
 }
 
 fn parse_extra_option_lines(raw: &str) -> Vec<(String, String)> {
@@ -577,8 +680,20 @@ fn parse_extra_option_lines(raw: &str) -> Vec<(String, String)> {
 
 /// Extra-option keys that only take effect before mpv initializes. Scripts
 /// and script options must be present when mpv_initialize runs; setting them
-/// afterwards is rejected or silently ignored.
-const EXTRA_INIT_ONLY_KEYS: &[&str] = &["scripts", "script-opts", "load-scripts", "load-script"];
+/// afterwards is rejected or silently ignored. GPU API/context and swapchain
+/// depth are applied pre-init too, so they do not force a post-init VO
+/// teardown and re-init.
+const EXTRA_INIT_ONLY_KEYS: &[&str] = &[
+    "scripts",
+    "script-opts",
+    "load-scripts",
+    "load-script",
+    "gpu-api",
+    "gpu-context",
+    "swapchain-depth",
+    "gpu-shader-cache-dir",
+    "icc-cache-dir",
+];
 
 fn is_init_only_key(key: &str) -> bool {
     EXTRA_INIT_ONLY_KEYS
@@ -610,11 +725,18 @@ fn split_extra_option_pairs(raw: &str) -> (Vec<(String, String)>, Vec<(String, S
 
 /// Joins init-only pairs into single option values. `scripts` entries are
 /// joined with ';' on Windows and ':' elsewhere (empty entries rejected),
-/// `script-opts` with ',', and `load-scripts` keeps the last non-empty value.
+/// `script-opts` with ',', and scalar init-only keys (`load-scripts`,
+/// `gpu-api`, `gpu-context`, `swapchain-depth`, `gpu-shader-cache-dir`,
+/// `icc-cache-dir`) keep the last non-empty value.
 fn join_init_only_pairs(pairs: &[(String, String)]) -> Vec<(String, String)> {
     let mut scripts: Vec<String> = Vec::new();
     let mut script_opts: Vec<String> = Vec::new();
     let mut load_scripts: Option<String> = None;
+    let mut gpu_api: Option<String> = None;
+    let mut gpu_context: Option<String> = None;
+    let mut swapchain_depth: Option<String> = None;
+    let mut gpu_shader_cache_dir: Option<String> = None;
+    let mut icc_cache_dir: Option<String> = None;
     for (key, value) in pairs {
         match key.as_str() {
             "scripts" => {
@@ -632,6 +754,31 @@ fn join_init_only_pairs(pairs: &[(String, String)]) -> Vec<(String, String)> {
                     load_scripts = Some(value.clone());
                 }
             }
+            "gpu-api" => {
+                if !value.is_empty() {
+                    gpu_api = Some(value.clone());
+                }
+            }
+            "gpu-context" => {
+                if !value.is_empty() {
+                    gpu_context = Some(value.clone());
+                }
+            }
+            "swapchain-depth" => {
+                if !value.is_empty() {
+                    swapchain_depth = Some(value.clone());
+                }
+            }
+            "gpu-shader-cache-dir" => {
+                if !value.is_empty() {
+                    gpu_shader_cache_dir = Some(value.clone());
+                }
+            }
+            "icc-cache-dir" => {
+                if !value.is_empty() {
+                    icc_cache_dir = Some(value.clone());
+                }
+            }
             _ => {}
         }
     }
@@ -645,6 +792,21 @@ fn join_init_only_pairs(pairs: &[(String, String)]) -> Vec<(String, String)> {
     }
     if let Some(v) = load_scripts {
         out.push(("load-scripts".to_string(), v));
+    }
+    if let Some(v) = gpu_api {
+        out.push(("gpu-api".to_string(), v));
+    }
+    if let Some(v) = gpu_context {
+        out.push(("gpu-context".to_string(), v));
+    }
+    if let Some(v) = swapchain_depth {
+        out.push(("swapchain-depth".to_string(), v));
+    }
+    if let Some(v) = gpu_shader_cache_dir {
+        out.push(("gpu-shader-cache-dir".to_string(), v));
+    }
+    if let Some(v) = icc_cache_dir {
+        out.push(("icc-cache-dir".to_string(), v));
     }
     out
 }
@@ -866,6 +1028,7 @@ pub async fn mpv_start(
         drop(g);
     }
     if let Some(prev) = prev {
+        log_playback_pacing_summary(&prev.mpv, "replace-session");
         #[cfg(target_os = "macos")]
         {
             let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
@@ -923,6 +1086,13 @@ pub async fn mpv_start(
         embed_hwnd
     );
     let embed_hwnd_for_init = embed_hwnd.clone();
+    let shader_cache_for_init: Option<String> = app
+        .path()
+        .app_cache_dir()
+        .ok()
+        .map(|base| base.join("mpv-shader-cache"))
+        .filter(|dir| std::fs::create_dir_all(dir).is_ok())
+        .and_then(|dir| dir.to_str().map(str::to_string));
     let args_for_init = args.clone();
     let init_err: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
     let init_err_cap = init_err.clone();
@@ -935,6 +1105,7 @@ pub async fn mpv_start(
             embed_hwnd_for_init.as_deref(),
             separate_screen_for_init,
             separate_screen_size_for_init,
+            shader_cache_for_init.as_deref(),
         ) {
             eprintln!("[harbor::mpv] pre-init failed: {}", e);
             if let Ok(mut g) = init_err_cap.lock() {
@@ -1222,7 +1393,9 @@ pub async fn mpv_start(
     }
     let _ = mpv.set_property("sub-font-provider", "auto");
     let _ = mpv.set_property("sub-font", "sans-serif");
-    let _ = mpv.set_property("sub-ass-shaper", "complex");
+    if mpv.set_property("sub-shaper", "complex").is_err() {
+        let _ = mpv.set_property("sub-ass-shaper", "complex");
+    }
     let _ = mpv.set_property("embeddedfonts", "yes");
 
     if let Some(extra) = args.extra_options.as_deref() {
@@ -1415,6 +1588,8 @@ fn spawn_event_loop(
     std::thread::spawn(move || {
         let mut last_timepos: Option<std::time::Instant> = None;
         let mut last_cache_state: Option<std::time::Instant> = None;
+        let mut last_pacing: Option<String> = None;
+        let mut last_pacing_sample: Option<std::time::Instant> = None;
         #[cfg(windows)]
         let reassert_gen = Arc::new(std::sync::atomic::AtomicU64::new(0));
         #[cfg(not(windows))]
@@ -1433,8 +1608,26 @@ fn spawn_event_loop(
                     if matches!(event, Event::Shutdown) {
                         shutdown = true;
                     }
+                    if matches!(event, Event::StartFile) {
+                        last_pacing = None;
+                        last_pacing_sample = None;
+                    }
                     if let Event::EndFile(reason) = &event {
                         eprintln!("[harbor::mpv] end-file reason={:?}", reason);
+                        if *reason == 0 {
+                            if let Some(summary) = last_pacing.take() {
+                                crate::app_log::info("mpv", format!("pacing summary (eof): {summary}"));
+                            }
+                        } else {
+                            last_pacing = None;
+                        }
+                        last_pacing_sample = None;
+                    }
+                    if matches!(event, Event::PlaybackRestart) {
+                        if let Some(summary) = format_playback_pacing_summary(&mpv_keepalive) {
+                            last_pacing = Some(summary);
+                            last_pacing_sample = Some(std::time::Instant::now());
+                        }
                     }
                     #[cfg(windows)]
                     if matches!(event, Event::PlaybackRestart) {
@@ -1468,6 +1661,15 @@ fn spawn_event_loop(
                                 }
                             }
                             last_timepos = Some(now);
+                            if last_pacing_sample
+                                .map(|prev| now.duration_since(prev) >= Duration::from_secs(5))
+                                .unwrap_or(true)
+                            {
+                                if let Some(summary) = format_playback_pacing_summary(&mpv_keepalive) {
+                                    last_pacing = Some(summary);
+                                    last_pacing_sample = Some(now);
+                                }
+                            }
                         } else if *name == "demuxer-cache-state" {
                             let now = std::time::Instant::now();
                             if let Some(prev) = last_cache_state {
@@ -1659,6 +1861,13 @@ pub async fn mpv_command(state: State<'_, MpvState>, cmd: Vec<Value>) -> Result<
         if let Some(url) = tail.first() {
             let _ = mpv.set_property("network-timeout", network_timeout_for(url));
         }
+    }
+    if head == "stop" {
+        log_playback_pacing_summary(&mpv, "command-stop");
+    } else if head == "loadfile"
+        && tail.get(1).map(String::as_str).unwrap_or("replace") == "replace"
+    {
+        log_playback_pacing_summary(&mpv, "replace");
     }
     let mut argv: Vec<&str> = Vec::with_capacity(tail.len() + 1);
     argv.push(head);
@@ -3104,6 +3313,7 @@ pub async fn mpv_stop(app: AppHandle, state: State<'_, MpvState>) -> Result<(), 
     let _lifecycle = state.lifecycle.lock().await;
     let mut g = state.inner.lock().await;
     if let Some(session) = g.take() {
+        log_playback_pacing_summary(&session.mpv, "stop");
         #[cfg(target_os = "macos")]
         {
             let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
@@ -3166,6 +3376,7 @@ pub async fn mpv_release_media(app: AppHandle, state: State<'_, MpvState>) -> Re
         if !embedded {
             return Ok(false);
         }
+        log_playback_pacing_summary(&mpv, "release");
         mpv.command("stop", &[])
             .map_err(|e| format!("stop retained mpv media: {e}"))?;
         set_embedded_mpv_children_visible(&app, false)?;
@@ -3760,6 +3971,42 @@ mod script_pre_init_tests {
         assert_eq!(
             join_init_only_pairs(&init_only),
             vec![("script-opts".to_string(), "a=1,b=2".to_string())]
+        );
+    }
+
+    #[test]
+    fn gpu_options_are_init_only_and_keep_last_non_empty_value() {
+        let (init_only, rest) = split_extra_option_pairs(
+            "gpu-api=vulkan\ngpu-api=d3d11\ngpu-api=\ngpu-context=d3d11\nswapchain-depth=2\nswapchain-depth=1\ngpu-shader-cache-dir=C:\\cache1\ngpu-shader-cache-dir=C:\\cache2\nicc-cache-dir=C:\\icc\nscale=bilinear\n",
+        );
+        assert_eq!(rest, vec![("scale".to_string(), "bilinear".to_string())]);
+        assert_eq!(
+            join_init_only_pairs(&init_only),
+            vec![
+                ("gpu-api".to_string(), "d3d11".to_string()),
+                ("gpu-context".to_string(), "d3d11".to_string()),
+                ("swapchain-depth".to_string(), "1".to_string()),
+                ("gpu-shader-cache-dir".to_string(), "C:\\cache2".to_string()),
+                ("icc-cache-dir".to_string(), "C:\\icc".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn sanitize_vf_for_log_strips_paths_and_params() {
+        use super::sanitize_vf_for_log;
+        assert_eq!(sanitize_vf_for_log(""), "-");
+        assert_eq!(
+            sanitize_vf_for_log("@harbor-svp:vapoursynth=[C:/Users/alice/svp.vpy]"),
+            "@harbor-svp:vapoursynth"
+        );
+        assert_eq!(
+            sanitize_vf_for_log("d3d11vpp:scale=2:scaling-mode=nvidia:nvidia-true-hdr"),
+            "d3d11vpp"
+        );
+        assert_eq!(
+            sanitize_vf_for_log("lavfi=[eq=gamma=1.1,lut3d=file='/tmp/a.cube'],format=yuv420p"),
+            "lavfi,format"
         );
     }
 

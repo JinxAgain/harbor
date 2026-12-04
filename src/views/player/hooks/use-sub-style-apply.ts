@@ -1,6 +1,11 @@
-import { useEffect } from "react";
-import { isLinuxDesktop, isMacDesktop } from "@/lib/platform";
-import { applyMotionInterp } from "@/lib/player/motion-interp";
+import { useEffect, useRef } from "react";
+import { isLinuxDesktop, isMacDesktop, isWindowsDesktop } from "@/lib/platform";
+import {
+  applyMotionInterp,
+  getExtraMpvOptionValue,
+  isEmbeddedWindowsD3d11,
+  motionInterpPreInitLine,
+} from "@/lib/player/motion-interp";
 import { applyRtxVideo, resetRtxVideoState } from "@/lib/player/rtx-video";
 import { applySubStyle, resetSubStyleCache } from "@/lib/player/sub-style";
 import type { useSettings } from "@/lib/settings";
@@ -74,7 +79,22 @@ export function useSubStyleApply(params: {
     settings.mpvExtraOptions,
   ]);
 
-  useEffect(() => () => resetSubStyleCache(), [bridgeKey]);
+  const managedDepthRef = useRef<"1" | "3" | null>(null);
+  useEffect(() => {
+    managedDepthRef.current = motionInterpPreInitLine({
+      isWindows: isWindowsDesktop(),
+      embed: settings.playerMpvEmbed,
+      hdrOpaqueWindow: settings.playerHdrOpaqueWindow,
+      motionInterp: settings.playerMotionInterp,
+      svpActive,
+      extraOptions: settings.mpvExtraOptions,
+      tweaks: settings.mpvTweaks,
+    })
+      ? "1"
+      : null;
+    resetSubStyleCache();
+    return () => resetSubStyleCache();
+  }, [bridgeKey]);
   useEffect(() => () => resetRtxVideoState(), [bridgeKey]);
 
   useEffect(() => {
@@ -88,7 +108,35 @@ export function useSubStyleApply(params: {
       );
       return;
     }
-    void applyMotionInterp(settings.playerMotionInterp && !svpActive);
+    const embedWindowsD3d11 = isEmbeddedWindowsD3d11({
+      isWindows: isWindowsDesktop(),
+      embed: settings.playerMpvEmbed,
+      hdrOpaqueWindow: settings.playerHdrOpaqueWindow,
+      extraOptions: settings.mpvExtraOptions,
+      tweaks: settings.mpvTweaks,
+    });
+    const userSwapchainDepth =
+      getExtraMpvOptionValue(settings.mpvExtraOptions, settings.mpvTweaks, "swapchain-depth") !==
+      undefined;
+    const wantMotion = settings.playerMotionInterp && !svpActive;
+    const wantDepth: "1" | "3" | null =
+      embedWindowsD3d11 && !userSwapchainDepth
+        ? wantMotion
+          ? "1"
+          : managedDepthRef.current === "1"
+            ? "3"
+            : null
+        : null;
+    const skipSwapchainDepth = wantDepth === null || wantDepth === managedDepthRef.current;
+    void applyMotionInterp(wantMotion, {
+      embedWindowsD3d11,
+      userSwapchainDepth,
+      skipSwapchainDepth,
+      restoreSwapchainDepth: managedDepthRef.current === "1",
+    });
+    if (wantDepth !== null && wantDepth !== managedDepthRef.current) {
+      managedDepthRef.current = wantDepth;
+    }
     void applyRtxVideo(
       {
         hdr: settings.playerRtxHdr,
@@ -106,6 +154,9 @@ export function useSubStyleApply(params: {
     bridgeKey,
     svpActive,
     settings.playerMpvEmbed,
+    settings.playerHdrOpaqueWindow,
+    settings.mpvExtraOptions,
+    settings.mpvTweaks,
     settings.playerMotionInterp,
     settings.playerHdrToSdr,
     settings.playerRtxHdr,

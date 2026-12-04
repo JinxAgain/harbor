@@ -3,7 +3,7 @@ import { Check, Loader2, RotateCcw, Scissors, X } from "lucide-react";
 import { Search } from "@/components/icons/search-icon";
 import { findActiveCue } from "@/lib/subtitles/parser";
 import { applyLinear, deltaFn } from "@/lib/subtitles/text-sync";
-import { usePlaybackPosition } from "@/lib/player/playback-clock";
+import { usePlaybackPositionGated } from "@/lib/player/playback-clock";
 import { effectiveBinding, eventToBinding, isTypingTarget } from "@/lib/hotkeys";
 import { useSettings } from "@/lib/settings";
 import { useT } from "@/lib/i18n";
@@ -25,7 +25,7 @@ export function TextSyncOverlay({
   const t = useT();
   const { settings } = useSettings();
   const toggleBinding = effectiveBinding("playerSubtitleLines", settings.hotkeys ?? {});
-  const position = usePlaybackPosition();
+  const position = usePlaybackPositionGated(api.syncMode !== "idle");
   const [sectionMode, setSectionMode] = useState(false);
   const [query, setQuery] = useState("");
   const [saving, setSaving] = useState(false);

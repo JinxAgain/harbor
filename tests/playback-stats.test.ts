@@ -6,7 +6,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { loadSource } from "../scripts/benchmark-name-sync.mjs";
 
-async function renderStats(values: Record<string, number>) {
+async function renderStats(values: Record<string, number | string | boolean>) {
   let stats: unknown;
   let effect: (() => void) | undefined;
   const requested: string[] = [];
@@ -64,4 +64,26 @@ test("unavailable drop counters are not reported as measured zero", async () => 
   assert.ok(result.rendered.includes("— / 7"));
   const decoderOnly = await renderStats({ "decoder-frame-drop-count": 3 });
   assert.ok(decoderOnly.rendered.includes("3 / —"));
+});
+
+test("interpolation flag strings are parsed accurately and vsync-jitter is dimensionless", async () => {
+  const off = await renderStats({
+    "display-fps": 180,
+    "video-sync": "audio",
+    interpolation: "no",
+    "vsync-jitter": 0.05,
+    "mistimed-frame-count": 2,
+    "vo-delayed-frame-count": 4,
+  });
+  assert.ok(off.rendered.includes("180.00 Hz · audio"));
+  assert.ok(!off.rendered.includes("+ interp"));
+  assert.ok(off.rendered.includes("0.050"));
+  assert.ok(!off.rendered.includes("50.00 ms"));
+  assert.ok(off.rendered.includes("2 / 4"));
+
+  const on = await renderStats({
+    "video-sync": "display-resample",
+    interpolation: "yes",
+  });
+  assert.ok(on.rendered.includes("display-resample + interp"));
 });
