@@ -103,6 +103,7 @@ export type PlayerSource = {
   startAtSec?: number;
   isLive?: boolean;
   headers?: Record<string, string>;
+  preserveSubtitles?: boolean;
 };
 
 export type PlayerEmbedRect = {
@@ -123,6 +124,7 @@ export type PlayerBridge = {
   play: (options?: { preserveMuted?: boolean }) => Promise<void>;
   pause: () => void;
   seek: (sec: number, precision?: PlayerSeekPrecision) => void;
+  getLastSeekTarget?: () => { sec: number; at: number } | null;
   frameStep?: (dir: 1 | -1) => void;
   setVolume: (v: number) => void;
   setMuted: (m: boolean) => void;

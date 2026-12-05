@@ -46,8 +46,9 @@ export function useTrackAutoload(params: {
   engine: "html5" | "mpv";
   settings: Settings;
   authKey: string | null;
+  reloadGen?: number;
 }) {
-  const { bridgeRef, src, snap, engine, settings, authKey } = params;
+  const { bridgeRef, src, snap, engine, settings, authKey, reloadGen = 0 } = params;
   const snapRef = useRef(snap);
   snapRef.current = snap;
   const selectedSubtitleId = snap.subtitleTracks.find((track) => track.selected)?.id ?? null;
@@ -216,7 +217,7 @@ export function useTrackAutoload(params: {
     autoSubLoadKeyRef.current = null;
     autoSubSourceRef.current = null;
     autoSubStagesRef.current.clear();
-  }, [src.url]);
+  }, [src.url, reloadGen]);
   useEffect(() => {
     if (!resolutionSettled) return;
     // The identity preflight needs a real duration. Audio tracks often appear first,
@@ -492,6 +493,7 @@ export function useTrackAutoload(params: {
     userAddons,
     settings,
     bridgeRef,
+    reloadGen,
   ]);
 
   const autoTrackKeyRef = useRef<string | null>(null);
@@ -537,7 +539,7 @@ export function useTrackAutoload(params: {
     attemptedAt: number;
     satisfiedKey?: string;
   } | null>(null);
-  const subRestoreAddRef = useRef<{ key: string; pending: boolean } | null>(null);
+  const subRestoreAddRef = useRef<{ key: string; pending: boolean; attempts: number } | null>(null);
   const subRestoreTimerRef = useRef<{ id: number; dueAt: number } | null>(null);
   const [subRestoreTick, setSubRestoreTick] = useState(0);
   const embeddedRestoreRef = useRef<string | null>(null);
@@ -546,18 +548,20 @@ export function useTrackAutoload(params: {
     subRestoreLogRef.current = null;
     subRestoreSelectRef.current = null;
     subRestoreAddRef.current = null;
+    embeddedRestoreRef.current = null;
     if (subRestoreTimerRef.current != null) {
       window.clearTimeout(subRestoreTimerRef.current.id);
       subRestoreTimerRef.current = null;
     }
     setSubRestoreTick(0);
     return () => {
+      subRestoreAddRef.current = null;
       if (subRestoreTimerRef.current != null) {
         window.clearTimeout(subRestoreTimerRef.current.id);
         subRestoreTimerRef.current = null;
       }
     };
-  }, [src.url]);
+  }, [src.url, reloadGen]);
   useEffect(() => {
     if (src.subtitlePreselect) return;
     const remembered = readRememberedSub(
@@ -568,6 +572,14 @@ export function useTrackAutoload(params: {
     const mediaReady =
       snap.audioTracks.length > 0 || snap.subtitleTracks.length > 0 || snap.durationSec > 0;
     if (!mediaReady) return;
+    if (
+      snap.status === "ended" ||
+      snap.status === "error" ||
+      snap.status === "idle" ||
+      snap.status === "loading"
+    ) {
+      return;
+    }
     const bridge = bridgeRef.current;
     if (!bridge) return;
     if (bridge.canAutoSelectSubtitle?.() === false) return;
@@ -703,8 +715,11 @@ export function useTrackAutoload(params: {
         scheduleRestoreCheck(12_000 - waited + 1);
         return;
       }
-      if (subRestoreAddRef.current?.key === restoreKey) return;
-      subRestoreAddRef.current = { key: restoreKey, pending: true };
+      const prevAdd = subRestoreAddRef.current;
+      if (prevAdd?.key === restoreKey && (prevAdd.pending || prevAdd.attempts >= 3)) return;
+      const nextAttempts = prevAdd?.key === restoreKey ? prevAdd.attempts + 1 : 1;
+      const attempt = { key: restoreKey, pending: true, attempts: nextAttempts };
+      subRestoreAddRef.current = attempt;
       console.info("[subs/restore] re-adding remembered sub from source", {
         lang: remembered.lang,
         provider: remembered.provider,
@@ -722,7 +737,7 @@ export function useTrackAutoload(params: {
           remembered.downloadAuthKind,
           rememberedApiKey,
         );
-        if (subRestoreAddRef.current?.key !== restoreKey) return false;
+        if (subRestoreAddRef.current !== attempt) return false;
         return bridge.addSubtitle(
           source,
           remembered.lang,
@@ -731,14 +746,24 @@ export function useTrackAutoload(params: {
           rememberedSubtitleLoadMetadata(remembered, downloadAuth),
           "restore",
         );
-      })().then((ok) => {
-        if (subRestoreAddRef.current?.key !== restoreKey) return;
-        subRestoreAddRef.current = { key: restoreKey, pending: false };
-        if (!ok) return;
-        if (remembered.imported && remembered.title) markImportedSub(remembered.title);
-        else markAddedSub(source);
-        setSubRestoreTick((tick) => tick + 1);
-      });
+      })()
+        .then((ok) => {
+          if (subRestoreAddRef.current !== attempt) return;
+          subRestoreAddRef.current = { key: restoreKey, pending: false, attempts: nextAttempts };
+          if (!ok) {
+            if (nextAttempts < 3) scheduleRestoreCheck(1500);
+            return;
+          }
+          if (remembered.imported && remembered.title) markImportedSub(remembered.title);
+          else markAddedSub(source);
+          setSubRestoreTick((tick) => tick + 1);
+        })
+        .catch((err) => {
+          console.warn("[subs/restore] re-add failed", err);
+          if (subRestoreAddRef.current !== attempt) return;
+          subRestoreAddRef.current = { key: restoreKey, pending: false, attempts: nextAttempts };
+          if (nextAttempts < 3) scheduleRestoreCheck(1500);
+        });
       return;
     }
 
@@ -771,8 +796,10 @@ export function useTrackAutoload(params: {
     snap.audioTracks.length,
     snap.subtitleTracks,
     snap.durationSec,
+    snap.status,
     bridgeRef,
     subRestoreTick,
+    reloadGen,
     settings.subsourceApiKey,
     settings.subdlApiKey,
   ]);
@@ -847,6 +874,8 @@ export function useTrackAutoload(params: {
         if (want && (!cur || cur.id !== want.id)) {
           bridgeRef.current?.setAudioTrack(want.id);
           autoAudioIdRef.current = want.id;
+        } else if (want && cur && autoAudioIdRef.current == null) {
+          autoAudioIdRef.current = cur.id;
         }
       }
     }

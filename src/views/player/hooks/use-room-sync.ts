@@ -388,6 +388,19 @@ export function useRoomSync(params: {
   const durationRef = useRef(snap.durationSec);
   durationRef.current = snap.durationSec;
   const initialSyncDoneRef = useRef(false);
+  const isHostLiveStatus = (s: PlayerSnapshot["status"]) => s === "playing" || s === "paused";
+
+  const getHostEffectivePosition = () => {
+    const now = Date.now();
+    if (hostPendingSeekRef.current && now < hostPendingSeekRef.current.until) {
+      return hostPendingSeekRef.current.targetPos;
+    }
+    const rawPos = getPlaybackPosition();
+    if (hostExplicitSeekRef.current || (resumeReadyRef.current && rawPos > 0.5)) {
+      return rawPos;
+    }
+    return Math.max(0, resolvedStartSecRef.current ?? 0);
+  };
 
   const publishHostStateNow = (opts?: {
     positionSeconds?: number;
@@ -396,6 +409,10 @@ export function useRoomSync(params: {
   }) => {
     if (!inRoomRef.current || !isHostRef.current) return;
     if (cast?.activeRef.current) return;
+    const rawStatus = statusRef.current;
+    const allowLobbyLoadingSeek =
+      !hasStartedRef.current && rawStatus === "loading" && opts?.positionSeconds != null;
+    if (!isHostLiveStatus(rawStatus) && !allowLobbyLoadingSeek) return;
     const curSrc = srcRef.current;
     const now = Date.now();
     const baseRate = hostBaseRateRef.current || 1;
@@ -489,7 +506,7 @@ export function useRoomSync(params: {
     lobbySeededRef.current = true;
     lastLobbySeedPosRef.current = targetPos;
     hostSeekGraceUntilRef.current = now + 5000;
-    hostPendingSeekRef.current = { targetPos, at: now, until: now + 2500 };
+    hostPendingSeekRef.current = { targetPos, at: now, until: now + 6000 };
     hostBehindSinceRef.current = null;
     hostSlowdownTrackerRef.current = null;
     lastHostPosRef.current = targetPos;
@@ -512,7 +529,7 @@ export function useRoomSync(params: {
 
   const notifyGuestSeek = (targetSec: number) => {
     const now = Date.now();
-    guestSeekGraceRef.current = { targetPos: Math.max(0, targetSec), until: now + 2500 };
+    guestSeekGraceRef.current = { targetPos: Math.max(0, targetSec), until: now + 4000 };
     lastSeekAtRef.current = now;
     syncCatchUpRef.current = true;
     syncCatchUpUntilRef.current = now + 4000;
@@ -529,7 +546,9 @@ export function useRoomSync(params: {
       if (!hasStartedRef.current || !resumeReadyRef.current) return;
       if (cast?.activeRef.current) return;
       const now = Date.now();
-      let status = statusRef.current;
+      const rawStatus = statusRef.current;
+      if (!isHostLiveStatus(rawStatus)) return;
+      let status: PlayerSnapshot["status"] = rawStatus;
       if (hostPendingPlayRef.current) {
         if (now < hostPendingPlayRef.current.until) {
           if ((status === "playing") === hostPendingPlayRef.current.playing) {
@@ -541,7 +560,6 @@ export function useRoomSync(params: {
           hostPendingPlayRef.current = null;
         }
       }
-      if (status !== "playing" && status !== "paused") return;
       if (durationRef.current <= 0) return;
       let pos = getPlaybackPosition();
       if (!Number.isFinite(pos) || pos < 0) return;
@@ -793,6 +811,8 @@ export function useRoomSync(params: {
     const applySeek = (pos: number) => {
       const b = bridgeRef.current;
       if (!b || durationRef.current <= 0) return;
+      const st = statusRef.current;
+      if (st === "ended" || st === "error" || st === "idle") return;
       const targetPos = Math.max(0, Math.min(pos, durationRef.current - 1));
       b.seek(targetPos);
       notifyHostSeek(targetPos);
@@ -855,6 +875,13 @@ export function useRoomSync(params: {
       if (guestControlRef && !guestControlRef.current) {
         return;
       }
+      if (
+        statusRef.current === "ended" ||
+        statusRef.current === "error" ||
+        statusRef.current === "idle"
+      ) {
+        return;
+      }
       if (command.action === "play") {
         flushPending();
         if (!hasStartedRef.current) {
@@ -869,6 +896,7 @@ export function useRoomSync(params: {
         b.pause();
         notifyHostPlayPause(false);
       } else if (command.action === "seek") {
+        if (durationRef.current <= 0) return;
         hostSeekGraceUntilRef.current = Date.now() + 5000;
         hostBehindSinceRef.current = null;
         hostSlowdownTrackerRef.current = null;
@@ -1422,6 +1450,14 @@ export function useRoomSync(params: {
       const safeTarget =
         seed.positionSeconds >= Math.max(0, snap.durationSec - 20) ? 0 : seed.positionSeconds;
       const now = Date.now();
+      if (
+        guestSeekGraceRef.current &&
+        now < guestSeekGraceRef.current.until &&
+        Math.abs(safeTarget - guestSeekGraceRef.current.targetPos) > 5.0
+      ) {
+        if (snap.status === "playing") bridgeRef.current?.pause();
+        return;
+      }
       const isDuplicateSeek =
         lastSeekTargetRef.current != null &&
         now - lastSeekAtRef.current < 300 &&
@@ -1454,9 +1490,14 @@ export function useRoomSync(params: {
     if (!inRoom || !isHost || hasStarted || !resumeReady) return;
     if (snap.status === "error" || snap.status === "ended" || snap.status === "idle") return;
     if (snap.durationSec <= 0) return;
-    const rawPos = getPlaybackPosition();
+    const now = Date.now();
+    const pendingSeekTarget =
+      hostPendingSeekRef.current && now < hostPendingSeekRef.current.until
+        ? hostPendingSeekRef.current.targetPos
+        : null;
+    const rawPos = pendingSeekTarget ?? getPlaybackPosition();
     const effectivePos =
-      hostExplicitSeekRef.current || rawPos > 0.5
+      pendingSeekTarget != null || hostExplicitSeekRef.current || rawPos > 0.5
         ? rawPos
         : Math.max(0, resolvedStartSecRef.current ?? 0);
     const safePos =
@@ -1692,5 +1733,6 @@ export function useRoomSync(params: {
     notifyHostSeek,
     notifyGuestPlayPause,
     notifyGuestSeek,
+    getHostEffectivePosition,
   };
 }

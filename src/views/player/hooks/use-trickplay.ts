@@ -24,6 +24,7 @@ export function useTrickplay({
       return;
     }
     const isLocal = !url.includes("://") || url.startsWith("file://");
+    const isLoopbackHttp = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/i.test(url);
     if (!isLocal && !ready) return;
     const isTorrent = isBundledEngineUrl(url);
     setTrickplayState({ active: true, bufferedOnly: isTorrent });
@@ -31,7 +32,10 @@ export function useTrickplay({
     let eagerTimer: ReturnType<typeof setTimeout> | null = null;
     void trickplaySetUrl(url).then(() => {
       if (!alive) return;
-      if (!isLive) {
+      // Avoid eagerly spawning ffprobe + shadow mpv against loopback HTTP addon
+      // proxies (e.g. StremList/OpenList -> 115) that are sensitive to concurrent
+      // connections; on-demand hover thumbnails via trickplayGet still work.
+      if (!isLive && !isLoopbackHttp) {
         if (isLocal) {
           eagerTimer = setTimeout(() => {
             if (alive) void trickplaySpawnEager();

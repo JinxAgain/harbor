@@ -212,9 +212,10 @@ export function usePlaybackControls(params: {
       return;
     }
     if (!b) return;
+    const hostLive = snapRef.current.status === "playing" || snapRef.current.status === "paused";
     if (nextPlaying) b.play().catch(() => {});
     else b.pause();
-    if (inRoom && isHost) {
+    if (inRoom && isHost && hostLive) {
       notifyHostPlayPause?.(nextPlaying);
     }
   };
@@ -259,7 +260,14 @@ export function usePlaybackControls(params: {
       // the request (several seconds on sparse-GOP HEVC), so forward steps stall.
       bridgeRef.current?.seek(target, "exact");
       notifyMediaSeeked(target);
-      if (inRoom && isHost) {
+      const hostStatus = snapRef.current.status;
+      if (
+        inRoom &&
+        isHost &&
+        (hostStatus === "playing" ||
+          hostStatus === "paused" ||
+          (!hasStarted && hostStatus === "loading"))
+      ) {
         notifyHostSeek?.(target);
       }
     },
@@ -271,6 +279,7 @@ export function usePlaybackControls(params: {
       canControl,
       inRoom,
       isHost,
+      hasStarted,
       roomGuestControl,
       sendCommand,
       notifyHostSeek,
@@ -299,7 +308,14 @@ export function usePlaybackControls(params: {
       seekAccumRef.current = { target, at: performance.now(), clock: getPlaybackPosition() };
       bridgeRef.current?.seek(target, "keyframes");
       notifyMediaSeeked(target);
-      if (inRoom && isHost) {
+      const hostStatus = snapRef.current.status;
+      if (
+        inRoom &&
+        isHost &&
+        (hostStatus === "playing" ||
+          hostStatus === "paused" ||
+          (!hasStarted && hostStatus === "loading"))
+      ) {
         notifyHostSeek?.(target);
       }
     },
@@ -308,6 +324,7 @@ export function usePlaybackControls(params: {
       canControl,
       inRoom,
       isHost,
+      hasStarted,
       roomGuestControl,
       sendCommand,
       seekCast,

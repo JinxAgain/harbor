@@ -6,6 +6,14 @@ export class PreparedSubtitleCleanupRegistry {
     this.cleanups.set(cleanup, mediaLoadId);
   }
 
+  promoteBefore(mediaLoadId: number): void {
+    for (const [cleanup, ownerLoadId] of this.cleanups) {
+      if (ownerLoadId < mediaLoadId) {
+        this.cleanups.set(cleanup, mediaLoadId);
+      }
+    }
+  }
+
   clearBefore(mediaLoadId: number): void {
     for (const [cleanup, ownerLoadId] of this.cleanups) {
       if (ownerLoadId >= mediaLoadId) continue;

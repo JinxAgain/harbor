@@ -3827,6 +3827,223 @@ test("Regression: paused guest with missed doSeek hard-seeks after sustained dri
   }
 });
 
+test("Regression: Dead Host (status ended) never broadcasts frozen position or accepts guest commands, and lobby seek to 0 does not re-broadcast stale pre-seek position", () => {
+  const utilsSource = readFileSync(new URL("../src/views/player/player-utils.ts", import.meta.url), "utf8");
+  const utilsCode = ts.transpileModule(utilsSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const utilsExports: any = {};
+  new Function("require", "exports", utilsCode)(() => ({}), utilsExports);
+
+  const syncSource = readFileSync(new URL("../src/views/player/hooks/use-room-sync.ts", import.meta.url), "utf8");
+  const syncCode = ts.transpileModule(syncSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+
+  const origNow = Date.now;
+  let mockNow = 100_000;
+  Date.now = () => mockNow;
+  try {
+    let livePos = 42.83;
+    const published: any[] = [];
+    const seekCalls: number[] = [];
+    const playCalls: number[] = [];
+    let incomingCmdCb: ((from: string, cmd: any) => void) | null = null;
+    const mockBridge = {
+      seek: (s: number) => {
+        seekCalls.push(s);
+      },
+      play: () => {
+        playCalls.push(1);
+      },
+      pause: () => {},
+      setRate: () => {},
+    };
+
+    const refs: any[] = [];
+    let refIndex = 0;
+    const effects: Array<{ deps: any[]; cleanup?: any }> = [];
+    let effectIndex = 0;
+    const localExports: any = {};
+    new Function("require", "exports", "window", syncCode)(
+      (name: string) => {
+        if (name.includes("player-utils")) return utilsExports;
+        if (name.includes("playback-clock")) {
+          return { getPlaybackPosition: () => livePos, getPlaybackBuffered: () => 20 };
+        }
+        return {
+          useRef: (init: any) => {
+            if (!refs[refIndex]) refs[refIndex] = { current: init };
+            return refs[refIndex++];
+          },
+          useEffect: (fn: any, deps: any[] = []) => {
+            const idx = effectIndex++;
+            const prev = effects[idx];
+            const changed = !prev || deps.length !== prev.deps.length || deps.some((d, i) => !Object.is(d, prev.deps[i]));
+            if (changed) {
+              if (typeof prev?.cleanup === "function") prev.cleanup();
+              effects[idx] = { deps, cleanup: fn() };
+            }
+          },
+        };
+      },
+      localExports,
+      {
+        setInterval: () => 1,
+        clearInterval: () => {},
+        setTimeout: (cb: () => void) => {
+          cb();
+          return 1;
+        },
+        clearTimeout: () => {},
+      },
+    );
+
+    const renderHost = (started: boolean, status: string, resolvedStartSec: number) => {
+      refIndex = 0;
+      effectIndex = 0;
+      const snapObj: any = {
+        status,
+        positionSec: livePos,
+        durationSec: 6996,
+        playbackRate: 1,
+        audioTracks: [],
+        subtitleTracks: [],
+      };
+      return localExports.useRoomSync({
+        inRoom: true,
+        isHost: true,
+        hasStarted: started,
+        setHasStarted: () => {},
+        selfFrameReadyRef: { current: true },
+        roomSnapshot: {
+          code: "ROOM01",
+          participants: [{ id: "host" }, { id: "guest" }],
+          started,
+          hostClientId: "host",
+          syncState: null,
+        },
+        clientId: "host",
+        src: { url: "http://127.0.0.1:7000/play/movie", meta: { id: "tt39602215" } },
+        snap: snapObj,
+        bridgeRef: { current: mockBridge },
+        hostSourceRef: { current: null },
+        guestPickRef: { current: false },
+        publishState: (state: any) => published.push(state),
+        onIncomingState: () => () => {},
+        onIncomingCommand: (cb: any) => {
+          incomingCmdCb = cb;
+          return () => {};
+        },
+        markReady: () => {},
+        suppressOutgoingFor: () => {},
+        setForeignNotice: () => {},
+        resolvedStartSec,
+      });
+    };
+
+    // 1. Lobby: Host has resume position 42.83s, then seeks to 0s and clears resolvedStartSec while mpv still reports 42.83s.
+    const api1 = renderHost(false, "paused", 42.83);
+    published.length = 0;
+    api1.notifyHostSeek(0);
+    assert.equal(published.length, 1);
+    assert.equal(published[0].positionSeconds, 0);
+
+    // Re-render with resolvedStartSec cleared to 0 while getPlaybackPosition() is still 42.83s.
+    renderHost(false, "paused", 0);
+    assert.equal(
+      published.some((p) => p.positionSeconds > 1),
+      false,
+      "Lobby seed effect must not re-broadcast stale 42.83s after Host sought to 0s",
+    );
+
+    // 2. Active playback: Host enters status 'ended' at frozen 7.99s.
+    livePos = 7.99;
+    published.length = 0;
+    const apiDead = renderHost(true, "ended", 0);
+    apiDead.notifyHostPlayPause(true);
+    assert.equal(published.length, 0, "Dead Host must not broadcast state");
+
+    // Incoming guest seek/play commands while Host is 'ended' must be ignored.
+    incomingCmdCb!("guest", { action: "seek", positionSeconds: 120 });
+    incomingCmdCb!("guest", { action: "play", positionSeconds: 120 });
+    assert.equal(seekCalls.length, 0, "Dead Host must ignore incoming guest seek commands");
+    assert.equal(playCalls.length, 0, "Dead Host must ignore incoming guest play commands");
+    assert.equal(published.length, 0, "Dead Host must not publish frozen position in response to commands");
+  } finally {
+    Date.now = origNow;
+  }
+});
+
+test("Regression: useHostSource publishes initial lobby state when snap.status transitions from idle to paused", () => {
+  const hostSourceCode = ts.transpileModule(
+    readFileSync(new URL("../src/views/player/hooks/use-host-source.ts", import.meta.url), "utf8"),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+
+  const refs: any[] = [];
+  let refIndex = 0;
+  const effects: Array<{ deps: any[]; cleanup?: any }> = [];
+  let effectIndex = 0;
+  const localExports: any = {};
+  new Function("require", "exports", hostSourceCode)(
+    (name: string) => {
+      if (name === "react") {
+        return {
+          useState: (init: any) => [typeof init === "function" ? init() : init, () => {}],
+          useRef: (init: any) => {
+            if (!refs[refIndex]) refs[refIndex] = { current: init };
+            return refs[refIndex++];
+          },
+          useEffect: (fn: any, deps: any[] = []) => {
+            const idx = effectIndex++;
+            const prev = effects[idx];
+            const changed = !prev || deps.length !== prev.deps.length || deps.some((d, i) => !Object.is(d, prev.deps[i]));
+            if (changed) {
+              if (typeof prev?.cleanup === "function") prev.cleanup();
+              effects[idx] = { deps, cleanup: fn() };
+            }
+          },
+        };
+      }
+      if (name.includes("playback-clock")) {
+        return { getPlaybackPosition: () => 0 };
+      }
+      if (name.includes("source-descriptor")) {
+        return {
+          descriptorsEqual: (a: any, b: any) => JSON.stringify(a) === JSON.stringify(b),
+          buildSourceDescriptor: () => ({ kind: "http", url: "http://example.test/movie.mkv" }),
+        };
+      }
+      return {};
+    },
+    localExports,
+  );
+
+  const published: any[] = [];
+  const render = (status: string) => {
+    refIndex = 0;
+    effectIndex = 0;
+    localExports.useHostSource({
+      inRoom: true,
+      isHost: true,
+      hasStarted: false,
+      resumeReady: true,
+      resolvedStartSec: 42,
+      src: { url: "http://example.test/movie.mkv", meta: { id: "tt39602215", name: "Movie" } },
+      snap: { status, durationSec: 6996, rate: 1 },
+      guestPickRef: { current: false },
+      publishState: (s: any) => published.push(s),
+    });
+  };
+
+  render("idle");
+  assert.equal(published.length, 0, "must not publish while status is idle");
+  render("paused");
+  assert.equal(published.length, 1, "must publish once status transitions from idle to paused");
+  assert.equal(published[0].positionSeconds, 42);
+});
+
 
 
 

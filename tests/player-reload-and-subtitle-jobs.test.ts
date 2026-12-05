@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
 import { SubtitlePreparationError } from "../src/lib/subtitles/prepare.ts";
+import { PreparedSubtitleCleanupRegistry } from "../src/lib/player/prepared-subtitle-cleanups.ts";
 import { subtitleLoadMetadataOf } from "../src/lib/subtitles/provider-label.ts";
 import {
   activeTranslationJobs,
@@ -564,4 +565,622 @@ test("useAutoRetry preserves startAtSec across mid-playback reloads and surfaces
   );
 
   hooks.unmount();
+});
+
+test("useAutoRetry uses getLastSeekTarget on mid-seek premature EOF, passes preserveSubtitles, and surfaces midPlayback sourceError after 3 reloads", async () => {
+  const source = readFileSync(
+    new URL("../src/views/player/hooks/use-auto-retry.ts", import.meta.url),
+    "utf8",
+  );
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+
+  const hooks = createHookRunner();
+  let playbackPos = 12.0;
+  const mod = { exports: {} as { useAutoRetry: (args: any) => any } };
+  new Function("require", "module", "exports", "window", compiled)(
+    (id: string) => {
+      if (id === "react") return hooks.reactMock;
+      if (id === "@/lib/player/playback-clock") {
+        return {
+          getPlaybackBuffered: () => 0,
+          getPlaybackPosition: () => playbackPos,
+          usePlaybackFlag: (fn: () => boolean) => fn(),
+        };
+      }
+      if (id === "@/lib/player/playback-end") {
+        return {
+          isTruncatedEnd: (snap: { durationSec: number }, pos: number) =>
+            snap.durationSec > 120 && pos > 0 && pos < snap.durationSec - 120,
+        };
+      }
+      if (id === "@/lib/player/local-url") return { isLocalUrl: () => false };
+      if (id === "@/lib/player/stream-probe") {
+        return {
+          probeStreamStatus: async () => ({ reason: "ready", status: 200, host: "127.0.0.1" }),
+        };
+      }
+      if (id === "@/lib/picker-cache") return { clearOnePickerCache() {} };
+      if (id === "@/lib/playback-history") return { clearMatchingPlayback() {} };
+      if (id === "@/lib/streams/resolve") return { resolveViaDebrids: async () => ({ ok: false }) };
+      if (id === "@/lib/stream-proxy") {
+        return {
+          registerStreamProxy: async () => {
+            throw new Error("no proxy in unit test");
+          },
+        };
+      }
+      if (id === "@/lib/stremio-server") {
+        return { buildTranscodedUrl: (u: string) => u, probeStremioServer: async () => false };
+      }
+      if (id === "../player-utils") {
+        return {
+          BLACK_SCREEN_GRACE_MS: 6000,
+          MAX_AUTORETRY_ATTEMPTS: 5,
+          NEVER_STARTED_CEILING_MS: 45000,
+          ROOM_STALL_MS: 9000,
+          SLOW_LOAD_MS: 50000,
+          STUCK_AUTORETRY_MS: 18000,
+        };
+      }
+      if (id === "@/lib/torrent/engine-stats") return { GENUINE_FAILURE_WINDOW_MS: 15000 };
+      return {};
+    },
+    mod,
+    mod.exports,
+    {
+      setTimeout: () => 1,
+      clearTimeout() {},
+      setInterval: () => 1,
+      clearInterval() {},
+    },
+  );
+
+  const loads: Array<{ url: string; startAtSec?: number; preserveSubtitles?: boolean }> = [];
+  const reloadCallbacks: boolean[] = [];
+  let lastSeekTarget: { sec: number; at: number } | null = { sec: 230.16, at: Date.now() };
+  const bridgeRef = {
+    current: {
+      load: async (next: { url: string; startAtSec?: number; preserveSubtitles?: boolean }) => {
+        loads.push(next);
+      },
+      getLastSeekTarget: () => lastSeekTarget,
+    },
+  };
+  const selfFrameReadyRef = { current: false };
+  const src = {
+    url: "http://127.0.0.1:11470/play/tt39602215",
+    meta: { id: "tt39602215", type: "movie", name: "The Samurai and the Prisoner" },
+    autoFired: true,
+    subtitles: [],
+    notWebReady: false,
+  };
+
+  const renderWith = (snap: Record<string, unknown>) => {
+    if (typeof snap.positionSec === "number") playbackPos = snap.positionSec;
+    return hooks.render(() =>
+      mod.exports.useAutoRetry({
+        bridgeRef,
+        src,
+        snap,
+        stremioServerTranscode: false,
+        instantPlay: false,
+        inRoom: true,
+        debrids: [],
+        selfFrameReadyRef,
+        openPicker: () => {},
+        onSameUrlReload: (hadExternalSubs: boolean) => reloadCallbacks.push(hadExternalSubs),
+        engineFailure: false,
+        isP2pEngine: false,
+        engineStats: null,
+      }),
+    );
+  };
+
+  // 1. Healthy playback with an external subtitle track loaded.
+  renderWith({
+    status: "playing",
+    positionSec: 12.0,
+    durationSec: 6996.0,
+    videoWidth: 1920,
+    videoHeight: 1080,
+    firstFrameReady: true,
+    errorCode: null,
+    subtitleTracks: [{ id: 1, title: "Chinese", external: true }],
+  });
+
+  // 2. Premature EOF #1 right after a seek to 230.16s: must reload at 230.16s with preserveSubtitles: true.
+  renderWith({
+    status: "ended",
+    positionSec: 2.6,
+    durationSec: 6996.0,
+    videoWidth: 1920,
+    videoHeight: 1080,
+    firstFrameReady: true,
+    errorCode: null,
+    subtitleTracks: [{ id: 1, title: "Chinese", external: true }],
+  });
+  assert.equal(loads.length, 1);
+  assert.equal(loads[0]?.startAtSec, 230.16);
+  assert.equal(loads[0]?.preserveSubtitles, true);
+  assert.deepEqual(reloadCallbacks, [true]);
+
+  // 3. Reload #1 resumes, then premature EOF #2 & #3 happen within 60s.
+  lastSeekTarget = null;
+  for (const pos of [240.0, 250.0]) {
+    renderWith({
+      status: "playing",
+      positionSec: pos,
+      durationSec: 6996.0,
+      videoWidth: 1920,
+      videoHeight: 1080,
+      firstFrameReady: true,
+      errorCode: null,
+      subtitleTracks: [],
+    });
+    renderWith({
+      status: "ended",
+      positionSec: pos,
+      durationSec: 6996.0,
+      videoWidth: 1920,
+      videoHeight: 1080,
+      firstFrameReady: true,
+      errorCode: null,
+      subtitleTracks: [],
+    });
+  }
+  assert.equal(loads.length, 3, "should allow up to 3 premature-EOF reloads in 60s");
+
+  // 4. Reload #3 resumes, then premature EOF #4 exhausts the budget -> surfaces midPlayback sourceError.
+  renderWith({
+    status: "playing",
+    positionSec: 260.0,
+    durationSec: 6996.0,
+    videoWidth: 1920,
+    videoHeight: 1080,
+    firstFrameReady: true,
+    errorCode: null,
+    subtitleTracks: [],
+  });
+  renderWith({
+    status: "ended",
+    positionSec: 260.0,
+    durationSec: 6996.0,
+    videoWidth: 1920,
+    videoHeight: 1080,
+    firstFrameReady: true,
+    errorCode: null,
+    subtitleTracks: [],
+  });
+  const state = renderWith({
+    status: "ended",
+    positionSec: 260.0,
+    durationSec: 6996.0,
+    videoWidth: 1920,
+    videoHeight: 1080,
+    firstFrameReady: true,
+    errorCode: null,
+    subtitleTracks: [],
+  });
+  assert.equal(loads.length, 3, "must not reload a 4th time within 60s");
+  assert.ok(state.sourceError != null, "exhausted premature-EOF budget must surface SourceError");
+  assert.equal(state.sourceError.midPlayback, true);
+
+  hooks.unmount();
+});
+
+test("PreparedSubtitleCleanupRegistry.promoteBefore keeps cleanups across promoted loads and clears on non-promoted loads", () => {
+  const reg = new PreparedSubtitleCleanupRegistry();
+  let cleanedA = 0;
+  let cleanedB = 0;
+  reg.register(() => {
+    cleanedA += 1;
+  }, 1);
+  reg.promoteBefore(2);
+  reg.clearBefore(2);
+  assert.equal(cleanedA, 0, "promoted cleanup must survive clearBefore(2)");
+
+  reg.register(() => {
+    cleanedB += 1;
+  }, 2);
+  reg.clearBefore(3);
+  assert.equal(cleanedA, 1, "promoted cleanup must be cleaned on a later non-promoted load");
+  assert.equal(cleanedB, 1);
+});
+
+test("mpv preserveSubtitles restores external subs, embedded primary before secondary, subtitles-OFF, aid, back-to-back reloads, and getLastSeekTarget", async () => {
+  const h = mpvBridgeHarness();
+  try {
+    await h.bridge.load({ url: "http://example.test/movie.mkv", startAtSec: 0 });
+    h.emitEvent({ event: "file-loaded" });
+    h.emitEvent({ event: "playback-restart" });
+
+    // Record seek target and verify getLastSeekTarget clears once time-pos settles within 2s
+    h.bridge.seek(230.16);
+    assert.equal(h.bridge.getLastSeekTarget?.()?.sec, 230.16);
+    h.emitEvent({ event: "property-change", name: "time-pos", data: 229.5 });
+    assert.equal(h.bridge.getLastSeekTarget?.(), null);
+
+    // Populate embedded primary sub + external secondary sub + audio track 2 + sub-delay
+    h.emitEvent({
+      event: "property-change",
+      name: "track-list",
+      data: [
+        { id: 1, type: "audio", lang: "jpn", selected: true },
+        { id: 2, type: "audio", lang: "eng", selected: false },
+        { id: 1, type: "sub", lang: "eng", title: "Embedded EN", selected: true, external: false },
+        {
+          id: 2,
+          type: "sub",
+          lang: "chi",
+          title: "External ZH",
+          selected: true,
+          "main-selection": 1,
+          external: true,
+          "external-filename": "/tmp/zh.srt",
+        },
+      ],
+    });
+    h.emitEvent({ event: "property-change", name: "sub-delay", data: 1.25 });
+    // User switches to audio track 2 right before premature EOF
+    h.bridge.setAudioTrack("2");
+
+    // Reload #1 with preserveSubtitles: true
+    h.commands.length = 0;
+    await h.bridge.load({
+      url: "http://example.test/movie.mkv",
+      startAtSec: 230.16,
+      preserveSubtitles: true,
+    });
+    // Back-to-back Reload #2 BEFORE track-list arrives must carry forward the snapshot
+    await h.bridge.load({
+      url: "http://example.test/movie.mkv",
+      startAtSec: 230.16,
+      preserveSubtitles: true,
+    });
+    h.commands.length = 0;
+    h.emitEvent({ event: "file-loaded" });
+    await flushBridge();
+
+    const subAdds = h.commands.filter((i) => i.command === "mpv_sub_add");
+    assert.equal(subAdds.length, 1, "must re-attach preserved external subtitle");
+    assert.equal(subAdds[0]?.args.url, "/tmp/zh.srt");
+
+    const propSets = h.commands
+      .filter((i) => i.command === "mpv_set_property")
+      .map((i) => ({ name: i.args.name, value: i.args.value }));
+    const sidIdx = propSets.findIndex((p) => p.name === "sid" && p.value === 1);
+    assert.ok(sidIdx >= 0, "must restore embedded primary sid=1");
+    assert.ok(
+      propSets.some((p) => p.name === "sub-delay" && p.value === 1.25),
+      "must restore sub-delay",
+    );
+    assert.ok(
+      propSets.some((p) => p.name === "aid" && p.value === 2),
+      "must restore switched audio track aid=2",
+    );
+
+    // Now test subtitles OFF with external track loaded: reload must set sid="no"
+    h.emitEvent({
+      event: "property-change",
+      name: "track-list",
+      data: [
+        {
+          id: 2,
+          type: "sub",
+          lang: "chi",
+          title: "External ZH",
+          selected: false,
+          external: true,
+          "external-filename": "/tmp/zh.srt",
+        },
+      ],
+    });
+    await h.bridge.load({
+      url: "http://example.test/movie.mkv",
+      startAtSec: 240,
+      preserveSubtitles: true,
+    });
+    h.commands.length = 0;
+    h.emitEvent({ event: "file-loaded" });
+    await flushBridge();
+    assert.ok(
+      h.commands.some(
+        (i) => i.command === "mpv_set_property" && i.args.name === "sid" && i.args.value === "no",
+      ),
+      "must keep subtitles OFF (sid='no') after reload when user had subtitles disabled",
+    );
+  } finally {
+    h.bridge.destroy();
+  }
+});
+
+test("useAutoRetry immediately surfaces midPlayback sourceError when mid-playback reload dies before first frame (durationSec=0) and retryCurrentSource preserves subtitles", async () => {
+  const source = readFileSync(
+    new URL("../src/views/player/hooks/use-auto-retry.ts", import.meta.url),
+    "utf8",
+  );
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+
+  const hooks = createHookRunner();
+  let playbackPos = 100.0;
+  const mod = { exports: {} as { useAutoRetry: (args: any) => any } };
+  new Function("require", "module", "exports", "window", compiled)(
+    (id: string) => {
+      if (id === "react") return hooks.reactMock;
+      if (id === "@/lib/player/playback-clock") {
+        return {
+          getPlaybackBuffered: () => 0,
+          getPlaybackPosition: () => playbackPos,
+          usePlaybackFlag: (fn: () => boolean) => fn(),
+        };
+      }
+      if (id === "@/lib/player/playback-end") {
+        return {
+          isTruncatedEnd: (snap: { durationSec: number }, pos: number) =>
+            snap.durationSec > 120 && pos > 0 && pos < snap.durationSec - 120,
+        };
+      }
+      if (id === "@/lib/player/local-url") return { isLocalUrl: () => false };
+      if (id === "@/lib/player/stream-probe") {
+        return {
+          probeStreamStatus: async () => ({ reason: "ready", status: 200, host: "127.0.0.1" }),
+        };
+      }
+      if (id === "@/lib/picker-cache") return { clearOnePickerCache() {} };
+      if (id === "@/lib/playback-history") return { clearMatchingPlayback() {} };
+      if (id === "@/lib/streams/resolve") return { resolveViaDebrids: async () => ({ ok: false }) };
+      if (id === "@/lib/stream-proxy") {
+        return {
+          registerStreamProxy: async () => {
+            throw new Error("no proxy");
+          },
+        };
+      }
+      if (id === "@/lib/stremio-server") {
+        return { buildTranscodedUrl: (u: string) => u, probeStremioServer: async () => false };
+      }
+      if (id === "../player-utils") {
+        return {
+          BLACK_SCREEN_GRACE_MS: 6000,
+          MAX_AUTORETRY_ATTEMPTS: 5,
+          NEVER_STARTED_CEILING_MS: 45000,
+          ROOM_STALL_MS: 9000,
+          SLOW_LOAD_MS: 50000,
+          STUCK_AUTORETRY_MS: 18000,
+        };
+      }
+      if (id === "@/lib/torrent/engine-stats") return { GENUINE_FAILURE_WINDOW_MS: 15000 };
+      return {};
+    },
+    mod,
+    mod.exports,
+    {
+      setTimeout: () => 1,
+      clearTimeout() {},
+      setInterval: () => 1,
+      clearInterval() {},
+    },
+  );
+
+  const loads: Array<{ url: string; startAtSec?: number; preserveSubtitles?: boolean }> = [];
+  const bridgeRef = {
+    current: {
+      load: async (next: { url: string; startAtSec?: number; preserveSubtitles?: boolean }) => {
+        loads.push(next);
+      },
+      getLastSeekTarget: () => ({ sec: 230.16, at: Date.now() }),
+    },
+  };
+  const selfFrameReadyRef = { current: false };
+  const src = {
+    url: "http://127.0.0.1:11470/play/tt39602215",
+    meta: { id: "tt39602215", type: "movie", name: "The Samurai and the Prisoner" },
+    autoFired: true,
+    subtitles: [],
+    notWebReady: false,
+  };
+
+  const renderWith = (snap: Record<string, unknown>) => {
+    if (typeof snap.positionSec === "number") playbackPos = snap.positionSec;
+    return hooks.render(() =>
+      mod.exports.useAutoRetry({
+        bridgeRef,
+        src,
+        snap,
+        stremioServerTranscode: false,
+        instantPlay: false,
+        inRoom: false,
+        debrids: [],
+        selfFrameReadyRef,
+        openPicker: () => {},
+        engineFailure: false,
+        isP2pEngine: false,
+        engineStats: null,
+      }),
+    );
+  };
+
+  // 1. Healthy playback, then premature EOF #1 triggers reload at 230.16s
+  renderWith({
+    status: "playing",
+    positionSec: 100,
+    durationSec: 6996,
+    videoWidth: 1920,
+    videoHeight: 1080,
+    firstFrameReady: true,
+    errorCode: null,
+    subtitleTracks: [],
+  });
+  renderWith({
+    status: "ended",
+    positionSec: 100,
+    durationSec: 6996,
+    videoWidth: 1920,
+    videoHeight: 1080,
+    firstFrameReady: true,
+    errorCode: null,
+    subtitleTracks: [],
+  });
+  assert.equal(loads.length, 1);
+  assert.equal(loads[0]?.startAtSec, 230.16);
+
+  // 2. Reload transitions to loading (durationSec=0) and immediately dies with status="ended" before first frame
+  renderWith({
+    status: "loading",
+    positionSec: 0,
+    durationSec: 0,
+    videoWidth: 0,
+    videoHeight: 0,
+    firstFrameReady: false,
+    errorCode: null,
+    subtitleTracks: [],
+  });
+  renderWith({
+    status: "ended",
+    positionSec: 0,
+    durationSec: 0,
+    videoWidth: 0,
+    videoHeight: 0,
+    firstFrameReady: false,
+    errorCode: null,
+    subtitleTracks: [],
+  });
+  const state = renderWith({
+    status: "ended",
+    positionSec: 0,
+    durationSec: 0,
+    videoWidth: 0,
+    videoHeight: 0,
+    firstFrameReady: false,
+    errorCode: null,
+    subtitleTracks: [],
+  });
+  assert.ok(
+    state.sourceError != null,
+    "dead mid-playback reload must immediately surface SourceError",
+  );
+  assert.equal(state.sourceError.midPlayback, true);
+
+  // 3. Clicking Retry preserves subtitles and resumes at the mid-seek target 230.16s
+  state.retryCurrentSource();
+  assert.equal(loads.length, 2);
+  assert.equal(loads[1]?.preserveSubtitles, true);
+  assert.equal(loads[1]?.startAtSec, 230.16);
+
+  // 4. If that Retry also dies before first frame (durationSec=0, truncatedReloadTimesRef cleared),
+  //    it must still immediately surface midPlayback SourceError instead of stranding the player.
+  renderWith({
+    status: "loading",
+    positionSec: 0,
+    durationSec: 0,
+    videoWidth: 0,
+    videoHeight: 0,
+    firstFrameReady: false,
+    errorCode: null,
+    subtitleTracks: [],
+  });
+  renderWith({
+    status: "ended",
+    positionSec: 0,
+    durationSec: 0,
+    videoWidth: 0,
+    videoHeight: 0,
+    firstFrameReady: false,
+    errorCode: null,
+    subtitleTracks: [],
+  });
+  const afterDeadRetry = renderWith({
+    status: "ended",
+    positionSec: 0,
+    durationSec: 0,
+    videoWidth: 0,
+    videoHeight: 0,
+    firstFrameReady: false,
+    errorCode: null,
+    subtitleTracks: [],
+  });
+  assert.ok(
+    afterDeadRetry.sourceError != null,
+    "dead Retry before first frame must surface SourceError even after budget reset",
+  );
+  assert.equal(afterDeadRetry.sourceError.midPlayback, true);
+
+  hooks.unmount();
+});
+
+test("mpv preserves lastReloadSnapshot across embedded-only track-list and claims manual selection synchronously for restored and manually-off subtitles", async () => {
+  const h = mpvBridgeHarness();
+  try {
+    await h.bridge.load({ url: "http://example.test/movie.mkv", startAtSec: 0 });
+    h.emitEvent({ event: "file-loaded" });
+    h.emitEvent({
+      event: "property-change",
+      name: "track-list",
+      data: [
+        { id: 1, type: "audio", lang: "jpn", selected: true },
+        {
+          id: 2,
+          type: "sub",
+          lang: "chi",
+          title: "External ZH",
+          selected: true,
+          external: true,
+          "external-filename": "/tmp/zh.srt",
+        },
+      ],
+    });
+
+    // Reload #1 starts; mpv emits an embedded-only track-list BEFORE file-loaded / mpv_sub_add finishes
+    await h.bridge.load({
+      url: "http://example.test/movie.mkv",
+      startAtSec: 120,
+      preserveSubtitles: true,
+    });
+    h.emitEvent({
+      event: "property-change",
+      name: "track-list",
+      data: [{ id: 1, type: "audio", lang: "jpn", selected: true }],
+    });
+
+    // Reload #2 immediately triggers before external sub attached — must STILL preserve /tmp/zh.srt
+    await h.bridge.load({
+      url: "http://example.test/movie.mkv",
+      startAtSec: 120,
+      preserveSubtitles: true,
+    });
+    h.commands.length = 0;
+    h.emitEvent({ event: "file-loaded" });
+    // Synchronously right after file-loaded (before flushBridge), canAutoSelectSubtitle must already be false
+    assert.equal(
+      h.bridge.canAutoSelectSubtitle?.(),
+      false,
+      "restoreReloadSubtitles must claim manual selection synchronously before mpv_sub_add resolves",
+    );
+    await flushBridge();
+    assert.ok(
+      h.commands.some((c) => c.command === "mpv_sub_add" && c.args.url === "/tmp/zh.srt"),
+      "external subtitle must survive embedded-only track-list between rapid reloads",
+    );
+
+    // Manually turn subtitles OFF, then reload: must claim manual selection so autoload cannot turn them back ON
+    h.bridge.setSubtitleTrack(null, "manual");
+    await flushBridge();
+    await h.bridge.load({
+      url: "http://example.test/movie.mkv",
+      startAtSec: 130,
+      preserveSubtitles: true,
+    });
+    h.emitEvent({ event: "file-loaded" });
+    assert.equal(
+      h.bridge.canAutoSelectSubtitle?.(),
+      false,
+      "manually-off subtitle state must claim manual selection synchronously on reload",
+    );
+  } finally {
+    h.bridge.destroy();
+  }
 });

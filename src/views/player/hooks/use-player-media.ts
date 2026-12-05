@@ -61,6 +61,7 @@ export function usePlayerMedia(params: {
   castActiveRef: RefObject<boolean>;
   season: number | undefined;
   episode: number | undefined;
+  subReloadGen?: number;
 }) {
   const {
     src,
@@ -77,6 +78,7 @@ export function usePlayerMedia(params: {
     castActiveRef,
     season,
     episode,
+    subReloadGen = 0,
   } = params;
 
   useWebviewMemory(engine === "mpv");
@@ -162,6 +164,7 @@ export function usePlayerMedia(params: {
     engine,
     settings,
     authKey,
+    reloadGen: subReloadGen,
   });
 
   useTranslationAutoSelect({ bridgeRef, mediaUrl: src.url });

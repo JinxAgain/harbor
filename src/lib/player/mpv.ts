@@ -131,6 +131,25 @@ type ExternalSubtitleMetadata = {
   autoSynced?: boolean;
 };
 
+type ReloadSubtitleEntry = {
+  mpvUrl: string;
+  meta: ExternalSubtitleMetadata;
+  lang?: string;
+  title?: string;
+  selected: boolean;
+  secondary: boolean;
+};
+
+type ReloadSubtitleSnapshot = {
+  loadId: number;
+  externalTracks: ReloadSubtitleEntry[];
+  embeddedSelectedId: string | null;
+  embeddedSecondaryId: string | null;
+  subtitlesManuallyOff: boolean;
+  selectedAudioId: string | null;
+  subDelaySec: number;
+};
+
 export type MpvRect = PlayerEmbedRect;
 
 export type MpvOptions = {
@@ -348,6 +367,12 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
   const urlByExternalFilename = new Map<string, ExternalSubtitleMetadata>();
   const preparedSubtitleCleanups = new PreparedSubtitleCleanupRegistry();
   const clearPreparedSubtitles = () => preparedSubtitleCleanups.clearAll();
+  let lastRequestedSeek: { sec: number; at: number } | null = null;
+  let lastRequestedAudioId: string | null = null;
+  let pendingReloadSubtitles: ReloadSubtitleSnapshot | null = null;
+  let lastReloadSnapshot: { url: string; snapshot: ReloadSubtitleSnapshot } | null = null;
+  let restoringReloadLoadId: number | null = null;
+  let pendingReloadSecondaryUrl: string | null = null;
   let lastCachedEnd: number | null = null;
   let lastSeekableRanges: Array<{ start: number; end: number }> = [];
   let awaitingFileLoaded = false;
@@ -372,13 +397,105 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
     return 0;
   };
 
-  const addSeedSubtitles = async (subtitles: PlayerSource["subtitles"], expectedLoadId: number) => {
+  const restoreReloadSubtitles = async (snapshot: ReloadSubtitleSnapshot) => {
+    if (snapshot.loadId !== mediaLoadId || !hasActiveFile) return;
+    restoringReloadLoadId = snapshot.loadId;
+    try {
+      let secondaryUrl: string | null = null;
+      const hasExternalPrimary = snapshot.externalTracks.some((entry) => entry.selected);
+      // Claim manual subtitle selection synchronously before any await so useTrackAutoload
+      // cannot race during mpv_sub_add IPC calls and overwrite the restored choice or OFF state.
+      if (
+        snapshot.embeddedSelectedId != null ||
+        hasExternalPrimary ||
+        snapshot.subtitlesManuallyOff
+      ) {
+        mainSubtitleSelection.claim(mediaRevision, "manual");
+      }
+      if (snapshot.selectedAudioId != null && snapshot.loadId === mediaLoadId && hasActiveFile) {
+        await invoke("mpv_set_property", {
+          name: "aid",
+          value: Number(snapshot.selectedAudioId) || snapshot.selectedAudioId,
+        }).catch(() => {});
+      }
+      let attachedExternalPrimary = false;
+      for (const entry of snapshot.externalTracks) {
+        if (snapshot.loadId !== mediaLoadId || !hasActiveFile) return;
+        urlByExternalFilename.set(entry.mpvUrl, entry.meta);
+        if (entry.secondary) secondaryUrl = entry.mpvUrl;
+        try {
+          await invoke("mpv_sub_add", {
+            url: entry.mpvUrl,
+            lang: entry.lang ?? null,
+            title: entry.title ?? null,
+            select: entry.selected,
+          });
+          if (entry.selected) attachedExternalPrimary = true;
+        } catch (error) {
+          console.warn("[mpv] reload subtitle re-attach failed", error);
+        }
+      }
+      if (snapshot.loadId !== mediaLoadId || !hasActiveFile) return;
+      // Restore primary sid before secondary-sid so mpv_sub_add's "auto" flag
+      // neither turns subtitles ON when the user had them OFF nor collides with secondary-sid.
+      if (snapshot.embeddedSelectedId != null) {
+        confirmPrimarySubtitleVisibility(false);
+        await invoke("mpv_set_property", {
+          name: "sid",
+          value: Number(snapshot.embeddedSelectedId) || snapshot.embeddedSelectedId,
+        }).catch(() => {});
+      } else if (attachedExternalPrimary) {
+        confirmPrimarySubtitleVisibility(false);
+      } else {
+        confirmPrimarySubtitleVisibility(true);
+        await invoke("mpv_set_property", { name: "sid", value: "no" }).catch(() => {});
+      }
+      if (snapshot.loadId !== mediaLoadId || !hasActiveFile) return;
+      if (secondaryUrl) {
+        const existingSecondary = snap.subtitleTracks.find(
+          (t) => t.external && t.externalFilename?.replace(/\\/g, "/") === secondaryUrl,
+        );
+        if (existingSecondary) {
+          secondarySid = existingSecondary.id;
+          await invoke("mpv_set_property", {
+            name: "secondary-sid",
+            value: Number(existingSecondary.id) || existingSecondary.id,
+          }).catch(() => {});
+        } else {
+          pendingReloadSecondaryUrl = secondaryUrl;
+        }
+      } else if (snapshot.embeddedSecondaryId != null) {
+        secondarySid = snapshot.embeddedSecondaryId;
+        await invoke("mpv_set_property", {
+          name: "secondary-sid",
+          value: Number(snapshot.embeddedSecondaryId) || snapshot.embeddedSecondaryId,
+        }).catch(() => {});
+      }
+      if (snapshot.subDelaySec !== 0 && snapshot.loadId === mediaLoadId && hasActiveFile) {
+        await invoke("mpv_set_property", {
+          name: "sub-delay",
+          value: snapshot.subDelaySec,
+        }).catch(() => {});
+      }
+    } finally {
+      if (restoringReloadLoadId === snapshot.loadId) {
+        restoringReloadLoadId = null;
+      }
+    }
+  };
+
+  const addSeedSubtitles = async (
+    subtitles: PlayerSource["subtitles"],
+    expectedLoadId: number,
+    skipUrls?: ReadonlySet<string>,
+  ) => {
     const orderedSeeds = subtitles ?? [];
     const seedBatch = new PreparedSubtitleSeedBatch(orderedSeeds);
     const metadataBySeed = new Map<(typeof orderedSeeds)[number], ExternalSubtitleMetadata>();
     for (const subtitle of orderedSeeds) {
       if (expectedLoadId !== mediaLoadId) return;
       const originalUrl = subtitle.url;
+      if (skipUrls?.has(originalUrl)) continue;
       if (subtitle.trustedSource !== true && !isSafeProviderSubtitleUrl(originalUrl)) continue;
       let mpvUrl = originalUrl;
       let cleanup: (() => void) | null = null;
@@ -688,6 +805,12 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
     if (raw.event === "player-failure") {
       awaitingFileLoaded = false;
       hasActiveFile = false;
+      pendingReloadSubtitles = null;
+      lastReloadSnapshot = null;
+      restoringReloadLoadId = null;
+      pendingReloadSecondaryUrl = null;
+      lastRequestedSeek = null;
+      lastRequestedAudioId = null;
       const reason = String((raw as { reason?: unknown }).reason ?? "");
       snap = mpvFailureSnapshot(snap, reason);
       snap.buffering = false;
@@ -723,6 +846,14 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
       }
       if (name === "time-pos" && typeof data === "number") {
         snap.positionSec = data;
+        if (
+          hasActiveFile &&
+          !awaitingFileLoaded &&
+          lastRequestedSeek &&
+          Math.abs(data - lastRequestedSeek.sec) <= 2.0
+        ) {
+          lastRequestedSeek = null;
+        }
         if (lastSeekableRanges.length > 0 || lastCachedEnd != null) {
           snap.bufferedSec = computeBufferedSec(data);
         }
@@ -851,8 +982,38 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
           else if (type === "sub") subs.push(info);
         }
         snap.audioTracks = audio;
+        if (
+          lastRequestedAudioId != null &&
+          audio.some((t) => t.selected && t.id === lastRequestedAudioId)
+        ) {
+          lastRequestedAudioId = null;
+        }
         snap.subtitleTracks = subs;
+        // Do not wipe lastReloadSnapshot on the initial embedded-only track-list that
+        // arrives before restoreReloadSubtitles finishes attaching external tracks.
+        if (
+          lastReloadSnapshot &&
+          pendingReloadSubtitles == null &&
+          restoringReloadLoadId !== mediaLoadId &&
+          (lastReloadSnapshot.snapshot.externalTracks.length === 0 || subs.some((t) => t.external))
+        ) {
+          lastReloadSnapshot = null;
+        }
         confirmPrimarySubtitleVisibility(!subs.some((track) => track.selected));
+        if (pendingReloadSecondaryUrl && hasActiveFile) {
+          const match = subs.find(
+            (t) =>
+              t.external && t.externalFilename?.replace(/\\/g, "/") === pendingReloadSecondaryUrl,
+          );
+          if (match) {
+            pendingReloadSecondaryUrl = null;
+            secondarySid = match.id;
+            invoke("mpv_set_property", {
+              name: "secondary-sid",
+              value: Number(match.id) || match.id,
+            }).catch(() => {});
+          }
+        }
       }
       if (name === "sub-delay" && typeof data === "number") snap.subDelaySec = data;
       if (name === "audio-delay" && typeof data === "number") snap.audioDelaySec = data;
@@ -943,6 +1104,11 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
       snap.status = observedPaused === true ? "paused" : "playing";
       snap.errorCode = null;
       snap.errorMessage = null;
+      if (pendingReloadSubtitles && pendingReloadSubtitles.loadId === mediaLoadId) {
+        const toRestore = pendingReloadSubtitles;
+        pendingReloadSubtitles = null;
+        void restoreReloadSubtitles(toRestore);
+      }
       emit();
     } else if (raw.event === "playback-restart") {
       awaitingFileLoaded = false;
@@ -1027,6 +1193,133 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
       } else if (mpvStarted && currentIsLive != null && currentIsLive !== nextIsLive) {
         mpvStarted = false;
       }
+      const normalizedNextUrl = normalizeMediaPath(src.url);
+      const isSameUrl =
+        expectedMediaPath != null && normalizeMediaPath(expectedMediaPath) === normalizedNextUrl;
+      const shouldPreserveSubs = src.preserveSubtitles === true && isSameUrl;
+      if (!isSameUrl) {
+        lastReloadSnapshot = null;
+        lastRequestedAudioId = null;
+      }
+      restoringReloadLoadId = null;
+      pendingReloadSecondaryUrl = null;
+      if (shouldPreserveSubs) {
+        const externalTracks: ReloadSubtitleEntry[] = [];
+        for (const t of snap.subtitleTracks) {
+          if (!t.external || !t.externalFilename) continue;
+          const mpvUrl = t.externalFilename.replace(/\\/g, "/");
+          const existingMeta = urlByExternalFilename.get(mpvUrl);
+          const meta: ExternalSubtitleMetadata = existingMeta ?? {
+            url: t.url ?? t.originalUrl ?? mpvUrl,
+            lang: t.lang,
+            title: t.title,
+            originalUrl: t.originalUrl ?? t.url ?? mpvUrl,
+            downloadAuth: t.downloadAuth,
+            format: t.format,
+            release: t.release,
+            provider: t.provider,
+            providerDerived: t.providerDerived,
+            localTrusted: t.localTrusted,
+            fps: t.fps,
+            downloads: t.downloads,
+            author: t.author,
+            uploadedAt: t.uploadedAt,
+            rating: t.rating,
+            productionType: t.productionType,
+            releaseType: t.releaseType,
+            hearingImpaired: t.hearingImpaired,
+            forced: t.forced,
+            foreignOnly: t.foreignOnly,
+            machineTranslated: t.machineTranslated,
+            fromTrusted: t.fromTrusted,
+            providerMatch: t.providerMatch,
+            timingStatus: t.timingStatus,
+            timingMeasurementStatus: t.timingMeasurementStatus,
+            matchExplanation: t.matchExplanation,
+            prepared: t.prepared,
+            autoSelectionEligible: t.autoSelectionEligible,
+            matchScore: t.matchScore,
+            matchConfidence: t.matchConfidence,
+            matchReasons: t.matchReasons,
+            subId: t.subId,
+            autoSynced: t.autoSynced,
+          };
+          externalTracks.push({
+            mpvUrl,
+            meta,
+            lang: meta.lang ?? t.lang,
+            title: meta.title ?? t.title,
+            selected: t.selected === true,
+            secondary: t.secondary === true,
+          });
+        }
+        const embeddedSelectedId =
+          snap.subtitleTracks.find((t) => !t.external && t.selected)?.id ?? null;
+        const embeddedSecondaryId =
+          snap.subtitleTracks.find((t) => !t.external && t.secondary)?.id ?? null;
+        const subtitlesManuallyOff =
+          primarySubtitleOff && mainSubtitleSelection.currentOrigin(mediaRevision) === "manual";
+        const selectedAudioId =
+          lastRequestedAudioId ?? snap.audioTracks.find((t) => t.selected)?.id ?? null;
+        const subDelaySec = Number.isFinite(snap.subDelaySec) ? snap.subDelaySec : 0;
+        const prevSnap =
+          lastReloadSnapshot && lastReloadSnapshot.url === normalizedNextUrl
+            ? lastReloadSnapshot.snapshot
+            : null;
+        if (prevSnap && snap.subtitleTracks.length === 0 && snap.audioTracks.length === 0) {
+          pendingReloadSubtitles = {
+            ...prevSnap,
+            loadId: activeLoadId,
+            selectedAudioId: lastRequestedAudioId ?? prevSnap.selectedAudioId,
+          };
+          lastReloadSnapshot = { url: normalizedNextUrl, snapshot: pendingReloadSubtitles };
+        } else {
+          const carriedExternal =
+            externalTracks.length > 0 ? externalTracks : (prevSnap?.externalTracks ?? []);
+          const mergedEmbeddedSelectedId =
+            embeddedSelectedId ??
+            (externalTracks.length === 0 ? (prevSnap?.embeddedSelectedId ?? null) : null);
+          const mergedEmbeddedSecondaryId =
+            embeddedSecondaryId ??
+            (externalTracks.length === 0 ? (prevSnap?.embeddedSecondaryId ?? null) : null);
+          const mergedSubtitlesManuallyOff =
+            subtitlesManuallyOff ||
+            (externalTracks.length === 0 && (prevSnap?.subtitlesManuallyOff ?? false));
+          const mergedSubDelaySec = subDelaySec !== 0 ? subDelaySec : (prevSnap?.subDelaySec ?? 0);
+          const mergedAudioId = selectedAudioId ?? prevSnap?.selectedAudioId ?? null;
+          pendingReloadSubtitles =
+            carriedExternal.length > 0 ||
+            mergedEmbeddedSelectedId != null ||
+            mergedEmbeddedSecondaryId != null ||
+            mergedSubtitlesManuallyOff ||
+            mergedAudioId != null ||
+            mergedSubDelaySec !== 0
+              ? {
+                  loadId: activeLoadId,
+                  externalTracks: carriedExternal,
+                  embeddedSelectedId: mergedEmbeddedSelectedId,
+                  embeddedSecondaryId: mergedEmbeddedSecondaryId,
+                  subtitlesManuallyOff: mergedSubtitlesManuallyOff,
+                  selectedAudioId: mergedAudioId,
+                  subDelaySec: mergedSubDelaySec,
+                }
+              : null;
+          lastReloadSnapshot = pendingReloadSubtitles
+            ? { url: normalizedNextUrl, snapshot: pendingReloadSubtitles }
+            : null;
+        }
+      } else {
+        pendingReloadSubtitles = null;
+      }
+      const preserveExternalCleanups =
+        pendingReloadSubtitles != null && pendingReloadSubtitles.externalTracks.length > 0;
+      const preservedSubtitleUrls = new Set<string>();
+      for (const entry of pendingReloadSubtitles?.externalTracks ?? []) {
+        preservedSubtitleUrls.add(entry.mpvUrl);
+        if (entry.meta.url) preservedSubtitleUrls.add(entry.meta.url);
+        if (entry.meta.originalUrl) preservedSubtitleUrls.add(entry.meta.originalUrl);
+      }
+      lastRequestedSeek = null;
       expectedMediaPath = src.url;
       mediaRevision += 1;
       invalidateSubtitleSelections();
@@ -1115,13 +1408,17 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
             // load failures (e.g. HTTP 403/404) from the incoming loadfile request.
             suppressEndFileUntil = 0;
             await invoke("mpv_command", { cmd });
-            preparedSubtitleCleanups.clearBefore(activeLoadId);
+            if (preserveExternalCleanups) {
+              preparedSubtitleCleanups.promoteBefore(activeLoadId);
+            } else {
+              preparedSubtitleCleanups.clearBefore(activeLoadId);
+            }
             currentIsLive = nextIsLive;
             currentStartupProfile = nextStartupProfile;
             markPlaybackTrace(activeTraceId, "loadfile-accepted");
             await invoke("mpv_restore_media_surface");
             await ensureGeometryTracking(opts);
-            void addSeedSubtitles(src.subtitles, activeLoadId);
+            void addSeedSubtitles(src.subtitles, activeLoadId, preservedSubtitleUrls);
             window.dispatchEvent(new Event("harbor:mpv-refresh-geom"));
             return;
           } catch (err) {
@@ -1156,7 +1453,11 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
             separateCoverTaskbar: opts.separateCoverTaskbar ?? true,
           },
         });
-        preparedSubtitleCleanups.clearBefore(activeLoadId);
+        if (preserveExternalCleanups) {
+          preparedSubtitleCleanups.promoteBefore(activeLoadId);
+        } else {
+          preparedSubtitleCleanups.clearBefore(activeLoadId);
+        }
         markPlaybackTrace(activeTraceId, "loadfile-accepted");
         mpvStarted = true;
         resetSubStyleCache();
@@ -1164,7 +1465,7 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
         applyAudioFilters();
         currentIsLive = nextIsLive;
         currentStartupProfile = nextStartupProfile;
-        void addSeedSubtitles(src.subtitles, activeLoadId);
+        void addSeedSubtitles(src.subtitles, activeLoadId, preservedSubtitleUrls);
         if (opts.embed) {
           await invoke("mpv_set_property", { name: "sub-visibility", value: false }).catch(
             () => {},
@@ -1189,12 +1490,16 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
       invoke("mpv_set_property", { name: "pause", value: true }).catch(() => {});
     },
     seek(sec, precision: PlayerSeekPrecision = "exact") {
+      lastRequestedSeek = { sec, at: Date.now() };
       snap.subText = "";
       snap.subStartSec = 0;
       snap.secondarySubText = "";
       emit();
       const flags = precision === "keyframes" ? "absolute+keyframes" : "absolute+exact";
       invoke("mpv_command", { cmd: ["seek", sec, flags] }).catch(() => {});
+    },
+    getLastSeekTarget() {
+      return lastRequestedSeek;
     },
     frameStep(dir) {
       invoke("mpv_command", { cmd: [dir > 0 ? "frame-step" : "frame-back-step"] }).catch(() => {});
@@ -1222,6 +1527,7 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
       });
     },
     setAudioTrack(id) {
+      lastRequestedAudioId = id;
       invoke("mpv_set_property", { name: "aid", value: Number(id) || id }).catch(() => {});
     },
     canAutoSelectSubtitle: () => mainSubtitleSelection.canAutoSelect(mediaRevision),
@@ -1276,6 +1582,7 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
         });
     },
     setSecondarySubtitleTrack(id) {
+      pendingReloadSecondaryUrl = null;
       const requestMediaRevision = mediaRevision;
       const previousSecondarySid = secondarySid;
       const request = secondarySubtitleSelection.begin(
@@ -1664,6 +1971,12 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
     },
     destroy() {
       suppressEndFileUntil = 0;
+      pendingReloadSubtitles = null;
+      lastReloadSnapshot = null;
+      restoringReloadLoadId = null;
+      pendingReloadSecondaryUrl = null;
+      lastRequestedSeek = null;
+      lastRequestedAudioId = null;
       stopGeometryTracking?.();
       stopGeometryTracking = null;
       mediaRevision += 1;

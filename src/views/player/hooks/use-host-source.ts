@@ -21,6 +21,7 @@ export function useHostSource(params: {
   guestPickRef: RefObject<boolean>;
   guestControlRef?: RefObject<boolean>;
   publishState: (state: PartialSyncState) => void;
+  getEffectivePosition?: () => number;
 }): { hostSourceRef: RefObject<SourceDescriptor | null> } {
   const {
     inRoom,
@@ -35,6 +36,7 @@ export function useHostSource(params: {
     guestPickRef,
     guestControlRef,
     publishState,
+    getEffectivePosition,
   } = params;
 
   const [validDurationSec, setValidDurationSec] = useState(0);
@@ -66,18 +68,28 @@ export function useHostSource(params: {
   const hostSourceRef = useRef<SourceDescriptor | null>(null);
   hostSourceRef.current = descriptor;
 
+  const getEffectivePosRef = useRef(getEffectivePosition);
+  getEffectivePosRef.current = getEffectivePosition;
   const lastSeedRef = useRef<SourceDescriptor | null>(null);
   useEffect(() => {
     if (!inRoom || !isHost || hasStarted) {
       lastSeedRef.current = null;
       return;
     }
+    if (!resumeReady) return;
+    if (snap.status === "error" || snap.status === "ended" || snap.status === "idle") return;
     if (!descriptor) return;
     if (descriptorsEqual(lastSeedRef.current, descriptor)) return;
     lastSeedRef.current = descriptor;
-    const playbackPos = getPlaybackPosition();
+    const playbackPos = getEffectivePosRef.current
+      ? getEffectivePosRef.current()
+      : getPlaybackPosition();
     const rawPos =
-      resumeReady && playbackPos > 0.5 ? playbackPos : Math.max(0, resolvedStartSec ?? 0);
+      getEffectivePosRef.current != null
+        ? playbackPos
+        : resumeReady && playbackPos > 0.5
+          ? playbackPos
+          : Math.max(0, resolvedStartSec ?? 0);
     const safePos =
       snap.durationSec > 0 && rawPos >= Math.max(0, snap.durationSec - 20) ? 0 : rawPos;
     publishState({
@@ -106,6 +118,7 @@ export function useHostSource(params: {
     src.meta.name,
     src.meta.poster,
     src.episode,
+    snap.status,
     snap.durationSec,
     snap.rate,
   ]);

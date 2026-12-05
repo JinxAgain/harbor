@@ -276,6 +276,10 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
     onReattach: () => setPipDocked(false),
   });
   const inRoom = roomSnapshot.state === "joined" && roomSnapshot.participants.length >= 2;
+  const [subReloadGen, setSubReloadGen] = useState(0);
+  const handleSameUrlReload = useCallback((hadExternalSubs: boolean) => {
+    if (!hadExternalSubs) setSubReloadGen((g) => g + 1);
+  }, []);
   const { slowLoad, transcodedUrl, sourceError, clearSourceError, retryCurrentSource } =
     useAutoRetry({
       bridgeRef,
@@ -290,6 +294,7 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
       engineFailure: genuineFailure,
       isP2pEngine,
       engineStats,
+      onSameUrlReload: handleSameUrlReload,
     });
 
   useWakeReconnect({ bridgeRef, src, snap });
@@ -554,6 +559,7 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
     castActiveRef: cast.castActiveRef,
     season,
     episode,
+    subReloadGen,
   });
 
   const contentAdvisory = useContentAdvisory(
@@ -562,6 +568,7 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
     src.url,
     playing,
   );
+  const hostEffectivePosRef = useRef<(() => number) | null>(null);
   const { hostSourceRef } = useHostSource({
     inRoom,
     isHost,
@@ -575,6 +582,8 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
     guestPickRef,
     guestControlRef,
     publishState,
+    getEffectivePosition: () =>
+      hostEffectivePosRef.current ? hostEffectivePosRef.current() : getPlaybackPosition(),
   });
   const guestHostSource =
     inRoom && !isHost && hostSourceMatchesMedia(hostSource, src.meta.id, src.episode ?? null)
@@ -809,6 +818,7 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
     notifyHostSeek,
     notifyGuestPlayPause,
     notifyGuestSeek,
+    getHostEffectivePosition,
   } = useRoomSync({
     inRoom,
     isHost,
@@ -837,6 +847,7 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
     onSpeedFeedback: showSpeedFeedback,
     cast: cast.sync,
   });
+  hostEffectivePosRef.current = getHostEffectivePosition;
 
   const lobby = useLobbyGate({
     inRoom,
