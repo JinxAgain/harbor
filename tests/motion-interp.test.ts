@@ -14,10 +14,10 @@ test("no swapchain-depth without options", () => {
   assert.equal(depth(buildMotionInterpProps(false)), undefined);
 });
 
-test("embedded Windows D3D11 pins depth 1 when on and restores 3 when off", () => {
+test("embedded Windows D3D11 pins depth 1 when on and restores 2 when off", () => {
   const opts = { embedWindowsD3d11: true, userSwapchainDepth: false };
   assert.deepEqual(depth(buildMotionInterpProps(true, opts)), ["swapchain-depth", "1"]);
-  assert.deepEqual(depth(buildMotionInterpProps(false, opts)), ["swapchain-depth", "3"]);
+  assert.deepEqual(depth(buildMotionInterpProps(false, opts)), ["swapchain-depth", "2"]);
 });
 
 test("skipSwapchainDepth and restoreSwapchainDepth=false suppress redundant writes", () => {

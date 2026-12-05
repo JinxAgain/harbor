@@ -5,7 +5,7 @@ export interface MotionInterpOptions {
   userSwapchainDepth?: boolean;
   /** Skip writing swapchain-depth when already at the desired value (e.g. set pre-init). */
   skipSwapchainDepth?: boolean;
-  /** Only restore swapchain-depth=3 when turning off if Harbor previously lowered it. */
+  /** Only restore swapchain-depth=2 when turning off if Harbor previously lowered it. */
   restoreSwapchainDepth?: boolean;
 }
 
@@ -70,8 +70,8 @@ export function buildMotionInterpProps(
     (on || opts.restoreSwapchainDepth !== false)
   ) {
     // A deep DXGI flip queue on the embedded child HWND is drained in bursts by
-    // DWM, which breaks display-resample pacing. Depth 1 avoids it; 3 is mpv's default.
-    props.push(["swapchain-depth", on ? "1" : "3"]);
+    // DWM, which breaks display-resample pacing. Depth 1 avoids it; 2 is mpv's default.
+    props.push(["swapchain-depth", on ? "1" : "2"]);
   }
   return props;
 }

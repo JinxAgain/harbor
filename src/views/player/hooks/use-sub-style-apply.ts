@@ -79,7 +79,7 @@ export function useSubStyleApply(params: {
     settings.mpvExtraOptions,
   ]);
 
-  const managedDepthRef = useRef<"1" | "3" | null>(null);
+  const managedDepthRef = useRef<"1" | "2" | null>(null);
   useEffect(() => {
     managedDepthRef.current = motionInterpPreInitLine({
       isWindows: isWindowsDesktop(),
@@ -119,12 +119,12 @@ export function useSubStyleApply(params: {
       getExtraMpvOptionValue(settings.mpvExtraOptions, settings.mpvTweaks, "swapchain-depth") !==
       undefined;
     const wantMotion = settings.playerMotionInterp && !svpActive;
-    const wantDepth: "1" | "3" | null =
+    const wantDepth: "1" | "2" | null =
       embedWindowsD3d11 && !userSwapchainDepth
         ? wantMotion
           ? "1"
           : managedDepthRef.current === "1"
-            ? "3"
+            ? "2"
             : null
         : null;
     const skipSwapchainDepth = wantDepth === null || wantDepth === managedDepthRef.current;
