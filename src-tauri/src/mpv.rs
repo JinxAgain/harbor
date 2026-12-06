@@ -1352,8 +1352,10 @@ pub async fn mpv_start(
                 "30"
             },
         );
-        let is_local_file = source_kind(&args.url) == "local-file";
-        if full_dl || !is_local_file {
+        // Only spill the demuxer cache to disk when full-file download is
+        // requested (48GiB cap). Normal playback buffering respects the
+        // in-memory cap shown in settings and avoids disk I/O contention.
+        if full_dl {
             let _ = mpv.set_property("cache-on-disk", "yes");
         } else {
             let _ = mpv.set_property("cache-on-disk", "no");

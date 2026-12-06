@@ -94,16 +94,11 @@ test("Task 2: spawn_event_loop observes hdr-status without per-event synchronous
   );
 });
 
-test("Task 3: cache-on-disk is disabled for local files unless full_download requested", () => {
+test("Task 3: cache-on-disk is disabled unless full_download is requested", () => {
   assert.match(
     rustMpvSource,
-    /let is_local_file = source_kind\(&args\.url\) == "local-file";/,
-    "Must detect local file source kind",
-  );
-  assert.match(
-    rustMpvSource,
-    /if full_dl \|\| !is_local_file \{[\s\S]*?cache-on-disk", "yes"[\s\S]*?\} else \{[\s\S]*?cache-on-disk", "no"/,
-    "cache-on-disk must be 'no' for local files without full_download",
+    /if full_dl \{[\s\S]*?cache-on-disk", "yes"[\s\S]*?\} else \{[\s\S]*?cache-on-disk", "no"/,
+    "cache-on-disk must be 'no' unless full_download is enabled",
   );
 });
 
