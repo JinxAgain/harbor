@@ -169,6 +169,7 @@ export function parseStoredSettings(raw: string | null): Settings {
       seekBackStepSec: sanitizeSeekStep(legacySeekStep("back"), DEFAULT.seekBackStepSec),
       seekForwardStepSec: sanitizeSeekStep(legacySeekStep("forward"), DEFAULT.seekForwardStepSec),
       _d3d11LineFreeOffV1: true,
+      _animeHomeCwOnV1: true,
     } as Settings;
   }
   try {
@@ -206,6 +207,7 @@ export function parseStoredSettings(raw: string | null): Settings {
       _playbackSourcePreferenceV1?: boolean;
       _playbackSourcePreferenceV2?: boolean;
       _songIdGemini38V1?: boolean;
+      _animeHomeCwOnV1?: boolean;
     };
     if (!parsed._playbackSourcePreferenceV1) {
       parsed.playbackSourcePreference = parsed.localPlaybackMode === "local" ? "local" : "online";
@@ -444,6 +446,10 @@ export function parseStoredSettings(raw: string | null): Settings {
       delete legacy.manga;
       delete legacy.liveTv;
       parsed._navHideMigrateV1 = true;
+    }
+    if (!parsed._animeHomeCwOnV1) {
+      parsed.animeOnlyInAnimeRoom = false;
+      parsed._animeHomeCwOnV1 = true;
     }
     if (parsed.cwSources == null) {
       const ext = parsed.externalContinueWatching === true;

@@ -99,7 +99,10 @@ test("every CW rail excludes cloud anime items", () => {
 
 test("anime room sources local CW entries", () => {
   assert.match(anime, /const localAnimeCw = useMemo<LibraryItem\[\]>/);
-  assert.match(anime, /listLocalCw\(hideSharedCw\)\s*\.filter\(\(e\) => ANIME_CLOUD_ID\.test\(e\.id\) \|\| e\.isAnime\)/);
+  assert.match(
+    anime,
+    /listLocalCw\(hideSharedCw\)\s*\.filter\(\(e\) => ANIME_CLOUD_ID\.test\(e\.id\) \|\| e\.isAnime\)/,
+  );
   assert.match(anime, /\[\s*\.\.\.localAnimeCw,\s*\.\.\.\(hideSharedCw \? \[\] : libItems\.filter/);
 });
 
@@ -113,7 +116,7 @@ test("home and anime room absorb legacy cloud anime items into local CW", () => 
     );
   }
   const absorb = read("src/lib/anime-cw-absorb.ts");
-  assert.match(absorb, /if \(existing && existing\.t >= t\) continue;/);
+  assert.match(absorb, /if \(existing\.t > t\) continue;/);
   assert.match(absorb, /if \(i\.removed && !i\.temp\) continue;/);
 });
 
@@ -175,8 +178,9 @@ test("tracker sync cannot corrupt the wrong cour", () => {
 });
 
 test("home dedup prefers the twin that actually played most recently", () => {
-  assert.match(home, /lastWatchedOf\(i\) > lastWatchedOf\(held\)/);
-  assert.match(home, /byId\.delete\(held\._id\);/);
+  const dedup = readFileSync(new URL("../src/lib/cw-dedup.ts", import.meta.url), "utf8");
+  assert.match(home, /dedupeCwItems\(eligible, lastWatchedOf\)/);
+  assert.match(dedup, /idToIdx\.delete\(held\._id\);/);
   const fn = home.match(/const lastWatchedOf = \(i: LibraryItem\) => \{[\s\S]*?\};/)?.[0];
   assert.ok(fn, "lastWatchedOf must exist");
   assert.match(fn, /i\._mtime/);

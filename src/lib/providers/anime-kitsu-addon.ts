@@ -36,6 +36,7 @@ export type AnimeKitsuMeta = {
   releaseInfo?: string;
   imdbRating?: string;
   imdb_id?: string;
+  status?: string;
   videos: AnimeKitsuVideo[];
 };
 
@@ -51,12 +52,18 @@ type AddonMetaResponse = {
     releaseInfo?: string;
     imdbRating?: string;
     imdb_id?: string;
+    status?: string;
     videos?: AnimeKitsuVideo[];
   };
 };
 
 export async function animeKitsuMeta(metaId: string): Promise<AnimeKitsuMeta | null> {
-  if (!metaId.startsWith("kitsu:") && !metaId.startsWith("mal:") && !metaId.startsWith("anilist:") && !metaId.startsWith("anidb:")) {
+  if (
+    !metaId.startsWith("kitsu:") &&
+    !metaId.startsWith("mal:") &&
+    !metaId.startsWith("anilist:") &&
+    !metaId.startsWith("anidb:")
+  ) {
     return null;
   }
   const key = metaId;
@@ -95,6 +102,7 @@ export async function animeKitsuMeta(metaId: string): Promise<AnimeKitsuMeta | n
         releaseInfo: m.releaseInfo,
         imdbRating: m.imdbRating,
         imdb_id: m.imdb_id,
+        status: m.status,
         videos: m.videos ?? [],
       };
       lruSet(cache, key, { v: out, t: Date.now() }, CACHE_MAX);

@@ -4,6 +4,7 @@ import { anyProfileSharesStremioWith, useProfiles } from "@/lib/profiles";
 import { useSettings } from "@/lib/settings";
 import { listLocalCw, subscribeLocalCw } from "@/lib/local-cw";
 import { setExternalCwSources } from "@/lib/feed/external-cw";
+import { dedupeCwItems, reconcileCwItem } from "@/lib/cw-dedup";
 import { useExternalCw } from "@/lib/feed/external-cw";
 import {
   ANIME_CLOUD_ID,
@@ -58,64 +59,7 @@ export function localToLibraryItem(e: ReturnType<typeof listLocalCw>[number]): L
   };
 }
 
-export function reconcileCwItem(
-  existing: LibraryItem,
-  candidate: LibraryItem,
-  lastWatchedOf: (i: LibraryItem) => number,
-): LibraryItem {
-  const tExisting = lastWatchedOf(existing);
-  const tCandidate = lastWatchedOf(candidate);
-  const candidateIsExternal = candidate.external != null;
-  const existingIsExternal = existing.external != null;
-
-  if (candidateIsExternal !== existingIsExternal) {
-    const ext = candidateIsExternal ? candidate : existing;
-    const nonExt = candidateIsExternal ? existing : candidate;
-    const tExt = candidateIsExternal ? tCandidate : tExisting;
-    const tNonExt = candidateIsExternal ? tExisting : tCandidate;
-    const sameTarget =
-      nonExt.type === "movie" ||
-      (ext.state?.season === nonExt.state?.season &&
-        ext.state?.episode === nonExt.state?.episode);
-
-    // Echo window: if external scrobble timestamp is within 60s of non-external local pause
-    // on the same movie/episode, the local/non-external session wins.
-    if (sameTarget ? tExt <= tNonExt + 60_000 : tExt <= tNonExt) {
-      return nonExt;
-    }
-
-    // External genuinely newer on the same movie/episode: scale external progress onto nonExt's real duration
-    const nonExtDur = sameTarget ? (nonExt.state?.duration ?? 0) : 0;
-    if (nonExtDur > 0) {
-      const extDur = ext.state?.duration ?? 0;
-      const extOff = ext.state?.timeOffset ?? 0;
-      const ratio = extDur > 0 ? extOff / extDur : 0;
-      return {
-        ...nonExt,
-        state: {
-          ...nonExt.state,
-          duration: nonExtDur,
-          timeOffset: Math.round(ratio * nonExtDur),
-          flaggedWatched: ext.state?.flaggedWatched ?? 0,
-          lastWatched: ext.state?.lastWatched ?? nonExt.state?.lastWatched,
-          season: ext.state?.season ?? nonExt.state?.season,
-          episode: ext.state?.episode ?? nonExt.state?.episode,
-          video_id: ext.state?.video_id ?? nonExt.state?.video_id,
-        },
-        _mtime: ext._mtime ?? nonExt._mtime,
-      };
-    }
-    return ext;
-  }
-
-  if (
-    tCandidate > tExisting ||
-    (candidate.local && !existing.local && tCandidate >= tExisting)
-  ) {
-    return candidate;
-  }
-  return existing;
-}
+export { dedupeCwItems, reconcileCwItem };
 
 function episodeOf(i: LibraryItem): { season: number; episode: number } | null {
   const season = i.state?.season;
@@ -226,9 +170,7 @@ export function useContinueWatching(excludeId?: string, limit = 12): CwCard[] {
     return subscribeLibraryItemWrites((updated) => {
       setItems((prev) => {
         const idx = prev.findIndex((i) => i._id === updated._id);
-        return idx >= 0
-          ? prev.map((i, k) => (k === idx ? updated : i))
-          : [updated, ...prev];
+        return idx >= 0 ? prev.map((i, k) => (k === idx ? updated : i)) : [updated, ...prev];
       });
     });
   }, []);
@@ -261,29 +203,27 @@ export function useContinueWatching(excludeId?: string, limit = 12): CwCard[] {
       .map((i) => ({ i, k: cwSortKey(i) }))
       .sort(
         (a, b) =>
-          b.k - a.k ||
-          watchedAt(b.i) - watchedAt(a.i) ||
-          (b.i.local ? 1 : 0) - (a.i.local ? 1 : 0),
+          b.k - a.k || watchedAt(b.i) - watchedAt(a.i) || (b.i.local ? 1 : 0) - (a.i.local ? 1 : 0),
       )
       .map((e) => e.i);
-    const byId = new Map<string, LibraryItem>();
-    for (const i of merged) {
-      if (i._id === excludeId) continue;
-      const existing = byId.get(i._id);
-      if (existing) {
-        const winner = reconcileCwItem(existing, i, watchedAt);
-        if (winner !== existing) {
-          byId.set(i._id, winner);
-        }
-        continue;
-      }
-      byId.set(i._id, i);
-    }
+    const deduped = dedupeCwItems(
+      merged.filter((i) => i._id !== excludeId),
+      watchedAt,
+    );
     const out: CwCard[] = [];
-    for (const i of byId.values()) {
+    for (const i of deduped) {
       out.push(toCard(i));
       if (out.length >= limit) break;
     }
     return out;
-  }, [items, externalCw, localVersion, excludeId, limit, hideSharedCw, cwSources, activeProfile?.id]);
+  }, [
+    items,
+    externalCw,
+    localVersion,
+    excludeId,
+    limit,
+    hideSharedCw,
+    cwSources,
+    activeProfile?.id,
+  ]);
 }

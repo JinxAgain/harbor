@@ -41,6 +41,163 @@ import { listLocalCw } from "@/lib/local-cw";
 import { localToLibraryItem } from "@/lib/continue-watching";
 import { DEFAULT_WATCHED_THRESHOLD_PCT, isPlaybackFinished } from "@/lib/player/playback-finished";
 const ANIME_ID = /^(kitsu|mal|anilist|anidb):/;
+const ADVANCE_CACHE_KEY = "harbor.cw-advance-cache.v1";
+const ADVANCE_CACHE_TTL_MS = 7 * 864e5;
+const ADVANCE_CACHE_MAX = 200;
+
+type CachedAdvanceOutcome =
+  | { kind: "advanced"; sig: string; season: number; episode: number; video_id: string; at: number }
+  | { kind: "waiting"; sig: string; nextAirDate: string; at: number }
+  | { kind: "removed"; sig: string; at: number };
+
+type AdvanceCacheStore = Record<string, Record<string, CachedAdvanceOutcome>>;
+
+let advanceCacheRaw: string | null | undefined;
+let advanceCacheMemo: AdvanceCacheStore = {};
+
+function readAdvanceCache(): AdvanceCacheStore {
+  if (typeof localStorage === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(ADVANCE_CACHE_KEY);
+    if (raw === advanceCacheRaw) return advanceCacheMemo;
+    advanceCacheRaw = raw;
+    if (!raw) {
+      advanceCacheMemo = {};
+      return advanceCacheMemo;
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    advanceCacheMemo =
+      parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as AdvanceCacheStore)
+        : {};
+    return advanceCacheMemo;
+  } catch {
+    advanceCacheRaw = undefined;
+    advanceCacheMemo = {};
+    return {};
+  }
+}
+
+function writeAdvanceCache(store: AdvanceCacheStore): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    const now = Date.now();
+    const flat: Array<{ scope: string; id: string; entry: CachedAdvanceOutcome }> = [];
+    for (const [scope, map] of Object.entries(store)) {
+      if (!map || typeof map !== "object") continue;
+      for (const [id, entry] of Object.entries(map)) {
+        if (!entry || typeof entry.at !== "number") continue;
+        if (now - entry.at > ADVANCE_CACHE_TTL_MS) continue;
+        flat.push({ scope, id, entry });
+      }
+    }
+    flat.sort((a, b) => b.entry.at - a.entry.at);
+    const trimmed: AdvanceCacheStore = {};
+    for (const row of flat.slice(0, ADVANCE_CACHE_MAX)) {
+      let bucket = trimmed[row.scope];
+      if (!bucket) {
+        bucket = {};
+        trimmed[row.scope] = bucket;
+      }
+      bucket[row.id] = row.entry;
+    }
+    const serialized = JSON.stringify(trimmed);
+    localStorage.setItem(ADVANCE_CACHE_KEY, serialized);
+    advanceCacheRaw = serialized;
+    advanceCacheMemo = trimmed;
+  } catch {
+    /* ignore */
+  }
+}
+
+function shortHash(value: string): string {
+  let h = 5381;
+  for (let i = 0; i < value.length; i++) {
+    h = ((h << 5) + h + value.charCodeAt(i)) >>> 0;
+  }
+  return h.toString(36);
+}
+
+function simklScopeTag(session: { username?: string | null; accessToken?: string } | null): string {
+  if (!session) return "0";
+  if (session.username) return `u:${session.username}`;
+  if (session.accessToken) return `h:${shortHash(session.accessToken)}`;
+  return "1";
+}
+
+function itemAdvanceSig(i: LibraryItem): string {
+  const cur = currentEpisode(i);
+  if (!cur) return "";
+  const manual =
+    typeof manualWatchedState === "function"
+      ? (manualWatchedState(i._id, cur.season, cur.episode) ?? "")
+      : "";
+  return `${cur.season}:${cur.episode}:${i.state?.timeOffset ?? 0}:${i.state?.duration ?? 0}:${i.state?.flaggedWatched ?? 0}:${i.state?.lastWatched ?? ""}:${manual}`;
+}
+
+function applyCachedOutcomeForItem(
+  i: LibraryItem,
+  sig: string,
+  bucket: Record<string, CachedAdvanceOutcome> | undefined,
+  episodeHiding: boolean,
+  now: number,
+): LibraryItem | null {
+  const entry = bucket?.[i._id];
+  if (entry && sig && entry.sig === sig && now - entry.at <= ADVANCE_CACHE_TTL_MS) {
+    if (entry.kind === "removed") return null;
+    if (entry.kind === "advanced" && i.state) {
+      const targetSkipped =
+        (typeof manualWatchedState === "function" &&
+          manualWatchedState(i._id, entry.season, entry.episode) === true) ||
+        (episodeHiding &&
+          typeof isEpisodeHidden === "function" &&
+          isEpisodeHidden(i._id, entry.season, entry.episode));
+      if (!targetSkipped) {
+        const adv: LibraryItem = {
+          ...i,
+          state: {
+            ...i.state,
+            season: entry.season,
+            episode: entry.episode,
+            video_id: entry.video_id,
+            timeOffset: 0,
+            flaggedWatched: 0,
+          },
+          upNext: true,
+        };
+        return isCwDismissed(adv) ? null : adv;
+      }
+    }
+    if (entry.kind === "waiting") {
+      const airMs = Date.parse(entry.nextAirDate);
+      if (Number.isFinite(airMs) && airMs > now) {
+        const wait = {
+          ...i,
+          waitingForAir: true as const,
+          nextAirDate: entry.nextAirDate,
+        } as LibraryItem;
+        return isCwDismissed(wait) ? null : wait;
+      }
+    }
+  }
+  return isCwDismissed(i) ? null : i;
+}
+
+function applyStartupAdvanceCache(
+  items: LibraryItem[],
+  scope: string,
+  episodeHiding: boolean,
+): LibraryItem[] {
+  const bucket = readAdvanceCache()[scope];
+  if (!bucket) return items.filter((i) => !isCwDismissed(i));
+  const now = Date.now();
+  const out: LibraryItem[] = [];
+  for (const i of items) {
+    const resolved = applyCachedOutcomeForItem(i, itemAdvanceSig(i), bucket, episodeHiding, now);
+    if (resolved) out.push(resolved);
+  }
+  return out;
+}
 
 const EMPTY_TRAKT_WATCHED: Set<string> = new Set();
 const EMPTY_SIMKL_WATCHED: Map<string, Set<string>> = new Map();
@@ -95,21 +252,6 @@ export function shouldDropFinished(
     animeMode === "only" && midEpisode && finaleEp != null && effCur.episode < finaleEp.episode;
   if (freshMidResume || midEpisode) return false;
   return hideCaughtUp || !nextEp;
-}
-
-function nextEpAired(list: PlayEpisode[], nextEp: PlayEpisode, isAnime: boolean): boolean {
-  if (isNextAired(isAnime, nextEp.airDate)) return true;
-  if (!isAnime || nextEp.airDate) return false;
-  const now = Date.now();
-  let boundary = -1;
-  for (let k = 0; k < list.length; k++) {
-    const raw = list[k].airDate;
-    const t = raw ? Date.parse(raw) : NaN;
-    if (Number.isFinite(t) && t <= now) boundary = k;
-  }
-  if (boundary < 0) return false;
-  const idx = list.findIndex((e) => e.season === nextEp.season && e.episode === nextEp.episode);
-  return idx >= 0 && idx <= boundary;
 }
 
 function watchedPredicate(
@@ -201,12 +343,16 @@ export function useCwAdvance(
   const simklSession = useSyncExternalStore(subscribeSession, getSimklSession, getSimklSession);
   const simklEnabled = settings.cwSources.simkl;
   const profileId = activeProfile?.id ?? null;
+  const ownerScope = privacyOwner ? `priv:${privacyOwner}` : `shared:${profileId ?? "default"}`;
+  const simklTag = !privacyOwner && simklEnabled ? simklScopeTag(simklSession) : "0";
+  const cacheScope = `${ownerScope}|${simklTag}|${hideCaughtUp ? 1 : 0}|${animeCwEnd}|${watchedThreshold}|${episodeHiding ? 1 : 0}|${animeMode}`;
   const [resolvedOwner, setResolvedOwner] = useState({
     privacyOwner,
     profileId,
     simklSession,
     simklEnabled,
   });
+  const resolvedEvalRef = useRef<{ scope: string; sigs: Map<string, string> } | null>(null);
   const [advanced, setAdvanced] = useState<Map<string, LibraryItem>>(new Map());
   const [extra, setExtra] = useState<LibraryItem[]>([]);
   const [removed, setRemoved] = useState<Set<string>>(new Set());
@@ -435,7 +581,7 @@ export function useCwAdvance(
           },
           episodeHiding ? (s, e) => isEpisodeHidden(i._id, s, e) : undefined,
         );
-        if (nextEp && nextEpAired(list, nextEp, isAnime)) {
+        if (nextEp && isNextAired(isAnime, nextEp.airDate)) {
           const displaySeason = remappedMixed
             ? nextEp.season
             : origCur.season !== effCur.season
@@ -575,7 +721,52 @@ export function useCwAdvance(
         }
       }
       if (!cancelled) {
-        setResolvedOwner({ privacyOwner, profileId, simklSession, simklEnabled });
+        const store = readAdvanceCache();
+        const bucket = { ...store[cacheScope] };
+        const cacheNow = Date.now();
+        const evalSigs = new Map<string, string>();
+        for (const i of items) {
+          const sig = itemAdvanceSig(i);
+          evalSigs.set(i._id, sig);
+          if (!sig) {
+            delete bucket[i._id];
+            continue;
+          }
+          if (remove.has(i._id)) {
+            bucket[i._id] = { kind: "removed", sig, at: cacheNow };
+          } else if (next.has(i._id)) {
+            const adv = next.get(i._id)!;
+            const advRec = adv as Record<string, unknown>;
+            if (advRec.waitingForAir === true && typeof advRec.nextAirDate === "string") {
+              bucket[i._id] = {
+                kind: "waiting",
+                sig,
+                nextAirDate: advRec.nextAirDate,
+                at: cacheNow,
+              };
+            } else if (adv.state?.season && adv.state?.episode) {
+              bucket[i._id] = {
+                kind: "advanced",
+                sig,
+                season: adv.state.season,
+                episode: adv.state.episode,
+                video_id: adv.state.video_id ?? `${i._id}:${adv.state.season}:${adv.state.episode}`,
+                at: cacheNow,
+              };
+            }
+          } else {
+            delete bucket[i._id];
+          }
+        }
+        store[cacheScope] = bucket;
+        writeAdvanceCache(store);
+        resolvedEvalRef.current = { scope: cacheScope, sigs: evalSigs };
+        setResolvedOwner({
+          privacyOwner,
+          profileId,
+          simklSession,
+          simklEnabled,
+        });
         setAdvanced((prev) => (sameMap(prev, next) ? prev : next));
         setExtra((prev) => (sameList(prev, extraItems) ? prev : extraItems));
         setRemoved((prev) => (sameSet(prev, remove) ? prev : remove));
@@ -612,22 +803,48 @@ export function useCwAdvance(
     watchedThreshold,
   ]);
 
+  if (!enabled) return items.filter((i) => !isCwDismissed(i));
   if (
-    !enabled ||
     resolvedOwner.privacyOwner !== privacyOwner ||
     resolvedOwner.profileId !== profileId ||
     resolvedOwner.simklSession !== simklSession ||
     resolvedOwner.simklEnabled !== simklEnabled
-  )
-    return items.filter((i) => !isCwDismissed(i));
+  ) {
+    return applyStartupAdvanceCache(items, cacheScope, episodeHiding);
+  }
+  const evalState = resolvedEvalRef.current;
+  const injectedLive =
+    evalState === null && (advanced.size > 0 || extra.length > 0 || removed.size > 0);
+  const scopeMatches = evalState?.scope === cacheScope;
+  const cacheBucket = readAdvanceCache()[cacheScope];
+  const cacheNow = Date.now();
   // Dismissal targets the displayed up-next episode, which may differ from the
   // library entry. Filter stored display results immediately, without refetching.
-  const base = items
-    .map((i) => advanced.get(i._id) ?? i)
-    .filter((i) => !removed.has(i._id) && !isCwDismissed(i));
-  if (extra.length === 0) return base;
-  const keyOf = (i: LibraryItem) => `${i.type}|${franchiseDedupKey(i.name ?? "")}`;
-  const baseKeys = new Set(base.map(keyOf));
-  const dedupExtra = extra.filter((i) => !baseKeys.has(keyOf(i)) && !isCwDismissed(i));
+  const base: LibraryItem[] = [];
+  for (const i of items) {
+    const sig = itemAdvanceSig(i);
+    if (injectedLive || (scopeMatches && evalState!.sigs.get(i._id) === sig)) {
+      if (removed.has(i._id)) continue;
+      const resolved = advanced.get(i._id) ?? i;
+      if (!isCwDismissed(resolved)) base.push(resolved);
+    } else {
+      const cached = applyCachedOutcomeForItem(i, sig, cacheBucket, episodeHiding, cacheNow);
+      if (cached) base.push(cached);
+    }
+  }
+  if (extra.length === 0 || (!injectedLive && !scopeMatches)) return base;
+  const keyOf = (i: LibraryItem) => {
+    const nm = franchiseDedupKey(i.name ?? "");
+    return nm ? `${i.type}|${nm}` : `id|${i._id}`;
+  };
+  const seenKeys = new Set(base.map(keyOf));
+  const dedupExtra: LibraryItem[] = [];
+  for (const i of extra) {
+    if (isCwDismissed(i)) continue;
+    const k = keyOf(i);
+    if (seenKeys.has(k)) continue;
+    seenKeys.add(k);
+    dedupExtra.push(i);
+  }
   return dedupExtra.length === 0 ? base : base.concat(dedupExtra);
 }

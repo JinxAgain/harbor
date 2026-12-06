@@ -57,7 +57,7 @@ import {
   subscribeMovieWatched,
 } from "@/lib/movie-watched";
 import { tmdbImdbCached } from "@/lib/providers/tmdb";
-import { reconcileCwItem } from "@/lib/continue-watching";
+import { collectCrossIdDismissSiblings, dedupeCwItems } from "@/lib/cw-dedup";
 import {
   dismissManualWatched,
   manualWatchedLibraryItems,
@@ -69,7 +69,6 @@ import { reconcileRemoteWatched } from "@/lib/stremio-watched-pull";
 import { isCorruptAnimeEntry } from "@/lib/anime-cw-repair";
 import { absorbCloudAnimeCw } from "@/lib/anime-cw-absorb";
 import { franchiseRoot, franchiseRootSync } from "@/lib/providers/anime-franchise-root";
-import { franchiseDedupKey } from "@/lib/providers/jikan";
 import { resolveLocalPlayVersions } from "@/lib/local-library/playback";
 import {
   ANIME_CLOUD_ID,
@@ -723,39 +722,8 @@ export function Home({
           (b.i.local ? 1 : 0) - (a.i.local ? 1 : 0),
       )
       .map((e) => e.i);
-    const norm = (s: string) => franchiseDedupKey(s);
-    const byId = new Map<string, LibraryItem>();
-    const byName = new Map<string, LibraryItem>();
-    for (const i of eligible) {
-      const existing = byId.get(i._id);
-      if (existing) {
-        const winner = reconcileCwItem(existing, i, lastWatchedOf);
-        if (winner !== existing) {
-          const oldNm = norm(existing.name ?? "");
-          if (oldNm) byName.delete(`${existing.type}:${oldNm}`);
-          byId.set(i._id, winner);
-          const nm = norm(winner.name ?? "");
-          if (nm) byName.set(`${winner.type}:${nm}`, winner);
-        }
-        continue;
-      }
-      const nm = norm(i.name ?? "");
-      const key = `${i.type}:${nm}`;
-      if (nm) {
-        const held = byName.get(key);
-        if (held) {
-          const winner = reconcileCwItem(held, i, lastWatchedOf);
-          if (winner !== held || lastWatchedOf(i) > lastWatchedOf(held)) {
-            byId.delete(held._id);
-            byName.set(key, winner);
-            byId.set(winner._id, winner);
-          }
-          continue;
-        }
-        byName.set(key, i);
-      }
-      byId.set(i._id, i);
-    }
+    const deduped = dedupeCwItems(eligible, lastWatchedOf);
+    const byId = new Map<string, LibraryItem>(deduped.map((i) => [i._id, i]));
     const seenRoot = new Set<string>();
     for (const i of [...byId.values()].sort((a, b) => lastWatchedOf(b) - lastWatchedOf(a))) {
       const root = franchiseRootSync(i._id);
@@ -881,27 +849,20 @@ export function Home({
           candidateIds.add(`tmdb:${entry.type === "show" ? "tv" : "movie"}:${entry.tmdbId}`);
         }
       }
-      const dedupKey = item.name ? `${item.type}:${franchiseDedupKey(item.name)}` : null;
       const pool = [...itemsRef.current, ...externalCwRef.current, ...localCwItemsRef.current];
-      const matchingSiblings: LibraryItem[] = [];
-      for (const s of pool) {
-        if (s === item) continue;
-        const sKey = s.name ? `${s.type}:${franchiseDedupKey(s.name)}` : null;
-        if (candidateIds.has(s._id) || (dedupKey && sKey && dedupKey === sKey)) {
-          matchingSiblings.push(s);
-          candidateIds.add(s._id);
-          const sImdb = s._id.startsWith("tt") ? s._id : undefined;
-          const sLocal = resolveLocalPlayVersions(
-            { id: s._id, type: libraryMetaType(s.type), name: s.name },
-            ep ?? null,
-            sImdb,
-          );
-          for (const entry of sLocal) {
-            candidateIds.add(`local:${entry.id}`);
-            if (entry.imdbId) candidateIds.add(entry.imdbId);
-            if (entry.tmdbId != null) {
-              candidateIds.add(`tmdb:${entry.type === "show" ? "tv" : "movie"}:${entry.tmdbId}`);
-            }
+      const matchingSiblings = collectCrossIdDismissSiblings(item, pool, candidateIds);
+      for (const s of matchingSiblings) {
+        const sImdb = s._id.startsWith("tt") ? s._id : undefined;
+        const sLocal = resolveLocalPlayVersions(
+          { id: s._id, type: libraryMetaType(s.type), name: s.name },
+          ep ?? null,
+          sImdb,
+        );
+        for (const entry of sLocal) {
+          candidateIds.add(`local:${entry.id}`);
+          if (entry.imdbId) candidateIds.add(entry.imdbId);
+          if (entry.tmdbId != null) {
+            candidateIds.add(`tmdb:${entry.type === "show" ? "tv" : "movie"}:${entry.tmdbId}`);
           }
         }
       }

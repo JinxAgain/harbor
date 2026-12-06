@@ -18,10 +18,7 @@ const resumeStartSource = readFileSync(
   new URL("../src/lib/player/resume-start.ts", import.meta.url),
   "utf8",
 );
-const cwSource = readFileSync(
-  new URL("../src/lib/continue-watching.ts", import.meta.url),
-  "utf8",
-);
+const cwSource = readFileSync(new URL("../src/lib/continue-watching.ts", import.meta.url), "utf8");
 const stremioSyncSource = readFileSync(
   new URL("../src/views/player/hooks/use-stremio-sync.ts", import.meta.url),
   "utf8",
@@ -34,10 +31,7 @@ const mobileCwSource = readFileSync(
   new URL("../src/views/mobile/mobile-cw-row.tsx", import.meta.url),
   "utf8",
 );
-const animeCwSource = readFileSync(
-  new URL("../src/views/anime.tsx", import.meta.url),
-  "utf8",
-);
+const animeCwSource = readFileSync(new URL("../src/views/anime.tsx", import.meta.url), "utf8");
 const playbackSource = readFileSync(
   new URL("../src/lib/local-library/playback.ts", import.meta.url),
   "utf8",
@@ -54,18 +48,12 @@ const autosaveSource = readFileSync(
   new URL("../src/views/player/hooks/use-resume-autosave.ts", import.meta.url),
   "utf8",
 );
-const showsSource = readFileSync(
-  new URL("../src/views/shows.tsx", import.meta.url),
-  "utf8",
-);
+const showsSource = readFileSync(new URL("../src/views/shows.tsx", import.meta.url), "utf8");
 const playerExitSource = readFileSync(
   new URL("../src/views/player/hooks/use-player-exit.ts", import.meta.url),
   "utf8",
 );
-const cwDismissSource = readFileSync(
-  new URL("../src/lib/cw-dismiss.ts", import.meta.url),
-  "utf8",
-);
+const cwDismissSource = readFileSync(new URL("../src/lib/cw-dismiss.ts", import.meta.url), "utf8");
 
 test("localPlayerSrc and localEntryToMeta prioritize imdbId and fall back to tmdbId", () => {
   const itemWithBoth = {
@@ -123,30 +111,15 @@ test("localPlayerSrc and localEntryToMeta prioritize imdbId and fall back to tmd
 });
 
 test("continue-card calculates off and dur without fabricating ms * 1.2 and ignores upNext", () => {
-  assert.match(
-    continueCardSource,
-    /if \(item\.upNext === true\) return null;/,
-  );
-  assert.match(
-    continueCardSource,
-    /const dur =\s*realDur > 0\s*\?\s*realDur/,
-  );
-  assert.match(
-    continueCardSource,
-    /Math\.round\(effectiveResume\.pct \* realDur\)/,
-  );
+  assert.match(continueCardSource, /if \(item\.upNext === true\) return null;/);
+  assert.match(continueCardSource, /const dur =\s*realDur > 0\s*\?\s*realDur/);
+  assert.match(continueCardSource, /Math\.round\(effectiveResume\.pct \* realDur\)/);
   assert.doesNotMatch(continueCardSource, /effectiveResume\.ms \* 1\.2/);
 });
 
 test("continue-card and playback resolve local:<hash> and migrate to canonical ID", () => {
-  assert.match(
-    playbackSource,
-    /if \(id\.startsWith\("local:"\)\) localId = id\.slice\(6\);/,
-  );
-  assert.match(
-    playbackSource,
-    /if \(localId\) \{[\s\S]*?readLocalLibrary\(\)/,
-  );
+  assert.match(playbackSource, /if \(id\.startsWith\("local:"\)\) localId = id\.slice\(6\);/);
+  assert.match(playbackSource, /if \(localId\) \{[\s\S]*?readLocalLibrary\(\)/);
   assert.match(
     continueCardSource,
     /id: source\.meta\.id && !source\.meta\.id\.startsWith\("local:"\)\s*\?\s*source\.meta\.id\s*:\s*meta\.id/,
@@ -169,26 +142,14 @@ test("LocalCwRow retains canonical ID and passes reconciled resume offset", () =
 });
 
 test("home, mobile and anime deduplication use reconcileCwItem with recency replacement", () => {
-  assert.match(
-    homeSource,
-    /reconcileCwItem\(existing, i, lastWatchedOf\)/,
-  );
-  assert.match(
-    cwSource,
-    /reconcileCwItem\(existing, i, watchedAt\)/,
-  );
-  assert.match(
-    cwSource,
-    /export function reconcileCwItem\(/,
-  );
-  assert.match(
-    mobileCwSource,
-    /reconcileCwItem\(existing, i, lastWatchedOf\)/,
-  );
-  assert.match(
-    animeCwSource,
-    /reconcileCwItem\(existing, i, lastWatchedOf\)/,
-  );
+  const dedupSource = readFileSync(new URL("../src/lib/cw-dedup.ts", import.meta.url), "utf8");
+  assert.match(dedupSource, /export function reconcileCwItem\(/);
+  assert.match(dedupSource, /reconcileCwItem\(existing, i, lastWatchedOf\)/);
+  assert.match(homeSource, /dedupeCwItems\(eligible, lastWatchedOf\)/);
+  assert.match(cwSource, /dedupeCwItems\(/);
+  assert.match(cwSource, /export \{ dedupeCwItems, reconcileCwItem \}/);
+  assert.match(mobileCwSource, /dedupeCwItems\(merged, lastWatchedOf\)/);
+  assert.match(animeCwSource, /dedupeCwItems\(eligible, lastWatchedOf\)/);
   assert.doesNotMatch(homeSource, /if \(byId\.size >= 100\) break;/);
   assert.doesNotMatch(mobileCwSource, /if \(byId\.size >= limit\) break;/);
 });
@@ -201,14 +162,26 @@ test("resume-start inspects candidate IDs for local resume progress", () => {
 test("regression: simkl and trakt playback backfill never clobber first-party local saves or known durations", () => {
   // Simkl: checks localCwEntry and scales duration
   assert.match(simklPlaybackSource, /import \{ localCwEntry \} from "@\/lib\/local-cw"/);
-  assert.match(simklPlaybackSource, /const local = localCwEntry\(id, false\) \?\? localCwEntry\(id, true\)/);
-  assert.match(simklPlaybackSource, /isFirstParty\s*\?\s*remoteValid && remoteT > existing\.t \+ 60_000/);
+  assert.match(
+    simklPlaybackSource,
+    /const local = localCwEntry\(id, false\) \?\? localCwEntry\(id, true\)/,
+  );
+  assert.match(
+    simklPlaybackSource,
+    /isFirstParty\s*\?\s*remoteValid && remoteT > existing\.t \+ 60_000/,
+  );
 
   // Trakt: checks localCwEntry, uses saveResumeBatch with remoteT, and preserves first-party saves
   assert.match(traktPlaybackSource, /import \{ localCwEntry \} from "@\/lib\/local-cw"/);
-  assert.match(traktPlaybackSource, /const local = localCwEntry\(id, false\) \?\? localCwEntry\(id, true\)/);
+  assert.match(
+    traktPlaybackSource,
+    /const local = localCwEntry\(id, false\) \?\? localCwEntry\(id, true\)/,
+  );
   assert.match(traktPlaybackSource, /saveResumeBatch\(\[/);
-  assert.match(traktPlaybackSource, /isFirstParty\s*\?\s*remoteValid && remoteT > existing\.t \+ 60_000/);
+  assert.match(
+    traktPlaybackSource,
+    /isFirstParty\s*\?\s*remoteValid && remoteT > existing\.t \+ 60_000/,
+  );
 });
 
 test("regression: ContinueCard and LocalCwRow prioritize pct * dur over synthetic ms", () => {
@@ -220,10 +193,7 @@ test("regression: ContinueCard and LocalCwRow prioritize pct * dur over syntheti
     continueCardSource,
     /const hasRealOffset =\s*!item\.external \|\| \(effectiveResume && !effectiveResume\.source\) \|\| realDur > 0;/,
   );
-  assert.match(
-    continueCardSource,
-    /startPositionMs: startPos/,
-  );
+  assert.match(continueCardSource, /startPositionMs: startPos/);
   assert.match(
     cwRowSource,
     /effectiveResume\.source && localDur > 0 && effectiveResume\.pct != null\s*\?\s*Math\.round\(effectiveResume\.pct \* localDur\)/,
@@ -347,7 +317,7 @@ test("regression: shows and anime CW completeness with source gates", () => {
   assert.match(showsSource, /listLocalCw\(hideSharedCw\)/);
   assert.match(showsSource, /useExternalCw\(/);
   assert.match(showsSource, /settings\.cwSources\.library/);
-  assert.match(showsSource, /reconcileCwItem\(/);
+  assert.match(showsSource, /dedupeCwItems\(/);
 
   // Anime uses useExternalCw and gates
   assert.match(animeCwSource, /useExternalCw\(/);
@@ -428,9 +398,17 @@ test("regression: usePlayerExit saves resume before exit snapshot and includes d
   const snapIdx = playerExitSource.indexOf("await captureExitSnapshot()");
   assert.ok(saveIdx > 0 && snapIdx > 0, "saveResumeMs and captureExitSnapshot must exist");
   assert.ok(saveIdx < snapIdx, "saveResumeMs must be called before captureExitSnapshot");
-  assert.match(playerExitSource, /snap\?\.durationSec/, "closePlayer must depend on snap?.durationSec");
+  assert.match(
+    playerExitSource,
+    /snap\?\.durationSec/,
+    "closePlayer must depend on snap?.durationSec",
+  );
   assert.match(playerExitSource, /src\.imdbId\b/, "closePlayer must depend on src.imdbId");
-  assert.match(playerExitSource, /src\.imdbIdVerified\b/, "closePlayer must depend on src.imdbIdVerified");
+  assert.match(
+    playerExitSource,
+    /src\.imdbIdVerified\b/,
+    "closePlayer must depend on src.imdbIdVerified",
+  );
 });
 
 test("regression: useResumeAutosave clears localCw for both id and rid when movie completes", () => {
@@ -464,10 +442,11 @@ test("regression: finishing a movie after an earlier pause clears stale pause st
     "function",
     "movie-watched must export isMovieCompletedAfter",
   );
-  const { setMovieWatchedLocal, isMovieCompletedAfter } = movieWatchedMod as typeof movieWatchedMod & {
-    setMovieWatchedLocal: (id: string, watched: boolean, at?: number) => void;
-    isMovieCompletedAfter: (id: string, activityMs: number, altId?: string | null) => boolean;
-  };
+  const { setMovieWatchedLocal, isMovieCompletedAfter } =
+    movieWatchedMod as typeof movieWatchedMod & {
+      setMovieWatchedLocal: (id: string, watched: boolean, at?: number) => void;
+      isMovieCompletedAfter: (id: string, activityMs: number, altId?: string | null) => boolean;
+    };
 
   // Pause happened at t = 1_000_000 (30m left); movie finished at t = 2_800_000
   const pauseAt = 1_000_000;
@@ -524,4 +503,3 @@ test("regression: finishing a movie after an earlier pause clears stale pause st
   assert.match(traktPlaybackSource, /isMovieCompletedAfter/);
   assert.match(simklPlaybackSource, /isMovieCompletedAfter/);
 });
-

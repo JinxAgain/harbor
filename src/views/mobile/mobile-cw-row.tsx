@@ -9,7 +9,7 @@ import { anyProfileSharesStremioWith, useProfiles } from "@/lib/profiles";
 import { useHideAnime } from "@/lib/anime-hide";
 import { useHeroLogos } from "@/components/anime-hero/use-hero-logos";
 import { dismissCw, isCwDismissed, useCwDismissVersion } from "@/lib/cw-dismiss";
-import { reconcileCwItem } from "@/lib/continue-watching";
+import { collectCrossIdDismissSiblings, dedupeCwItems } from "@/lib/cw-dedup";
 import { clearLocalCw, listLocalCw, subscribeLocalCw, type LocalCwEntry } from "@/lib/local-cw";
 import {
   isMovieCompletedAfter,
@@ -19,7 +19,7 @@ import {
 import { tmdbImdbCached } from "@/lib/providers/tmdb";
 import { dismissManualWatched } from "@/lib/manual-watched";
 import { resolveLocalPlayVersions } from "@/lib/local-library/playback";
-import { useExternalCw } from "@/lib/feed/external-cw";
+import { listExternalCw, useExternalCw } from "@/lib/feed/external-cw";
 import { readSnapshot, useSnapshotVersion } from "@/lib/snapshots";
 import { useSettings } from "@/lib/settings";
 import { useT } from "@/lib/i18n";
@@ -162,7 +162,10 @@ export function useMobileCw(limit = 14): LibraryItem[] {
           !i._id.startsWith("iptv:") &&
           !isCwDismissed(i) &&
           isCwMember(i) &&
-          !(i.type === "movie" && isMovieCompletedAfter(i._id, lastWatchedOf(i), tmdbImdbCached(i._id))) &&
+          !(
+            i.type === "movie" &&
+            isMovieCompletedAfter(i._id, lastWatchedOf(i), tmdbImdbCached(i._id))
+          ) &&
           !(hideAnime && isAnimeCwItem(i)),
       )
       .map((i) => ({ i, k: cwSortKey(i) }))
@@ -173,20 +176,17 @@ export function useMobileCw(limit = 14): LibraryItem[] {
           (b.i.local ? 1 : 0) - (a.i.local ? 1 : 0),
       )
       .map((e) => e.i);
-    const byId = new Map<string, LibraryItem>();
-    for (const i of merged) {
-      const existing = byId.get(i._id);
-      if (existing) {
-        const winner = reconcileCwItem(existing, i, lastWatchedOf);
-        if (winner !== existing) {
-          byId.set(i._id, winner);
-        }
-        continue;
-      }
-      byId.set(i._id, i);
-    }
-    return [...byId.values()].slice(0, limit);
-  }, [items, externalCw, localVersion, dismissVersion, limit, hideAnime, hideSharedCw, activeProfile?.id]);
+    return dedupeCwItems(merged, lastWatchedOf).slice(0, limit);
+  }, [
+    items,
+    externalCw,
+    localVersion,
+    dismissVersion,
+    limit,
+    hideAnime,
+    hideSharedCw,
+    activeProfile?.id,
+  ]);
 }
 
 function toMeta(item: LibraryItem): Meta {
@@ -249,12 +249,45 @@ export function MobileCwRow({
                 candidateIds.add(`local:${entry.id}`);
                 if (entry.imdbId) candidateIds.add(entry.imdbId);
                 if (entry.tmdbId != null) {
-                  candidateIds.add(`tmdb:${entry.type === "show" ? "tv" : "movie"}:${entry.tmdbId}`);
+                  candidateIds.add(
+                    `tmdb:${entry.type === "show" ? "tv" : "movie"}:${entry.tmdbId}`,
+                  );
+                }
+              }
+              const siblingPool = [
+                ...cloudCache,
+                ...listExternalCw(),
+                ...listLocalCw(false).map(localToLibraryItem),
+                ...listLocalCw(true).map(localToLibraryItem),
+              ];
+              const matchingSiblings = collectCrossIdDismissSiblings(
+                item,
+                siblingPool,
+                candidateIds,
+              );
+              for (const s of matchingSiblings) {
+                const sImdb = s._id.startsWith("tt") ? s._id : undefined;
+                const sLocal = resolveLocalPlayVersions(
+                  { id: s._id, type: libraryMetaType(s.type), name: s.name },
+                  ep ?? null,
+                  sImdb,
+                );
+                for (const entry of sLocal) {
+                  candidateIds.add(`local:${entry.id}`);
+                  if (entry.imdbId) candidateIds.add(entry.imdbId);
+                  if (entry.tmdbId != null) {
+                    candidateIds.add(
+                      `tmdb:${entry.type === "show" ? "tv" : "movie"}:${entry.tmdbId}`,
+                    );
+                  }
                 }
               }
               for (const cid of candidateIds) clearLocalCw(cid);
+              for (const s of matchingSiblings) dismissCw(s, authKey);
               for (const cid of candidateIds) {
-                if (cid !== item._id) dismissCw({ ...item, _id: cid }, authKey);
+                if (cid !== item._id && !matchingSiblings.some((s) => s._id === cid)) {
+                  dismissCw({ ...item, _id: cid }, authKey);
+                }
               }
             }}
           />

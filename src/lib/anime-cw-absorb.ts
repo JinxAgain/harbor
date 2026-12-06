@@ -35,7 +35,11 @@ export function absorbCloudAnimeCw(items: LibraryItem[]): void {
     if (t <= 0 || Date.now() - t > ABSORB_RECENT_MS) continue;
     if (isCwDismissed(i)) continue;
     const existing = localCwEntry(i._id, false);
-    if (existing && existing.t >= t) continue;
+    if (existing) {
+      if (existing.t > t) continue;
+      if (existing.t === t && existing.source === "local") continue;
+      if (existing.t === t && existing.source === "library" && existing.isAnime === true) continue;
+    }
     const ep = episodeOf(i);
     saveLocalCw({
       id: i._id,
@@ -43,6 +47,8 @@ export function absorbCloudAnimeCw(items: LibraryItem[]): void {
       name: i.name,
       poster: i.poster,
       background: i.background,
+      isAnime: true,
+      source: "library",
       season: ep.season,
       episode: ep.episode,
       videoId: i.state?.video_id ?? undefined,

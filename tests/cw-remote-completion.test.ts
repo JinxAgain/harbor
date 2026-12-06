@@ -360,17 +360,26 @@ test("caught-up remote completion removes the stale pause but metadata failure p
   assert.equal((await failed.flush())[0].state.episode, 2);
 });
 
-test("future and unknown anime episodes are not presented as playable up next", async () => {
-  for (const airDate of ["2099-01-01", undefined]) {
-    const h = harness();
-    h.setRemote(progress([1], "mal:1"));
-    h.setEpisodes([
-      { season: 1, episode: 1, airDate: "2020-01-01" },
-      { season: 1, episode: 2, airDate },
-    ]);
-    h.render([item(1, iso(-3600000), "mal:1")], "", true);
-    assert.equal((await h.flush())[0]?.upNext, undefined);
-  }
+test("future anime episodes are not presented as playable up next while undated next episodes advance", async () => {
+  const futureH = harness();
+  futureH.setRemote(progress([1], "mal:1"));
+  futureH.setEpisodes([
+    { season: 1, episode: 1, airDate: "2020-01-01" },
+    { season: 1, episode: 2, airDate: "2099-01-01" },
+  ]);
+  futureH.render([item(1, iso(-3600000), "mal:1")], "", true);
+  assert.equal((await futureH.flush())[0]?.upNext, undefined);
+
+  const undatedH = harness();
+  undatedH.setRemote(progress([1], "mal:1"));
+  undatedH.setEpisodes([
+    { season: 1, episode: 1, airDate: "2020-01-01" },
+    { season: 1, episode: 2, airDate: undefined },
+  ]);
+  undatedH.render([item(1, iso(-3600000), "mal:1")], "", true);
+  const undatedOut = await undatedH.flush();
+  assert.equal(undatedOut[0]?.upNext, true);
+  assert.equal(undatedOut[0]?.state?.episode, 2);
 });
 
 test("a dismissed displayed episode stays hidden after advancement and resurfacing", async () => {

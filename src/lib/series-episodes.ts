@@ -23,7 +23,11 @@ import {
   resolveMeta,
 } from "./meta-resource";
 import { animeKitsuMeta } from "./providers/anime-kitsu-addon";
-import { externalToKitsu, kitsuToAnilist, resolveAnidbSeasonWindow } from "./providers/anime-mapping";
+import {
+  externalToKitsu,
+  kitsuToAnilist,
+  resolveAnidbSeasonWindow,
+} from "./providers/anime-mapping";
 import { kitsuEpisodes, parseKitsuId } from "./providers/kitsu";
 import { aniZipByAnilist, aniZipByKitsu, pickEpisodeTitle } from "./providers/anizip";
 import { fetchTvdbProxyImages, pickTvdbImage } from "./providers/tvdb-proxy";
@@ -129,7 +133,14 @@ async function getAnimeEpisodes(id: string): Promise<PlayEpisode[] | null> {
   if (eps.length === 0) return null;
 
   const distinctReleased = new Set(eps.map((e) => e.airDate).filter(Boolean));
-  const bogusAirdates = eps.length > 1 && distinctReleased.size <= 1;
+  const uniformReleased = eps.length > 1 && distinctReleased.size <= 1;
+  const singleDate = distinctReleased.size === 1 ? [...distinctReleased][0] : undefined;
+  const singleDateMs = singleDate ? Date.parse(singleDate) : NaN;
+  const finishedBatchDrop =
+    addonMeta?.status?.toLowerCase() === "finished" &&
+    Number.isFinite(singleDateMs) &&
+    singleDateMs <= Date.now();
+  const bogusAirdates = uniformReleased && !finishedBatchDrop;
   if (bogusAirdates) for (const ep of eps) ep.airDate = undefined;
 
   const seriesImdb = addonMeta?.imdb_id ?? eps.find((e) => e.imdbId)?.imdbId ?? undefined;
@@ -157,7 +168,7 @@ async function getAnimeEpisodes(id: string): Promise<PlayEpisode[] | null> {
         ep.absoluteNumber = m.absoluteEpisodeNumber;
       if (ep.tvdbEpisodeId == null && m.tvdbId) ep.tvdbEpisodeId = m.tvdbId;
       const air = m.airDateUtc ?? m.airDate;
-      if (air && (!ep.airDate || bogusAirdates)) ep.airDate = air;
+      if (air && (!ep.airDate || uniformReleased)) ep.airDate = air;
       if (!ep.overview && m.overview) ep.overview = m.overview;
       if (!ep.name) ep.name = pickEpisodeTitle(m) ?? undefined;
       if (!ep.still && m.image) ep.still = m.image;
@@ -359,10 +370,7 @@ async function overlayPreferredEpisodes(id: string, eps: PlayEpisode[]): Promise
     const v = byKey.get(`${ep.season}:${ep.episode}`);
     if (!v) continue;
     const name = pickLocalizedText(
-      [
-        { text: preferredVideoName(v), score: PREFERRED_TEXT_SCORE },
-        { text: ep.name ?? "" },
-      ],
+      [{ text: preferredVideoName(v), score: PREFERRED_TEXT_SCORE }, { text: ep.name ?? "" }],
       { forName: true, lang },
     );
     if (name) ep.name = name;
@@ -536,8 +544,7 @@ export function nextUnwatchedAfter(
   if (idx < 0) {
     idx = sorted.findIndex(
       (e) =>
-        (e.imdbSeason ?? e.season) === from.season &&
-        (e.imdbEpisode ?? e.episode) === from.episode,
+        (e.imdbSeason ?? e.season) === from.season && (e.imdbEpisode ?? e.episode) === from.episode,
     );
   }
   if (idx < 0) idx = 0;

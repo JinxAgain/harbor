@@ -104,7 +104,7 @@ import {
 } from "@/lib/stremio";
 import { resolveLocalPlayVersions } from "@/lib/local-library/playback";
 import { clearLocalCw, listLocalCw, localCwVersion, subscribeLocalCw } from "@/lib/local-cw";
-import { reconcileCwItem } from "@/lib/continue-watching";
+import { collectCrossIdDismissSiblings, dedupeCwItems } from "@/lib/cw-dedup";
 import {
   dismissManualWatched,
   manualWatchedLibraryItems,
@@ -485,30 +485,30 @@ export function AnimeView({ active = true }: { active?: boolean }) {
       const mt = typeof m === "number" ? m : Date.parse(String(m ?? ""));
       return Number.isFinite(mt) ? mt : 0;
     };
-    const seenRoot = new Set<string>();
-    const byId = new Map<string, LibraryItem>();
-    for (const i of [
+    const eligible = [
       ...localAnimeCw,
       ...(hideSharedCw ? [] : libItems.filter((i) => !ANIME_CLOUD_ID.test(i._id))),
       ...(hideSharedCw ? [] : trackerCw.filter((it) => !disabledSources.has(it.external ?? ""))),
-    ]) {
-      if (!isCwMember(i) || (!i.local && !isAnimeCwItem(i)) || isCwDismissed(i)) continue;
-      if (!i.local && !i.external && !settings.cwSources.library) continue;
-      if (disabledSources.size > 0 && cwMemberViaResume(i)) {
-        const src = resumeSourceForItem(i);
-        if (src && disabledSources.has(src)) continue;
-      }
-      const existing = byId.get(i._id);
-      if (existing) {
-        const winner = reconcileCwItem(existing, i, lastWatchedOf);
-        if (winner !== existing) {
-          byId.set(i._id, winner);
+    ]
+      .filter((i) => {
+        if (!isCwMember(i) || (!i.local && !isAnimeCwItem(i)) || isCwDismissed(i)) return false;
+        if (!i.local && !i.external && !settings.cwSources.library) return false;
+        if (disabledSources.size > 0 && cwMemberViaResume(i)) {
+          const src = resumeSourceForItem(i);
+          if (src && disabledSources.has(src)) return false;
         }
-        continue;
-      }
-      byId.set(i._id, i);
-    }
-    return [...byId.values()]
+        return true;
+      })
+      .map((i) => ({ i, k: cwSortKey(i) }))
+      .sort(
+        (a, b) =>
+          b.k - a.k ||
+          lastWatchedOf(b.i) - lastWatchedOf(a.i) ||
+          (b.i.local ? 1 : 0) - (a.i.local ? 1 : 0),
+      )
+      .map((e) => e.i);
+    const seenRoot = new Set<string>();
+    return dedupeCwItems(eligible, lastWatchedOf)
       .sort((a, b) => cwSortKey(b) - cwSortKey(a))
       .filter((i) => {
         const root = franchiseRootSync(i._id);
@@ -1088,9 +1088,35 @@ export function AnimeView({ active = true }: { active?: boolean }) {
                               );
                             }
                           }
+                          const siblingPool = [...localAnimeCw, ...libItems, ...trackerCw];
+                          const matchingSiblings = collectCrossIdDismissSiblings(
+                            it,
+                            siblingPool,
+                            candidateIds,
+                          );
+                          for (const s of matchingSiblings) {
+                            const sImdb = s._id.startsWith("tt") ? s._id : undefined;
+                            const sLocal = resolveLocalPlayVersions(
+                              { id: s._id, type: libraryMetaType(s.type), name: s.name },
+                              ep ?? null,
+                              sImdb,
+                            );
+                            for (const entry of sLocal) {
+                              candidateIds.add(`local:${entry.id}`);
+                              if (entry.imdbId) candidateIds.add(entry.imdbId);
+                              if (entry.tmdbId != null) {
+                                candidateIds.add(
+                                  `tmdb:${entry.type === "show" ? "tv" : "movie"}:${entry.tmdbId}`,
+                                );
+                              }
+                            }
+                          }
                           for (const cid of candidateIds) clearLocalCw(cid);
+                          for (const s of matchingSiblings) dismissCw(s, authKey);
                           for (const cid of candidateIds) {
-                            if (cid !== it._id) dismissCw({ ...it, _id: cid }, authKey);
+                            if (cid !== it._id && !matchingSiblings.some((s) => s._id === cid)) {
+                              dismissCw({ ...it, _id: cid }, authKey);
+                            }
                           }
                         }}
                       />

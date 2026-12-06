@@ -31,7 +31,8 @@ import {
 } from "@/lib/stremio";
 import { resolveLocalPlayVersions } from "@/lib/local-library/playback";
 import { listLocalCw, localCwVersion, subscribeLocalCw, clearLocalCw } from "@/lib/local-cw";
-import { localToLibraryItem, reconcileCwItem } from "@/lib/continue-watching";
+import { localToLibraryItem } from "@/lib/continue-watching";
+import { collectCrossIdDismissSiblings, dedupeCwItems } from "@/lib/cw-dedup";
 import { useExternalCw } from "@/lib/feed/external-cw";
 import {
   dismissManualWatched,
@@ -221,7 +222,9 @@ export function Shows({ active = true }: { active?: boolean }) {
           ...externalCw.filter((i) => !disabledSources.has(i.external ?? "")),
         ];
     const local = listLocalCw(hideSharedCw)
-      .filter((e) => (e.source === "library" ? settings.cwSources.library : settings.cwSources.local))
+      .filter((e) =>
+        e.source === "library" ? settings.cwSources.library : settings.cwSources.local,
+      )
       .map(localToLibraryItem);
 
     const lastWatchedOf = (i: LibraryItem) => {
@@ -233,33 +236,29 @@ export function Shows({ active = true }: { active?: boolean }) {
       return Number.isFinite(mt) ? mt : 0;
     };
 
-    const eligible = [...base, ...local].filter((i) => {
-      if (i.type !== "series") return false;
-      if (ANIME_CLOUD_ID.test(i._id)) return false;
-      if (isCwDismissed(i)) return false;
-      if (!isCwMember(i)) return false;
-      if ((settings.animeOnlyInAnimeRoom || settings.hideContent.anime) && isAnimeCwItem(i)) return false;
-      if (disabledSources.size > 0 && cwMemberViaResume(i)) {
-        const src = resumeSourceForItem(i);
-        if (src && disabledSources.has(src)) return false;
-      }
-      return true;
-    });
-
-    const byId = new Map<string, LibraryItem>();
-    for (const i of eligible) {
-      const existing = byId.get(i._id);
-      if (existing) {
-        const winner = reconcileCwItem(existing, i, lastWatchedOf);
-        if (winner !== existing) {
-          byId.set(i._id, winner);
+    const eligible = [...base, ...local]
+      .filter((i) => {
+        if (i.type !== "series") return false;
+        if (ANIME_CLOUD_ID.test(i._id)) return false;
+        if (isCwDismissed(i)) return false;
+        if (!isCwMember(i)) return false;
+        if (isAnimeCwItem(i)) return false;
+        if (disabledSources.size > 0 && cwMemberViaResume(i)) {
+          const src = resumeSourceForItem(i);
+          if (src && disabledSources.has(src)) return false;
         }
-        continue;
-      }
-      byId.set(i._id, i);
-    }
+        return true;
+      })
+      .map((i) => ({ i, k: cwSortKey(i) }))
+      .sort(
+        (a, b) =>
+          b.k - a.k ||
+          lastWatchedOf(b.i) - lastWatchedOf(a.i) ||
+          (b.i.local ? 1 : 0) - (a.i.local ? 1 : 0),
+      )
+      .map((e) => e.i);
 
-    return [...byId.values()]
+    return dedupeCwItems(eligible, lastWatchedOf)
       .map((i) => ({ i, k: cwSortKey(i) }))
       .sort((a, b) => b.k - a.k || lastWatchedOf(b.i) - lastWatchedOf(a.i))
       .map((e) => e.i)
@@ -271,18 +270,22 @@ export function Shows({ active = true }: { active?: boolean }) {
     hideSharedCw,
     localCwVer,
     settings.cwSources,
-    settings.animeOnlyInAnimeRoom,
-    settings.hideContent.anime,
     activeProfile?.id,
   ]);
 
   const manualWatchedVer = useSyncExternalStore(subscribeManualWatched, manualWatchedVersion);
   const resurfaceLibrary = useMemo(() => {
     const localSeries = listLocalCw(hideSharedCw)
-      .filter((e) => e.type === "series" && (e.source === "library" ? settings.cwSources.library : settings.cwSources.local))
+      .filter(
+        (e) =>
+          e.type === "series" &&
+          (e.source === "library" ? settings.cwSources.library : settings.cwSources.local),
+      )
       .map(localToLibraryItem);
     const base = [
-      ...(hideSharedCw || !settings.cwSources.library ? [] : items.filter((i) => !ANIME_CLOUD_ID.test(i._id))),
+      ...(hideSharedCw || !settings.cwSources.library
+        ? []
+        : items.filter((i) => !ANIME_CLOUD_ID.test(i._id))),
       ...localSeries,
     ];
     const manual = manualWatchedLibraryItems().filter((i) => !isAnimeCwItem(i));
@@ -441,17 +444,53 @@ export function Shows({ active = true }: { active?: boolean }) {
                       candidateIds.add(`local:${entry.id}`);
                       if (entry.imdbId) candidateIds.add(entry.imdbId);
                       if (entry.tmdbId != null) {
-                        candidateIds.add(`tmdb:${entry.type === "show" ? "tv" : "movie"}:${entry.tmdbId}`);
+                        candidateIds.add(
+                          `tmdb:${entry.type === "show" ? "tv" : "movie"}:${entry.tmdbId}`,
+                        );
+                      }
+                    }
+                    const siblingPool = [
+                      ...items,
+                      ...externalCw,
+                      ...listLocalCw(hideSharedCw).map(localToLibraryItem),
+                    ];
+                    const matchingSiblings = collectCrossIdDismissSiblings(
+                      item,
+                      siblingPool,
+                      candidateIds,
+                    );
+                    for (const s of matchingSiblings) {
+                      const sImdb = s._id.startsWith("tt") ? s._id : undefined;
+                      const sLocal = resolveLocalPlayVersions(
+                        { id: s._id, type: libraryMetaType(s.type), name: s.name },
+                        ep ?? null,
+                        sImdb,
+                      );
+                      for (const entry of sLocal) {
+                        candidateIds.add(`local:${entry.id}`);
+                        if (entry.imdbId) candidateIds.add(entry.imdbId);
+                        if (entry.tmdbId != null) {
+                          candidateIds.add(
+                            `tmdb:${entry.type === "show" ? "tv" : "movie"}:${entry.tmdbId}`,
+                          );
+                        }
                       }
                     }
                     for (const cid of candidateIds) clearLocalCw(cid);
+                    for (const s of matchingSiblings) dismissCw(s, authKey);
                     for (const cid of candidateIds) {
-                      if (cid !== item._id) dismissCw({ ...item, _id: cid }, authKey);
+                      if (cid !== item._id && !matchingSiblings.some((s) => s._id === cid)) {
+                        dismissCw({ ...item, _id: cid }, authKey);
+                      }
                     }
                     setItems((prev) =>
                       prev.map((i) =>
                         candidateIds.has(i._id) && i.state
-                          ? { ...i, state: { ...i.state, timeOffset: 0 }, _mtime: new Date().toISOString() }
+                          ? {
+                              ...i,
+                              state: { ...i.state, timeOffset: 0 },
+                              _mtime: new Date().toISOString(),
+                            }
                           : i,
                       ),
                     );

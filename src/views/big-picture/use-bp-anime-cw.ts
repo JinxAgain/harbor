@@ -17,7 +17,7 @@ import {
   subscribeManualWatched,
 } from "@/lib/manual-watched";
 import { useSettings } from "@/lib/settings";
-import { reconcileCwItem } from "@/lib/continue-watching";
+import { dedupeCwItems } from "@/lib/cw-dedup";
 import {
   ANIME_CLOUD_ID,
   cwSortKey,
@@ -44,9 +44,12 @@ export type BpAnimeCwBase = {
   ready: boolean;
 };
 
-function localItems(privateOnly: boolean, sources: { library: boolean; local: boolean }): LibraryItem[] {
+function localItems(
+  privateOnly: boolean,
+  sources: { library: boolean; local: boolean },
+): LibraryItem[] {
   return listLocalCw(privateOnly)
-    .filter((e) => e.source === "library" ? sources.library : sources.local)
+    .filter((e) => (e.source === "library" ? sources.library : sources.local))
     .filter((e) => ANIME_CLOUD_ID.test(e.id) || e.isAnime)
     .map((e) => ({
       _id: e.id,
@@ -161,20 +164,8 @@ export function useBpAnimeCwBase(): BpAnimeCwBase {
       if (isCwDismissed(i)) return false;
       return true;
     });
-    const byId = new Map<string, LibraryItem>();
-    for (const i of eligible) {
-      const existing = byId.get(i._id);
-      if (existing) {
-        const winner = reconcileCwItem(existing, i, lastWatchedOf);
-        if (winner !== existing) {
-          byId.set(i._id, winner);
-        }
-        continue;
-      }
-      byId.set(i._id, i);
-    }
     const seenRoot = new Set<string>();
-    return [...byId.values()]
+    return dedupeCwItems(eligible, lastWatchedOf)
       .sort((a, b) => cwSortKey(b) - cwSortKey(a) || lastWatchedOf(b) - lastWatchedOf(a))
       .filter((i) => {
         const root = franchiseRootSync(i._id);
@@ -213,10 +204,7 @@ export function useBpAnimeCwBase(): BpAnimeCwBase {
 
   const resurfaceLibrary = useMemo(() => {
     void manualWatchedVer;
-    const base = [
-      ...(hideSharedCw || !cwSources.library ? [] : libItems),
-      ...localAnimeCw,
-    ];
+    const base = [...(hideSharedCw || !cwSources.library ? [] : libItems), ...localAnimeCw];
     const manual = manualWatchedLibraryItems().filter(isAnimeCwItem);
     if (manual.length === 0) return base;
     const memberIds = new Set(base.filter(isCwMember).map((i) => i._id));

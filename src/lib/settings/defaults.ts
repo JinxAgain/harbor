@@ -465,7 +465,7 @@ export const DEFAULT: Settings = {
   librarySort: "recent",
   preferCustomMetaAddon: false,
   cinemetaEnabled: true,
-  animeOnlyInAnimeRoom: true,
+  animeOnlyInAnimeRoom: false,
   animeCwEnd: "hide",
   cwAdvanceNext: true,
   cwHideCaughtUp: true,
