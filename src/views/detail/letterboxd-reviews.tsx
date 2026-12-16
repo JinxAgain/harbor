@@ -1,13 +1,17 @@
-import { Component, useCallback, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
+import {
+  Component,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ErrorInfo,
+  type ReactNode,
+} from "react";
 import { ExternalLink, Heart, Loader2, MessageCircle, RefreshCw, Users } from "lucide-react";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import type { Meta } from "@/lib/cinemeta";
 import { useLetterboxd } from "@/lib/stremboxd/provider";
-import {
-  fetchLetterboxdFriendsReviews,
-  fetchLetterboxdReviewsDirect,
-  type LetterboxdReview,
-} from "@/lib/stremboxd/client";
+import { fetchLetterboxdReviewsDirect, type LetterboxdReview } from "@/lib/stremboxd/client";
 import { openUrl } from "@/lib/window";
 import { useT } from "@/lib/i18n";
 import { useSettings } from "@/lib/settings";
@@ -40,19 +44,25 @@ function LetterboxdReviewsInner({ meta, imdbId }: { meta: Meta; imdbId: string |
   const t = useT();
   const lb = useLetterboxd();
   const [reviews, setReviews] = useState<LetterboxdReview[]>([]);
-  const [friendsReviews, setFriendsReviews] = useState<LetterboxdReview[]>([]);
   const [loading, setLoading] = useState(false);
-  const [loadingFriends, setLoadingFriends] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
   const [filmSlug, setFilmSlug] = useState<string | null>(null);
   const [tried, setTried] = useState(false);
   const [showAll, setShowAll] = useState(false); // "Load more" toggle
   const { settings } = useSettings();
   const [blurred, setBlurred] = useState(true);
+  const reqIdRef = useRef(0);
 
   const effectiveImdbId = imdbId ?? (meta.id.startsWith("tt") ? meta.id : null);
 
+  useEffect(() => {
+    setFilmSlug(null);
+    setFilter("all");
+    setBlurred(true);
+  }, [effectiveImdbId]);
+
   const fetchReviews = useCallback(async () => {
+    const reqId = ++reqIdRef.current;
     if (!effectiveImdbId) {
       setTried(true);
       return;
@@ -61,33 +71,25 @@ function LetterboxdReviewsInner({ meta, imdbId }: { meta: Meta; imdbId: string |
     setReviews([]);
     setShowAll(false);
     try {
-      const result = await fetchLetterboxdReviewsDirect(effectiveImdbId);
+      const result = await fetchLetterboxdReviewsDirect(effectiveImdbId, {
+        configSegment: lb.configSegment || undefined,
+        userToken: lb.session?.userToken,
+      });
+      if (reqId !== reqIdRef.current) return;
       setReviews(result.reviews);
-      if (result.reviews[0]?.url) {
-        const m = result.reviews[0].url.match(/letterboxd\.com\/film\/([^/]+)/);
-        if (m) setFilmSlug(m[1]!);
-      }
+      const matchedFromUrl =
+        result.reviews[0]?.url?.match(/letterboxd\.com\/film\/([^/]+)/)?.[1] ?? null;
+      setFilmSlug(result.slug ?? matchedFromUrl);
     } catch (e) {
+      if (reqId !== reqIdRef.current) return;
       console.error("[Letterboxd Reviews] fetch error:", e);
     } finally {
-      setLoading(false);
-      setTried(true);
-    }
-
-    // Also fetch friends reviews in parallel (if full mode connected)
-    if (lb.isFullConnected && lb.username) {
-      setLoadingFriends(true);
-      setFriendsReviews([]);
-      try {
-        const friends = await fetchLetterboxdFriendsReviews(lb.username, effectiveImdbId);
-        setFriendsReviews(friends);
-      } catch (e) {
-        console.error("[Letterboxd Reviews] friends fetch error:", e);
-      } finally {
-        setLoadingFriends(false);
+      if (reqId === reqIdRef.current) {
+        setLoading(false);
+        setTried(true);
       }
     }
-  }, [effectiveImdbId, lb.isFullConnected, lb.username]);
+  }, [effectiveImdbId, lb.configSegment, lb.session?.userToken]);
 
   useEffect(() => {
     fetchReviews();
@@ -122,7 +124,11 @@ function LetterboxdReviewsInner({ meta, imdbId }: { meta: Meta; imdbId: string |
 
   // Fallback if nothing loaded
   if (tried && reviews.length === 0 && !loading) {
-    const filmUrl = effectiveImdbId ? `https://letterboxd.com/imdb/${effectiveImdbId}/reviews/` : null;
+    const filmUrl = filmSlug
+      ? `https://letterboxd.com/film/${filmSlug}/reviews/`
+      : effectiveImdbId
+        ? `https://letterboxd.com/imdb/${effectiveImdbId}/reviews/`
+        : null;
     return (
       <section>
         <div className="mb-5 flex items-center gap-2">
@@ -145,15 +151,18 @@ function LetterboxdReviewsInner({ meta, imdbId }: { meta: Meta; imdbId: string |
     );
   }
 
-  // Friends = use friends reviews (from /{username}/friends/film/{slug}/reviews/)
-  const filtered = filter === "friends" ? friendsReviews : reviews;
-
   // Show first 5 by default, "Load more" reveals the rest
   const VISIBLE_COUNT = 5;
-  const visible = showAll ? filtered : filtered.slice(0, VISIBLE_COUNT);
-  const hiddenCount = filtered.length - visible.length;
+  const visible = showAll ? reviews : reviews.slice(0, VISIBLE_COUNT);
+  const hiddenCount = reviews.length - visible.length;
 
   const reviewsUrl = filmSlug ? `https://letterboxd.com/film/${filmSlug}/reviews/` : null;
+  const friendsReviewsUrl =
+    filmSlug && lb.username
+      ? `https://letterboxd.com/${encodeURIComponent(lb.username)}/friends/film/${filmSlug}/reviews/`
+      : effectiveImdbId
+        ? `https://letterboxd.com/imdb/${effectiveImdbId}/reviews/`
+        : null;
 
   return (
     <section>
@@ -170,7 +179,10 @@ function LetterboxdReviewsInner({ meta, imdbId }: { meta: Meta; imdbId: string |
           <div className="flex items-center gap-1 rounded-lg bg-canvas p-0.5">
             <FilterBtn
               active={filter === "all"}
-              onClick={() => { setFilter("all"); setShowAll(false); }}
+              onClick={() => {
+                setFilter("all");
+                setShowAll(false);
+              }}
               icon={<MessageCircle size={12} />}
               label={t("All")}
               count={reviews.length}
@@ -178,10 +190,12 @@ function LetterboxdReviewsInner({ meta, imdbId }: { meta: Meta; imdbId: string |
             {lb.isFullConnected && lb.username && (
               <FilterBtn
                 active={filter === "friends"}
-                onClick={() => { setFilter("friends"); setShowAll(false); }}
+                onClick={() => {
+                  setFilter("friends");
+                  setShowAll(false);
+                }}
                 icon={<Users size={12} />}
                 label={t("Friends")}
-                count={loadingFriends ? undefined : friendsReviews.length}
               />
             )}
           </div>
@@ -210,93 +224,122 @@ function LetterboxdReviewsInner({ meta, imdbId }: { meta: Meta; imdbId: string |
         </div>
       </div>
 
-      {filtered.length === 0 && !loading && (
-        <p className="text-[14px] text-ink-muted py-4">
-          {filter === "friends"
-            ? loadingFriends
-              ? t("Loading friends' reviews…")
-              : t("No reviews from your friends for this film.")
-            : t("No reviews yet.")}
-        </p>
-      )}
-
-      {visible.length > 0 && (
-        <div className={`relative rounded-xl ${settings.blurComments && blurred ? "overflow-hidden" : ""}`}>
-          {settings.blurComments && blurred && (
-            <div className="absolute inset-0 z-10 flex flex-col items-center gap-3 pt-16 backdrop-blur-sm"
-              style={{
-                background: "linear-gradient(to bottom, color-mix(in srgb, var(--color-canvas) 5%, transparent) 0%, color-mix(in srgb, var(--color-canvas) 78%, transparent) 40%, color-mix(in srgb, var(--color-canvas) 95%, transparent) 100%)",
-              }}
-            >
-              <button
-                onClick={() => setBlurred(false)}
-                className="rounded-xl bg-ink px-5 py-2.5 text-[13px] font-semibold text-canvas shadow-lg transition-transform hover:scale-[1.03] active:scale-[0.97]"
-              >
-                {t("Reveal reviews")}
-              </button>
-              <span className="text-[11px] text-ink-muted/60">{t("Reviews are hidden")}</span>
-            </div>
-          )}
-
-          <div className="flex flex-col gap-3">
-            {visible.map((review, i) => (
-            <div key={`${review.author}-${i}`} className="flex gap-3 rounded-xl bg-elevated p-4 ring-1 ring-edge">
-              <div className="shrink-0">
-                {review.avatar ? (
-                  <img
-                    src={review.avatar}
-                    alt={review.author}
-                    className="h-9 w-9 rounded-full object-cover"
-                    loading="lazy"
-                    referrerPolicy="no-referrer"
-                  />
-                ) : (
-                  <div className="flex h-9 w-9 items-center justify-center rounded-full bg-ink-muted/20 text-[14px] font-semibold text-ink-muted">
-                    {review.author.charAt(0).toUpperCase()}
-                  </div>
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => review.authorUrl && openUrl(review.authorUrl)}
-                    className="text-[13px] font-semibold text-ink transition-colors hover:text-amber-300"
-                  >
-                    {review.author || t("Anonymous")}
-                  </button>
-                  {review.rating && (
-                    <span className="text-[14px] leading-none text-amber-300">{review.rating}</span>
-                  )}
-                  {review.lang && review.lang !== "en" && (
-                    <span className="rounded-full bg-edge-soft/40 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-ink-subtle">
-                      {review.lang}
-                    </span>
-                  )}
-                  {review.date && (
-                    <span className="ms-auto text-[11px] text-ink-subtle">
-                      {new Date(review.date).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}
-                    </span>
-                  )}
-                </div>
-                <p className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-ink-muted" dir="auto">
-                  {review.text}
-                </p>
-              </div>
-            </div>
-          ))}
-
-          {/* Load more button */}
-          {hiddenCount > 0 && (
+      {filter === "friends" ? (
+        <div className="rounded-xl border border-edge-soft bg-elevated/40 p-5 text-center">
+          <p className="text-[14px] text-ink-muted">
+            {t("Letterboxd requires opening friends' reviews in your browser.")}
+          </p>
+          {friendsReviewsUrl && (
             <button
-              onClick={() => setShowAll(true)}
-              className="mt-1 flex h-10 items-center justify-center gap-2 rounded-xl bg-white/[0.06] text-[13px] font-semibold text-ink-muted transition-colors hover:bg-white/[0.10] hover:text-ink"
+              onClick={() => openUrl(friendsReviewsUrl)}
+              className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-ink px-4 py-2 text-[13px] font-semibold text-canvas transition-transform hover:scale-[1.02]"
             >
-              <Heart size={14} />
-              {t("Show {n} more reviews", { n: hiddenCount })}
+              {t("View friends' reviews on Letterboxd")}
+              <ExternalLink size={12} strokeWidth={2.2} />
             </button>
           )}
         </div>
-        </div>
+      ) : (
+        <>
+          {reviews.length === 0 && !loading && (
+            <p className="text-[14px] text-ink-muted py-4">{t("No reviews yet.")}</p>
+          )}
+
+          {visible.length > 0 && (
+            <div
+              className={`relative rounded-xl ${settings.blurComments && blurred ? "overflow-hidden" : ""}`}
+            >
+              {settings.blurComments && blurred && (
+                <div
+                  className="absolute inset-0 z-10 flex flex-col items-center gap-3 pt-16 backdrop-blur-sm"
+                  style={{
+                    background:
+                      "linear-gradient(to bottom, color-mix(in srgb, var(--color-canvas) 5%, transparent) 0%, color-mix(in srgb, var(--color-canvas) 78%, transparent) 40%, color-mix(in srgb, var(--color-canvas) 95%, transparent) 100%)",
+                  }}
+                >
+                  <button
+                    onClick={() => setBlurred(false)}
+                    className="rounded-xl bg-ink px-5 py-2.5 text-[13px] font-semibold text-canvas shadow-lg transition-transform hover:scale-[1.03] active:scale-[0.97]"
+                  >
+                    {t("Reveal reviews")}
+                  </button>
+                  <span className="text-[11px] text-ink-muted/60">{t("Reviews are hidden")}</span>
+                </div>
+              )}
+
+              <div className="flex flex-col gap-3">
+                {visible.map((review, i) => (
+                  <div
+                    key={`${review.author}-${i}`}
+                    className="flex gap-3 rounded-xl bg-elevated p-4 ring-1 ring-edge"
+                  >
+                    <div className="shrink-0">
+                      {review.avatar ? (
+                        <img
+                          src={review.avatar}
+                          alt={review.author}
+                          className="h-9 w-9 rounded-full object-cover"
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <div className="flex h-9 w-9 items-center justify-center rounded-full bg-ink-muted/20 text-[14px] font-semibold text-ink-muted">
+                          {review.author.charAt(0).toUpperCase()}
+                        </div>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => review.authorUrl && openUrl(review.authorUrl)}
+                          className="text-[13px] font-semibold text-ink transition-colors hover:text-amber-300"
+                        >
+                          {review.author || t("Anonymous")}
+                        </button>
+                        {review.rating && (
+                          <span className="text-[14px] leading-none text-amber-300">
+                            {review.rating}
+                          </span>
+                        )}
+                        {review.lang && review.lang !== "en" && (
+                          <span className="rounded-full bg-edge-soft/40 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-ink-subtle">
+                            {review.lang}
+                          </span>
+                        )}
+                        {review.date && (
+                          <span className="ms-auto text-[11px] text-ink-subtle">
+                            {new Date(review.date).toLocaleDateString(undefined, {
+                              year: "numeric",
+                              month: "short",
+                              day: "numeric",
+                            })}
+                          </span>
+                        )}
+                      </div>
+                      <p
+                        className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-ink-muted"
+                        dir="auto"
+                      >
+                        {review.text}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+
+                {/* Load more button */}
+                {hiddenCount > 0 && (
+                  <button
+                    onClick={() => setShowAll(true)}
+                    className="mt-1 flex h-10 items-center justify-center gap-2 rounded-xl bg-white/[0.06] text-[13px] font-semibold text-ink-muted transition-colors hover:bg-white/[0.10] hover:text-ink"
+                  >
+                    <Heart size={14} />
+                    {t("Show {n} more reviews", { n: hiddenCount })}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </>
       )}
     </section>
   );
@@ -325,7 +368,9 @@ function FilterBtn({
       {icon}
       {label}
       {count != null && count > 0 && (
-        <span className={`rounded-full px-1 text-[9px] ${active ? "bg-canvas/20" : "bg-edge-soft/40"}`}>
+        <span
+          className={`rounded-full px-1 text-[9px] ${active ? "bg-canvas/20" : "bg-edge-soft/40"}`}
+        >
           {count}
         </span>
       )}

@@ -724,10 +724,19 @@ async fn harbor_fetch_inner(
         if let Some(h) = original_host.as_deref() {
             crate::cf_solver::cf_invalidate(h);
         }
+        if let Some(final_host) = current_url.host_str() {
+            if original_host.as_deref() != Some(final_host) {
+                crate::cf_solver::cf_invalidate(final_host);
+            }
+        }
         let solver_ok = original_host
             .as_deref()
             .map(solver_host_allowed)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            && current_url
+                .host_str()
+                .map(solver_host_allowed)
+                .unwrap_or(false);
         // The solver returns text, not a byte-preserving/base64 response, and does not
         // participate in the caller's response-size contract. Binary/capped callers
         // must receive the original bounded response instead of bypassing those rules.
@@ -759,8 +768,14 @@ async fn harbor_fetch_inner(
     })
 }
 
-const BACKGROUND_PROVIDER_HOSTS: &[&str] =
-    &["api.theintrodb.org", "api.introdb.app", "api.skipdb.tv"];
+const BACKGROUND_PROVIDER_HOSTS: &[&str] = &[
+    "api.theintrodb.org",
+    "api.introdb.app",
+    "api.skipdb.tv",
+    "letterboxd.com",
+    "www.letterboxd.com",
+    "boxd.it",
+];
 
 fn solver_host_allowed(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
@@ -872,7 +887,8 @@ fn cross_origin_redirect_forwards_body(cross_origin: bool, body: &Option<Vec<u8>
 mod tests {
     use super::{
         apply_redirect_method, cross_origin_redirect_forwards_body, host_is_blocked_literal,
-        is_https_downgrade, is_public_network_ip, same_origin, strip_headers, validate_target,
+        is_https_downgrade, is_public_network_ip, same_origin, solver_host_allowed, strip_headers,
+        validate_target,
     };
 
     #[test]
@@ -1001,5 +1017,19 @@ mod tests {
                 "{value} public ok"
             );
         }
+    }
+
+    #[test]
+    fn background_provider_hosts_block_cf_solver() {
+        for host in [
+            "letterboxd.com",
+            "Letterboxd.com.",
+            "www.letterboxd.com",
+            "boxd.it",
+            "api.theintrodb.org",
+        ] {
+            assert!(!solver_host_allowed(host), "{host} should not use cf_solver");
+        }
+        assert!(solver_host_allowed("example.com"));
     }
 }

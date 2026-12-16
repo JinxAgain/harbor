@@ -449,6 +449,9 @@ const sweepE: Record<string, string> = {
   Revert: "还原",
   "Reviews are hidden": "评论已隐藏",
   "Reviews couldn't be loaded right now.": "暂时无法加载评论。",
+  "Letterboxd requires opening friends' reviews in your browser.":
+    "Letterboxd 需要在浏览器中打开好友评论。",
+  "View friends' reviews on Letterboxd": "在 Letterboxd 查看好友评论",
   "Reviews on film pages are blurred until you reveal them.":
     "电影页面上的影评会保持模糊，直到你手动显示。",
   "Revisionist Westerns": "修正主义西部片",
