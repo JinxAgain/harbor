@@ -476,6 +476,10 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
           name: "sub-delay",
           value: snapshot.subDelaySec,
         }).catch(() => {});
+        await invoke("mpv_set_property", {
+          name: "secondary-sub-delay",
+          value: snapshot.subDelaySec,
+        }).catch(() => {});
       }
     } finally {
       if (restoringReloadLoadId === snapshot.loadId) {
@@ -1001,10 +1005,17 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
         }
         confirmPrimarySubtitleVisibility(!subs.some((track) => track.selected));
         if (pendingReloadSecondaryUrl && hasActiveFile) {
-          const match = subs.find(
-            (t) =>
-              t.external && t.externalFilename?.replace(/\\/g, "/") === pendingReloadSecondaryUrl,
-          );
+          let match: TrackInfo | undefined;
+          for (let i = subs.length - 1; i >= 0; i--) {
+            const t = subs[i]!;
+            if (
+              t.external &&
+              t.externalFilename?.replace(/\\/g, "/") === pendingReloadSecondaryUrl
+            ) {
+              match = t;
+              break;
+            }
+          }
           if (match) {
             pendingReloadSecondaryUrl = null;
             secondarySid = match.id;
@@ -1623,6 +1634,7 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
     },
     setSubDelay(sec) {
       invoke("mpv_set_property", { name: "sub-delay", value: sec }).catch(() => {});
+      invoke("mpv_set_property", { name: "secondary-sub-delay", value: sec }).catch(() => {});
     },
     setAudioDelay(sec) {
       invoke("mpv_set_property", { name: "audio-delay", value: sec }).catch(() => {});
@@ -1667,7 +1679,9 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
       const requestMediaRevision = mediaRevision;
       const requestLoadId = mediaLoadId;
       const requestedSelect = select ?? true;
-      const wantsSelection = requestedSelect && mainSubtitleSelection.claim(mediaRevision, origin);
+      const wantsSecondary = metadata?.selectSecondary === true && requestedSelect === false;
+      const wantsSelection =
+        !wantsSecondary && requestedSelect && mainSubtitleSelection.claim(mediaRevision, origin);
       const selectionRequest = wantsSelection
         ? mainSubtitleSelection.begin(
             mediaRevision,
@@ -1675,9 +1689,20 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
             snap.subtitleTracks.find((track) => track.selected)?.id ?? null,
           )
         : null;
+      const secondaryRequest = wantsSecondary
+        ? secondarySubtitleSelection.begin(
+            mediaRevision,
+            `__harbor-added-secondary-subtitle-${++subtitleAddSelectionId}__`,
+            secondarySid,
+          )
+        : null;
       let mpvUrl = url;
       const transferredPrepared = takePreparedSubtitle(url);
       if (metadata?.replaceExisting === true && requestedSelect && !selectionRequest) {
+        transferredPrepared?.cleanup();
+        return false;
+      }
+      if (metadata?.replaceExisting === true && wantsSecondary && !secondaryRequest) {
         transferredPrepared?.cleanup();
         return false;
       }
@@ -1826,12 +1851,50 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
           if (metadata?.replaceExisting === true && selectionRequest && !selectAtCommit) {
             return false;
           }
-          await invoke("mpv_sub_add", {
-            url: mpvUrl,
-            lang: lang ?? null,
-            title: title ?? null,
-            select: selectAtCommit,
-          });
+          if (wantsSecondary) {
+            const secondaryCurrent =
+              secondaryRequest != null &&
+              secondarySubtitleSelection.isCurrent(secondaryRequest, mediaRevision);
+            if (!secondaryCurrent) {
+              return false;
+            }
+            const addedTrackId = await invoke<string | null>("mpv_sub_add", {
+              url: mpvUrl,
+              lang: lang ?? null,
+              title: title ?? null,
+              select: false,
+              secondary: true,
+            });
+            if (
+              requestMediaRevision === mediaRevision &&
+              secondaryRequest != null &&
+              secondarySubtitleSelection.isCurrent(secondaryRequest, mediaRevision)
+            ) {
+              if (typeof addedTrackId === "string" && addedTrackId.length > 0) {
+                pendingReloadSecondaryUrl = null;
+                const previousSecondarySid = secondarySid;
+                secondarySid = addedTrackId;
+                try {
+                  await invoke("mpv_set_property", {
+                    name: "secondary-sid",
+                    value: Number(addedTrackId) || addedTrackId,
+                  });
+                } catch {
+                  secondarySid = previousSecondarySid;
+                  return false;
+                }
+              } else {
+                pendingReloadSecondaryUrl = mpvUrl;
+              }
+            }
+          } else {
+            await invoke("mpv_sub_add", {
+              url: mpvUrl,
+              lang: lang ?? null,
+              title: title ?? null,
+              select: selectAtCommit,
+            });
+          }
           if (prior && requestMediaRevision === mediaRevision) {
             try {
               await invoke("mpv_sub_remove", { id: prior.id });
@@ -1843,9 +1906,10 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
           }
           return true;
         };
-        const added = selectionRequest
-          ? await enqueueSubtitleTransition(addToMpv)
-          : await addToMpv();
+        const added =
+          selectionRequest || secondaryRequest
+            ? await enqueueSubtitleTransition(addToMpv)
+            : await addToMpv();
         if (!added) {
           restorePreviousMetadata();
           preparedCleanup?.();
@@ -1871,6 +1935,13 @@ export function createMpvBridge(mpvOptions?: MpvOptions): PlayerBridge {
       const selected = snap.subtitleTracks.find((track) => track.selected);
       if (!selected?.externalFilename) return null;
       return urlByExternalFilename.get(selected.externalFilename.replace(/\\/g, "/"))?.cues ?? null;
+    },
+    getSecondaryTrackCues() {
+      const secondary = snap.subtitleTracks.find((track) => track.secondary);
+      if (!secondary?.externalFilename) return null;
+      return (
+        urlByExternalFilename.get(secondary.externalFilename.replace(/\\/g, "/"))?.cues ?? null
+      );
     },
     getSelectedTrackUrl() {
       const sel = snap.subtitleTracks.find((t) => t.selected);

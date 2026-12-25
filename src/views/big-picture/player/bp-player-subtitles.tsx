@@ -153,7 +153,10 @@ export function BpPlayerSubtitles(props: BpPlayerSubtitlesProps) {
   const syncBusy = autoSync?.status === "analyzing" || autoSync?.status === "reverting";
   const canSync =
     isDesktopTauri() &&
-    (selected?.external === true || syncBusy === true || autoSync?.status === "synced");
+    (selected?.external === true ||
+      secondary?.external === true ||
+      syncBusy === true ||
+      autoSync?.status === "synced");
   const offset = offsetLabel(delaySec, t);
   const context = isSeries
     ? `${props.metaTitle ?? ""} · S${String(props.season).padStart(2, "0")}E${String(props.episode).padStart(2, "0")}`

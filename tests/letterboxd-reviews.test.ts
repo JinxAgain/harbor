@@ -461,6 +461,161 @@ test("rejects non-film boxd.it redirect and falls back to Wikidata without cachi
   assert.equal(cache.getCachedFilmSlug("tt8579674"), "1917");
 });
 
+test("extractCanonicalFilmSlug rejects traversal, subpages, and third-party finalUrl", () => {
+  const f = createClientFixture();
+  assert.equal(
+    f.client.extractCanonicalFilmSlug("", "https://letterboxd.com/film/the-matrix/members/"),
+    null,
+  );
+  assert.equal(
+    f.client.extractCanonicalFilmSlug("", "https://letterboxd.com/film/../admin/"),
+    null,
+  );
+  assert.equal(
+    f.client.extractCanonicalFilmSlug("", "https://letterboxd.com/film/foo%2fbar/"),
+    null,
+  );
+  assert.equal(
+    f.client.extractCanonicalFilmSlug(
+      '<link rel="canonical" href="https://letterboxd.com/film/the-matrix/">',
+      "https://attacker.example/fake",
+    ),
+    null,
+  );
+  assert.equal(
+    f.client.extractCanonicalFilmSlug("", "https://letterboxd.com/film/The-Matrix/"),
+    "the-matrix",
+  );
+});
+
+test("Cloudflare detection avoids false positives on 200 OK film reviews and short-circuits Wikidata", async () => {
+  const f = createClientFixture();
+  assert.equal(
+    f.client.isCloudflareChallengeHtml(
+      makeFilmHtml(
+        "just-a-moment",
+        makeArticleHtml({
+          author: "alice",
+          authorPath: "/alice/",
+          avatar: "https://a.ltrbxd.com/a.jpg",
+          rating: "★★★★",
+          lang: "en",
+          text: "Just a moment of pure cinema.",
+        }),
+      ),
+    ),
+    false,
+  );
+  assert.equal(
+    f.client.isCloudflareChallengeHtml("<html><title>Just a moment...</title></html>"),
+    true,
+  );
+
+  f.respond(async (url) => {
+    if (url.includes("api.stremboxd.com")) {
+      return makeResponse({
+        json: {
+          meta: {
+            id: "tt0133093",
+            type: "movie",
+            name: "The Matrix",
+            links: [
+              {
+                name: "Letterboxd",
+                category: "Letterboxd",
+                url: "https://letterboxd.com/film/2a1m/",
+              },
+            ],
+          },
+        },
+      });
+    }
+    if (url === "https://boxd.it/2a1m") {
+      return makeResponse({
+        status: 200,
+        body: "<html><script>window._cf_chl_opt = {};</script></html>",
+      });
+    }
+    return makeResponse({ status: 404 });
+  });
+
+  const result = await f.client.fetchLetterboxdReviewsDirect("tt0133093");
+  assert.deepEqual(result, { reviews: [], hasNext: false, slug: null });
+  assert.equal(
+    f.requests.some((u) => u.startsWith("https://query.wikidata.org/sparql")),
+    false,
+    "Cloudflare challenge should short-circuit before fanning out to Wikidata",
+  );
+});
+
+test("rejects wrong-film IMDb mismatch and evicts 404 cached slugs", async () => {
+  const f = createClientFixture();
+  cache.setCachedFilmSlug("tt0133093", "stale-slug");
+  const wrongFilmHtml = `<!doctype html><html><head><link rel="canonical" href="https://letterboxd.com/film/other-film/"></head><body><a href="https://www.imdb.com/title/tt9999999/">IMDb</a></body></html>`;
+
+  f.respond(async (url) => {
+    if (url === "https://letterboxd.com/film/stale-slug/") {
+      return makeResponse({ status: 404 });
+    }
+    if (url.includes("api.stremboxd.com")) {
+      return makeResponse({
+        json: {
+          meta: {
+            id: "tt0133093",
+            type: "movie",
+            name: "The Matrix",
+            links: [
+              {
+                name: "Letterboxd",
+                category: "Letterboxd",
+                url: "https://boxd.it/wrong1",
+              },
+            ],
+          },
+        },
+      });
+    }
+    if (url === "https://boxd.it/wrong1") {
+      return makeResponse({
+        body: wrongFilmHtml,
+        finalUrl: "https://letterboxd.com/film/other-film/",
+      });
+    }
+    return makeResponse({ status: 404 });
+  });
+
+  const res = await f.client.fetchLetterboxdReviewsDirect("tt0133093");
+  assert.deepEqual(res, { reviews: [], hasNext: false, slug: null });
+  assert.equal(cache.getCachedFilmSlug("tt0133093"), undefined);
+});
+
+test("to-meta preserves canonical short slugs like 1917, up, dune, se7en, m3gan, 8mm", () => {
+  assert.equal(
+    normalizeStremboxdFilmUrl("https://letterboxd.com/film/1917/", true),
+    "https://letterboxd.com/film/1917/",
+  );
+  assert.equal(
+    normalizeStremboxdFilmUrl("https://letterboxd.com/film/up/", true),
+    "https://letterboxd.com/film/up/",
+  );
+  assert.equal(
+    normalizeStremboxdFilmUrl("https://letterboxd.com/film/dune/", true),
+    "https://letterboxd.com/film/dune/",
+  );
+  assert.equal(
+    normalizeStremboxdFilmUrl("https://letterboxd.com/film/se7en/", false),
+    "https://letterboxd.com/film/se7en/",
+  );
+  assert.equal(
+    normalizeStremboxdFilmUrl("https://letterboxd.com/film/m3gan/", false),
+    "https://letterboxd.com/film/m3gan/",
+  );
+  assert.equal(
+    normalizeStremboxdFilmUrl("https://letterboxd.com/film/8mm/", false),
+    "https://letterboxd.com/film/8mm/",
+  );
+});
+
 test("detects Cloudflare challenge HTML including single-underscore _cf_chl_opt", async () => {
   const f = createClientFixture();
   assert.equal(

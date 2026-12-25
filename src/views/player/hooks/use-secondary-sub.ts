@@ -22,6 +22,8 @@ export function useSecondarySub({
   bridgeKey,
   placement,
   marginY,
+  autoSyncPinnedId,
+  autoSyncTransitioning,
 }: {
   bridgeRef: RefObject<PlayerBridge | null>;
   snap: PlayerSnapshot;
@@ -32,6 +34,8 @@ export function useSecondarySub({
   bridgeKey: string | number;
   placement: Settings["subSecondaryPlacement"];
   marginY: number;
+  autoSyncPinnedId?: string | null;
+  autoSyncTransitioning?: boolean;
 }): void {
   const choice = useSecondarySubChoice();
   const appliedRef = useRef<string | null | undefined>(undefined);
@@ -50,11 +54,26 @@ export function useSecondarySub({
   }, [sourceUrl]);
 
   useEffect(() => {
+    if (autoSyncTransitioning) return;
     const bridge = bridgeRef.current;
     if (!bridge) return;
     const primaryId = snap.subtitleTracks.find((t) => t.selected)?.id ?? null;
     const currentId = snap.subtitleTracks.find((t) => t.secondary)?.id ?? null;
-    const wanted = choice === "auto" ? autoPick(snap.subtitleTracks, lang, primaryId) : choice;
+    let wanted: string | null;
+    if (choice === "auto") {
+      const pinnedTrack = autoSyncPinnedId
+        ? (snap.subtitleTracks.find((t) => t.id === autoSyncPinnedId) ?? null)
+        : null;
+      const pinnedEligible =
+        pinnedTrack != null &&
+        pinnedTrack.id !== primaryId &&
+        canBeSecondarySub(pinnedTrack) &&
+        Boolean(lang.trim()) &&
+        pickBestTrack([pinnedTrack], [lang]) != null;
+      wanted = pinnedEligible ? pinnedTrack.id : autoPick(snap.subtitleTracks, lang, primaryId);
+    } else {
+      wanted = choice;
+    }
     // Gate on the resolved track, not just the id, so an explicit choice from any
     // caller is held to the same text-only rule the automatic pick is.
     const wantedTrack = snap.subtitleTracks.find((t) => t.id === wanted) ?? null;
@@ -69,5 +88,5 @@ export function useSecondarySub({
     if (appliedRef.current === target) return;
     appliedRef.current = target;
     bridge.setSecondarySubtitleTrack(target);
-  }, [bridgeRef, choice, lang, snap.subtitleTracks]);
+  }, [bridgeRef, choice, lang, snap.subtitleTracks, autoSyncPinnedId, autoSyncTransitioning]);
 }

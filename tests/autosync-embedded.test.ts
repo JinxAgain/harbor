@@ -21,8 +21,16 @@ import {
   resolveAutoSyncRunTarget,
   restoreRevertedSubtitleTrack,
   shouldResetAutoSyncOnTrackChange,
+  summarizeDualAutoSyncNotice,
   type AppliedAutoSyncState,
+  type SlotAutoSyncSnapshot,
 } from "../src/views/player/hooks/use-auto-sync.helpers.ts";
+import {
+  adoptSecondarySubTrackId,
+  getSecondarySubSelectionOrigin,
+  resetSecondarySub,
+  setSecondarySub,
+} from "../src/lib/player/secondary-sub.ts";
 import type { TrackInfo } from "../src/lib/player/bridge.ts";
 
 test("resolveAutoSyncScope matches Nuvio candidate scope policy", () => {
@@ -1076,6 +1084,11 @@ test("inline-cue fallback, popover noticeSeq, reverting state, manual commit ori
       {
         "@/lib/player/local-url": { isLocalUrl: () => false },
         "@/lib/player/mpv-properties": { resetMpvSubtitleFpsForTransition: async () => {} },
+        "@/lib/player/secondary-sub": {
+          adoptSecondarySubTrackId: () => {},
+          getSecondarySubSelectionOrigin: () => "automatic",
+        },
+        "@/lib/player/sub-format": { canBeSecondarySub: () => true },
         "@/lib/player/subtitle-fps": subtitleFps,
         "@/lib/platform": { isDesktopTauri: () => true },
         "@/lib/debug": { dwarn: () => {} },
@@ -1139,6 +1152,531 @@ test("inline-cue fallback, popover noticeSeq, reverting state, manual commit ori
     await flushPromises();
     handle = harness.render(props);
     assert.equal(handle.status, "idle");
+    harness.unmount();
+  } finally {
+    (globalThis as { window?: unknown }).window = origWindow;
+  }
+});
+
+test("commitSyncedSubtitleTrack and restoreRevertedSubtitleTrack for secondary preserve sub-delay", async () => {
+  const addCalls: Array<{ select?: boolean; metadata?: Record<string, unknown> }> = [];
+  const delayCalls: number[] = [];
+  const secondarySetCalls: Array<string | null> = [];
+  const tracks: TrackInfo[] = [
+    {
+      id: "sec-1",
+      label: "German",
+      lang: "de",
+      kind: "subtitle",
+      selected: false,
+      secondary: true,
+      external: true,
+      url: "https://subs.example/de.srt",
+      originalUrl: "https://subs.example/de.srt",
+    },
+  ];
+  const bridge = {
+    async addSubtitle(
+      _url: string,
+      _lang?: string,
+      _title?: string,
+      select?: boolean,
+      metadata?: Record<string, unknown>,
+    ) {
+      addCalls.push({ select, metadata });
+      if (metadata?.autoSynced === true) {
+        tracks.splice(0, tracks.length, {
+          id: "sec-2",
+          label: "German",
+          lang: "de",
+          kind: "subtitle",
+          selected: false,
+          secondary: true,
+          external: true,
+          autoSynced: true,
+          url: "https://subs.example/de.srt",
+          originalUrl: "https://subs.example/de.srt",
+        });
+      }
+      return true;
+    },
+    setSubtitleTrack() {},
+    setSecondarySubtitleTrack(id: string | null) {
+      secondarySetCalls.push(id);
+    },
+    setSubDelay(sec: number) {
+      delayCalls.push(sec);
+    },
+  };
+
+  const commit = await commitSyncedSubtitleTrack({
+    bridge,
+    engine: "mpv",
+    role: "secondary",
+    chosenUrl: "https://subs.example/de.srt",
+    retimedPath: "/tmp/autosync_de.srt",
+    retimedText: "1\n00:00:01,000 --> 00:00:02,000\nHallo\n",
+    format: "srt",
+    lang: "de",
+    title: "German",
+    baseMetadata: { originalUrl: "https://subs.example/de.srt" },
+    replaceExisting: true,
+    replaceTrackId: "sec-1",
+    commitOrigin: "automatic",
+    getCurrentTracks: () => tracks,
+    isStillCurrent: () => true,
+  });
+
+  assert.equal(commit.ok, true);
+  assert.equal(commit.committedTrackId, "sec-2");
+  assert.equal(addCalls[0].select, false);
+  assert.equal(addCalls[0].metadata?.selectSecondary, true);
+  assert.equal(addCalls[0].metadata?.autoSynced, true);
+  assert.deepEqual(delayCalls, []);
+
+  const applied: AppliedAutoSyncState = {
+    ...EMPTY_APPLIED_STATE,
+    originalTrack: {
+      id: "sec-1",
+      label: "German",
+      lang: "de",
+      kind: "subtitle",
+      selected: false,
+      secondary: true,
+      external: true,
+      url: "https://subs.example/de.srt",
+      originalUrl: "https://subs.example/de.srt",
+    },
+    replacedSelected: true,
+    originalTrackId: "sec-1",
+    originalTrackKey: "https://subs.example/de.srt",
+    committedTrackId: "sec-2",
+    committedTrackKey: "https://subs.example/de.srt",
+    originalBackupPath: "/tmp/autosync_orig_de.srt",
+    originalBackupText: "1\n00:00:02,000 --> 00:00:03,000\nHallo\n",
+    originalBackupFormat: "srt",
+    subDelayBefore: 1.5,
+    changed: true,
+    referenceKind: "primary",
+  };
+
+  const reverted = await restoreRevertedSubtitleTrack({
+    bridge,
+    applied,
+    currentSelected: tracks[0],
+    availableTracks: tracks,
+    engine: "mpv",
+    role: "secondary",
+    commitOrigin: "manual",
+  });
+  assert.equal(reverted, true);
+  assert.equal(addCalls[1].select, false);
+  assert.equal(addCalls[1].metadata?.selectSecondary, true);
+  assert.equal(addCalls[1].metadata?.autoSynced, false);
+  assert.deepEqual(delayCalls, []);
+  assert.deepEqual(secondarySetCalls, []);
+});
+
+test("collectSameLanguageCandidates honors excludeUrls and filterTrack", () => {
+  const selected = {
+    lang: "de",
+    url: "https://subs.example/de-1.srt",
+    originalUrl: "https://subs.example/de-1.srt",
+  };
+  const tracks: TrackInfo[] = [
+    {
+      id: "1",
+      label: "Primary DE",
+      lang: "de",
+      kind: "subtitle",
+      selected: true,
+      external: true,
+      url: "https://subs.example/primary-de.srt",
+      originalUrl: "https://subs.example/primary-de.srt",
+    },
+    {
+      id: "2",
+      label: "Bitmap DE",
+      lang: "de",
+      kind: "subtitle",
+      selected: false,
+      external: true,
+      codec: "PGS",
+      url: "https://subs.example/pgs-de.sup",
+      originalUrl: "https://subs.example/pgs-de.sup",
+    },
+    {
+      id: "3",
+      label: "Text DE",
+      lang: "de",
+      kind: "subtitle",
+      selected: false,
+      external: true,
+      codec: "SUBRIP",
+      url: "https://subs.example/text-de.srt",
+      originalUrl: "https://subs.example/text-de.srt",
+    },
+  ];
+  const out = collectSameLanguageCandidates(selected, [], tracks, 12, {
+    excludeUrls: ["https://subs.example/primary-de.srt"],
+    filterTrack: (t) => t.codec !== "PGS",
+  });
+  assert.deepEqual(
+    out.map((c) => c.url),
+    ["https://subs.example/text-de.srt"],
+  );
+});
+
+test("summarizeDualAutoSyncNotice merges primary and secondary batch outcomes", () => {
+  const idle: SlotAutoSyncSnapshot = {
+    status: "idle",
+    offsetMs: null,
+    scale: null,
+    withinTolerance: false,
+    canRevert: false,
+    errorMessage: null,
+    errorAction: "run",
+    referenceKind: null,
+  };
+  const both = summarizeDualAutoSyncNotice({
+    primary: {
+      ...idle,
+      status: "synced",
+      offsetMs: 1200,
+      canRevert: true,
+      referenceKind: "embedded",
+    },
+    secondary: {
+      ...idle,
+      status: "synced",
+      offsetMs: -800,
+      canRevert: true,
+      referenceKind: "embedded",
+    },
+    batchSlots: new Set(["primary", "secondary"]),
+  });
+  assert.equal(both.status, "synced");
+  assert.equal(both.syncedTarget, "both");
+  assert.equal(both.offsetMs, 1200);
+  assert.equal(both.secondaryOffsetMs, -800);
+
+  const fallbackPrimary = summarizeDualAutoSyncNotice({
+    primary: { ...idle, status: "no-embedded" },
+    secondary: {
+      ...idle,
+      status: "synced",
+      offsetMs: -500,
+      canRevert: true,
+      referenceKind: "primary",
+    },
+    batchSlots: new Set(["primary", "secondary"]),
+  });
+  assert.equal(fallbackPrimary.status, "synced");
+  assert.equal(fallbackPrimary.syncedTarget, "secondary");
+  assert.equal(fallbackPrimary.referenceKind, "primary");
+  assert.equal(fallbackPrimary.secondaryOffsetMs, -500);
+
+  const primaryOkSecFail = summarizeDualAutoSyncNotice({
+    primary: {
+      ...idle,
+      status: "synced",
+      offsetMs: 400,
+      canRevert: true,
+      referenceKind: "embedded",
+    },
+    secondary: { ...idle, status: "no-fit" },
+    batchSlots: new Set(["primary", "secondary"]),
+  });
+  assert.equal(primaryOkSecFail.status, "synced");
+  assert.equal(primaryOkSecFail.syncedTarget, "primary");
+  assert.equal(primaryOkSecFail.secondaryFailed, true);
+});
+
+test("secondary-sub store tracks selection origin and adopts replacement IDs", () => {
+  resetSecondarySub();
+  assert.equal(getSecondarySubSelectionOrigin(), "automatic");
+  adoptSecondarySubTrackId("5", "12");
+  assert.equal(getSecondarySubSelectionOrigin(), "automatic");
+
+  setSecondarySub("5");
+  assert.equal(getSecondarySubSelectionOrigin(), "manual");
+  adoptSecondarySubTrackId("5", "12");
+  assert.equal(getSecondarySubSelectionOrigin(), "manual");
+  resetSecondarySub();
+});
+
+test("mpv bridge mirrors sub-delay to secondary-sub-delay", () => {
+  const mpvSource = readFileSync(new URL("../src/lib/player/mpv.ts", import.meta.url), "utf8");
+  assert.match(mpvSource, /setSubDelay\(sec\)[\s\S]*?"sub-delay"[\s\S]*?"secondary-sub-delay"/);
+});
+
+test("formatAutoSyncSyncedLabel preserves secondary shift when primary shift is 0s", async () => {
+  const embeddedSync = await import("../src/lib/subtitles/autosync/embedded-sync.ts");
+  const tr = (key: string, params?: Record<string, string | number>) =>
+    key.replace(/\{(\w+)\}/g, (_, k) => String(params?.[k] ?? ""));
+  assert.equal(
+    embeddedSync.formatAutoSyncSyncedLabel(
+      { offsetMs: 0, secondaryOffsetMs: -800, syncedTarget: "both" },
+      tr,
+    ),
+    "Subtitles synced (0s · 2nd -800ms)",
+  );
+  assert.equal(
+    embeddedSync.formatAutoSyncSyncedLabel(
+      {
+        offsetMs: -500,
+        secondaryOffsetMs: -500,
+        syncedTarget: "secondary",
+        referenceKind: "primary",
+      },
+      tr,
+    ),
+    "2nd subtitle synced to primary (-500ms)",
+  );
+});
+
+test("dual-slot useAutoSync: Live Sync save re-aligns secondary with tolerance 0 and Undo works after manual timing", async () => {
+  const { hookHarness, flushPromises } = await import("./helpers/hook-harness.ts");
+  const helpers = await import("../src/views/player/hooks/use-auto-sync.helpers.ts");
+  const subtitleFps = await import("../src/lib/player/subtitle-fps.ts");
+  const embeddedSync = await import("../src/lib/subtitles/autosync/embedded-sync.ts");
+  const serialize = await import("../src/lib/subtitles/serialize.ts");
+  const origWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+  };
+  try {
+    const alignCalls: Array<{
+      selectedUrl: string;
+      toleranceMs: number;
+      scope: string;
+      skipEmbedded?: boolean;
+      fallbackUrl?: string;
+    }> = [];
+    const restoreCalls: Array<{ role?: string; backupText?: string | null }> = [];
+    let currentChoice: string | null | "auto" = "sec-1";
+    const adopted: Array<[string | null, string | null]> = [];
+    const snap = {
+      status: "playing",
+      positionSec: 10,
+      durationSec: 1200,
+      bufferedSec: 60,
+      buffering: false,
+      firstFrameReady: true,
+      volume: 1,
+      muted: false,
+      rate: 1,
+      audioTracks: [],
+      subtitleTracks: [
+        {
+          id: "pri-1",
+          kind: "subtitle" as const,
+          label: "Chinese",
+          lang: "zh",
+          selected: true,
+          external: true,
+          url: "https://subs.example/zh.srt",
+          originalUrl: "https://subs.example/zh.srt",
+        },
+        {
+          id: "sec-1",
+          kind: "subtitle" as const,
+          label: "German",
+          lang: "de",
+          selected: false,
+          secondary: true,
+          external: true,
+          url: "https://subs.example/de.srt",
+          originalUrl: "https://subs.example/de.srt",
+        },
+      ],
+      chapters: [],
+      subDelaySec: 0,
+      audioDelaySec: 0,
+      subText: "",
+      subStartSec: 0,
+      secondarySubText: "",
+      audioNormalize: false,
+      videoWidth: 1920,
+      videoHeight: 1080,
+      hdrGamma: "",
+      errorMessage: null,
+      errorCode: null,
+    };
+    const bridge = {
+      getSubtitleSelectionOrigin: () => "manual",
+      getSelectedTrackCues: () => null,
+      getSecondaryTrackCues: () => null,
+      addSubtitle: async (
+        url: string,
+        lang?: string,
+        title?: string,
+        select?: boolean,
+        meta?: Record<string, unknown>,
+      ) => {
+        if (meta?.selectSecondary) {
+          snap.subtitleTracks = [
+            snap.subtitleTracks[0]!,
+            {
+              id: meta.autoSynced ? "sec-synced-1" : "sec-restored-1",
+              kind: "subtitle",
+              label: String(title ?? "German"),
+              lang: typeof lang === "string" ? lang : "de",
+              selected: false,
+              secondary: true,
+              external: true,
+              url: String(meta.originalUrl ?? url),
+              originalUrl: String(meta.originalUrl ?? url),
+              externalFilename: url,
+              autoSynced: meta.autoSynced === true,
+              prepared: meta.prepared === true,
+            },
+          ];
+        } else if (select) {
+          snap.subtitleTracks = [
+            {
+              ...snap.subtitleTracks[0]!,
+              id: meta?.autoSynced ? "pri-synced-1" : "pri-1",
+              autoSynced: meta?.autoSynced === true,
+            },
+            snap.subtitleTracks[1]!,
+          ];
+        }
+        return true;
+      },
+      setSubDelay: () => {},
+      setSubtitleTrack: () => {},
+      setSecondarySubtitleTrack: () => {},
+    };
+    const harness = hookHarness(
+      new URL("../src/views/player/hooks/use-auto-sync.ts", import.meta.url).pathname.replace(
+        /^\/([A-Za-z]:)/,
+        "$1",
+      ),
+      "useAutoSync",
+      {
+        "@/lib/player/local-url": { isLocalUrl: () => false },
+        "@/lib/player/mpv-properties": { resetMpvSubtitleFpsForTransition: async () => {} },
+        "@/lib/player/secondary-sub": {
+          adoptSecondarySubTrackId: (prev: string | null, next: string | null) => {
+            adopted.push([prev, next]);
+            if (currentChoice === prev && next != null) currentChoice = next;
+          },
+          getSecondarySubSelectionOrigin: () => (currentChoice === "auto" ? "automatic" : "manual"),
+        },
+        "@/lib/player/sub-format": { canBeSecondarySub: () => true },
+        "@/lib/player/subtitle-fps": subtitleFps,
+        "@/lib/platform": { isDesktopTauri: () => true },
+        "@/lib/debug": { dwarn: () => {} },
+        "@/lib/subtitles/autosync/embedded-sync": {
+          ...embeddedSync,
+          alignSubtitlesAgainstEmbedded: async (req: {
+            selectedTrack: { url: string };
+            toleranceMs: number;
+            scope: string;
+            skipEmbedded?: boolean;
+            fallbackReferenceTrack?: { url: string };
+          }) => {
+            alignCalls.push({
+              selectedUrl: req.selectedTrack.url,
+              toleranceMs: req.toleranceMs,
+              scope: req.scope,
+              skipEmbedded: req.skipEmbedded,
+              fallbackUrl: req.fallbackReferenceTrack?.url,
+            });
+            if (req.selectedTrack.url.includes("zh.srt")) {
+              return { outcome: "no_subtitle_tracks" };
+            }
+            return {
+              outcome: "synced",
+              chosenUrl: req.selectedTrack.url,
+              chosenSubId: null,
+              retimedPath: "/tmp/autosync_de.srt",
+              retimedText: "1\n00:00:01,000 --> 00:00:02,000\nHallo\n",
+              format: "srt",
+              selectedOriginalPath: "/tmp/autosync_orig_de.srt",
+              selectedOriginalText: "1\n00:00:03,000 --> 00:00:04,000\nHallo\n",
+              selectedOriginalFormat: "srt",
+              medianOffsetMs: req.skipEmbedded ? 0 : -2000,
+              maxShiftMs: req.skipEmbedded ? 0 : 2000,
+              scale: 1,
+              withinTolerance: false,
+              matchedCueCount: 20,
+              totalCueCount: 20,
+              referenceTrackLabel: "Chinese",
+              referenceKind: "primary",
+            };
+          },
+          cancelSubtitleAutoSync: async () => {},
+          prefetchEmbeddedSubtitles: async () => {},
+        },
+        "@/lib/subtitles/serialize": serialize,
+        "./use-auto-sync.helpers": {
+          ...helpers,
+          restoreRevertedSubtitleTrack: async (params: {
+            role?: string;
+            applied: { originalBackupText?: string | null };
+          }) => {
+            restoreCalls.push({
+              role: params.role,
+              backupText: params.applied.originalBackupText,
+            });
+            return true;
+          },
+        },
+      },
+    );
+    const props = {
+      bridgeRef: { current: bridge },
+      src: { url: "https://cdn.example/no-embedded.mp4", meta: { id: "tt2", name: "Movie" } },
+      snap,
+      engine: "mpv" as const,
+      settings: { subtitleAutoSync: true, autoSyncMode: "quick", autoSyncToleranceMs: 200 },
+      subtitlePreflightSettled: true,
+      availableSubtitles: [],
+    };
+    let handle = harness.render(props);
+    await flushPromises();
+    await flushPromises();
+    handle = harness.render(props);
+    assert.equal(handle.status, "synced");
+    assert.equal(handle.syncedTarget, "secondary");
+    assert.equal(handle.referenceKind, "primary");
+
+    // Simulate entering Live Sync (suspends manual timing) and saving a new primary file.
+    handle.suspendForManualTiming();
+    handle = harness.render(props);
+    assert.equal(handle.status, "idle");
+
+    alignCalls.length = 0;
+    handle.onLiveSyncPrimarySaved({
+      source: "C:/saved/synced-zh.srt",
+      url: "C:/saved/synced-zh.srt",
+      format: "srt",
+      lang: "zh",
+      title: "Synced (SRT) · Chinese",
+    });
+    await flushPromises();
+    await flushPromises();
+    handle = harness.render(props);
+
+    assert.equal(alignCalls.length, 1);
+    assert.equal(alignCalls[0]!.skipEmbedded, true);
+    assert.equal(alignCalls[0]!.scope, "selected_only");
+    assert.equal(alignCalls[0]!.toleranceMs, 0);
+    assert.equal(alignCalls[0]!.fallbackUrl, "C:/saved/synced-zh.srt");
+    assert.equal(handle.status, "synced");
+    assert.equal(handle.canRevert, true);
+
+    // Undo after Live Sync MUST revert using the preserved original backup despite manualTimingMediaRef.
+    handle.revert();
+    await flushPromises();
+    assert.equal(restoreCalls.length, 1);
+    assert.equal(restoreCalls[0]!.role, "secondary");
+    assert.equal(restoreCalls[0]!.backupText, "1\n00:00:03,000 --> 00:00:04,000\nHallo\n");
+    assert.ok(adopted.length >= 1);
+
     harness.unmount();
   } finally {
     (globalThis as { window?: unknown }).window = origWindow;

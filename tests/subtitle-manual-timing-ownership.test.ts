@@ -35,49 +35,59 @@ function callback(name: string, scope: Record<string, unknown>) {
 
 test("manual timing cancels background work without reverting the chosen delay", () => {
   let disposed = 0;
-  let canRevert = true;
+  let published = 0;
   const manualTimingMediaRef = { current: null as string | null };
-  const statusScopeRef = { current: {} as unknown };
-  const appliedRef = { current: { changed: true } as unknown };
-  const committingScopeRef = {
-    current: null as { mediaKey: string; trackId: string } | null,
+  const makeSlot = () => ({
+    revertToken: 0,
+    activeDispose: () => disposed++,
+    committingScope: null as { mediaKey: string; trackId: string } | null,
+    awaitingCommit: null as unknown,
+    applied: { changed: true } as unknown,
+    statusScope: {} as unknown,
+    snapshot: { status: "synced", canRevert: true } as unknown,
+  });
+  const slotsRef = { current: { primary: makeSlot(), secondary: makeSlot() } };
+  const batchRef = {
+    current: { slots: new Set(["primary"]), pending: new Set(), trigger: "automatic" },
   };
-  const awaitingCommitRef = { current: null as unknown };
   const scope = {
     manualTimingMediaRef,
-    revertTokenRef: { current: 0 },
-    statusScopeRef,
-    appliedRef,
+    slotsRef,
+    batchRef,
     EMPTY_APPLIED_STATE: { changed: false },
-    committingScopeRef,
-    awaitingCommitRef,
+    EMPTY_SLOT_SNAPSHOT: { status: "idle", canRevert: false },
     srcRef: { current: "movie-A" },
     autoSyncMediaKey: (src: string) => src,
-    activeDisposeRef: { current: () => disposed++ },
-    setCanRevert(value: boolean) {
-      canRevert = value;
+    publishSummary() {
+      published += 1;
     },
-    setErrorMessage() {},
-    setErrorAction() {},
-    setStatus() {},
   };
   callback("suspendForManualTiming", scope)();
-  assert.equal(disposed, 1);
-  assert.equal(scope.revertTokenRef.current, 1);
+  assert.equal(disposed, 2);
+  assert.equal(slotsRef.current.primary.revertToken, 1);
+  assert.equal(slotsRef.current.secondary.revertToken, 1);
   assert.equal(manualTimingMediaRef.current, "movie-A");
-  assert.equal(statusScopeRef.current, null);
-  assert.equal(canRevert, false);
+  assert.equal(slotsRef.current.primary.statusScope, null);
+  assert.equal(slotsRef.current.secondary.statusScope, null);
+  assert.equal((slotsRef.current.primary.snapshot as { canRevert: boolean }).canRevert, false);
+  assert.equal(published, 1);
   const isCurrent = callback("isCurrentAutoSyncScope", {
     ...scope,
     liveSnapRef: { current: { subtitleTracks: [] } },
+    activeTrackForRole: () => null,
     isSyncedTrack: () => false,
     isAutoSyncScopeCurrent: () => true,
   });
   assert.equal(
-    isCurrent({ mediaKey: "movie-A", trackId: "1" }),
+    isCurrent("primary", { mediaKey: "movie-A", trackId: "1" }),
     false,
     "late automatic work must not overwrite manual timing even on the same track",
   );
+  assert.equal(
+    isCurrent("secondary", { mediaKey: "movie-A", trackId: "2" }, true),
+    true,
+    "explicit Live Sync save re-alignment may bypass manual timing pause",
+  );
   scope.srcRef.current = "movie-B";
-  assert.equal(isCurrent({ mediaKey: "movie-B", trackId: "1" }), true);
+  assert.equal(isCurrent("primary", { mediaKey: "movie-B", trackId: "1" }), true);
 });

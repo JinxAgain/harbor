@@ -1,6 +1,7 @@
 import { FINAL_URL_HEADER, safeFetch as fetch } from "@/lib/safe-fetch";
 import { encodeStremboxdConfig, STREMBOXD_BASE } from "./config";
 import {
+  deleteCachedFilmSlug,
   getCachedCatalog,
   getCachedFilmSlug,
   getCachedManifest,
@@ -88,7 +89,7 @@ function fullCatalogUrl(userId: string, catalogId: string, skip: number): string
 }
 
 function metaUrl(configSegment: string, imdbId: string): string {
-  return `${STREMBOXD_BASE}/${configSegment}/meta/movie/${imdbId}.json`;
+  return `${STREMBOXD_BASE}/${configSegment}/meta/movie/${encodeURIComponent(imdbId)}.json`;
 }
 
 async function asJson<T>(res: Response): Promise<T> {
@@ -244,47 +245,64 @@ export type LetterboxdFilmTarget = {
 export type FetchLetterboxdReviewsOptions = {
   configSegment?: string;
   userToken?: string;
+  signal?: AbortSignal;
 };
 
 export function isCloudflareChallengeHtml(html: string): boolean {
   return (
-    html.includes("Just a moment") ||
+    /<title>\s*Just a moment\.\.\.\s*<\/title>/i.test(html) ||
     html.includes("_cf_chl_opt") ||
+    html.includes("/cdn-cgi/challenge-platform") ||
     html.includes("cf-please-wait") ||
     html.includes("challenge-form")
   );
 }
 
+function isCloudflareChallengeResponse(res: Response, html: string): boolean {
+  const mitigated = res.headers?.get?.("cf-mitigated")?.toLowerCase();
+  return mitigated === "challenge" || isCloudflareChallengeHtml(html);
+}
+
+function pageMatchesImdbId(html: string, imdbId: string): boolean {
+  const matches = [...html.matchAll(/imdb\.com\/title\/(tt\d+)/gi)];
+  if (matches.length === 0) return true;
+  const target = imdbId.toLowerCase();
+  return matches.some((m) => m[1]?.toLowerCase() === target);
+}
+
 export function extractCanonicalFilmSlug(html: string, finalUrl?: string | null): string | null {
   if (finalUrl) {
+    if (!/^https?:\/\/(?:www\.)?(?:letterboxd\.com|boxd\.it)(?:\/|$)/i.test(finalUrl)) {
+      return null;
+    }
     const finalMatch = finalUrl.match(
-      /^https?:\/\/(?:www\.)?letterboxd\.com\/film\/([^/"'?\s#]+)/i,
+      /^https?:\/\/(?:www\.)?letterboxd\.com\/film\/([a-z0-9-]+)\/?(?:[?#]|$)/i,
     );
-    if (finalMatch) return finalMatch[1]!;
+    if (finalMatch) return finalMatch[1]!.toLowerCase();
     if (/^https?:\/\/(?:www\.)?letterboxd\.com\//i.test(finalUrl)) {
       return null;
     }
   }
 
   const canonicalHrefFirst = html.match(
-    /<link\b[^>]*\bhref=["']https?:\/\/(?:www\.)?letterboxd\.com\/film\/([^/"'?\s#]+)\/?["'][^>]*\brel=["']canonical["'][^>]*>/i,
+    /<link\b[^>]*\bhref=["']https?:\/\/(?:www\.)?letterboxd\.com\/film\/([a-z0-9-]+)\/?["'][^>]*\brel=["']canonical["'][^>]*>/i,
   );
-  if (canonicalHrefFirst) return canonicalHrefFirst[1]!;
+  if (canonicalHrefFirst) return canonicalHrefFirst[1]!.toLowerCase();
 
   const canonicalRelFirst = html.match(
-    /<link\b[^>]*\brel=["']canonical["'][^>]*\bhref=["']https?:\/\/(?:www\.)?letterboxd\.com\/film\/([^/"'?\s#]+)\/?["'][^>]*>/i,
+    /<link\b[^>]*\brel=["']canonical["'][^>]*\bhref=["']https?:\/\/(?:www\.)?letterboxd\.com\/film\/([a-z0-9-]+)\/?["'][^>]*>/i,
   );
-  if (canonicalRelFirst) return canonicalRelFirst[1]!;
+  if (canonicalRelFirst) return canonicalRelFirst[1]!.toLowerCase();
 
   const ogContentFirst = html.match(
-    /<meta\b[^>]*\bcontent=["']https?:\/\/(?:www\.)?letterboxd\.com\/film\/([^/"'?\s#]+)\/?["'][^>]*\bproperty=["']og:url["'][^>]*>/i,
+    /<meta\b[^>]*\bcontent=["']https?:\/\/(?:www\.)?letterboxd\.com\/film\/([a-z0-9-]+)\/?["'][^>]*\bproperty=["']og:url["'][^>]*>/i,
   );
-  if (ogContentFirst) return ogContentFirst[1]!;
+  if (ogContentFirst) return ogContentFirst[1]!.toLowerCase();
 
   const ogPropertyFirst = html.match(
-    /<meta\b[^>]*\bproperty=["']og:url["'][^>]*\bcontent=["']https?:\/\/(?:www\.)?letterboxd\.com\/film\/([^/"'?\s#]+)\/?["'][^>]*>/i,
+    /<meta\b[^>]*\bproperty=["']og:url["'][^>]*\bcontent=["']https?:\/\/(?:www\.)?letterboxd\.com\/film\/([a-z0-9-]+)\/?["'][^>]*>/i,
   );
-  if (ogPropertyFirst) return ogPropertyFirst[1]!;
+  if (ogPropertyFirst) return ogPropertyFirst[1]!.toLowerCase();
 
   return null;
 }
@@ -297,24 +315,40 @@ export function extractLetterboxdTargetFromMeta(
   );
   if (!link?.url) return null;
 
-  const boxdMatch = link.url.match(/^https?:\/\/(?:www\.)?boxd\.it\/([^/"'?\s#]+)/i);
+  const boxdMatch = link.url.match(/^https?:\/\/(?:www\.)?boxd\.it\/([A-Za-z0-9_-]+)/i);
   if (boxdMatch) return { kind: "lid", value: boxdMatch[1]! };
 
   const filmMatch = link.url.match(/^https?:\/\/(?:www\.)?letterboxd\.com\/film\/([^/"'?\s#]+)/i);
   if (!filmMatch) return null;
   const token = filmMatch[1]!;
-  if (token.includes("-")) return { kind: "slug", value: token };
-  if (/^[A-Za-z0-9]{2,8}$/.test(token)) return { kind: "lid", value: token };
-  return { kind: "slug", value: token };
+  if (token.includes("-")) return { kind: "slug", value: token.toLowerCase() };
+  if (/^[A-Za-z0-9]{2,8}$/.test(token) && /[A-Z]/.test(token)) {
+    return { kind: "lid", value: token };
+  }
+  if (/^[a-z0-9]{4,5}$/.test(token) && /[a-z]/.test(token) && /\d/.test(token)) {
+    return { kind: "lid", value: token };
+  }
+  return { kind: "slug", value: token.toLowerCase() };
 }
 
-export async function fetchLetterboxdSlugFromWikidata(imdbId: string): Promise<string | null> {
+export async function fetchLetterboxdSlugFromWikidata(
+  imdbId: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
   if (!/^tt\d+$/.test(imdbId)) return null;
   const query = `SELECT ?lb WHERE { ?item wdt:P345 "${imdbId}" ; wdt:P6127 ?lb . } LIMIT 1`;
   const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(query)}`;
+  const timeoutController = new AbortController();
+  const timer = globalThis.setTimeout(() => timeoutController.abort(), 8000);
+  const onAbort = () => timeoutController.abort();
+  signal?.addEventListener("abort", onAbort, { once: true });
   try {
     const res = await fetch(url, {
-      headers: { Accept: "application/sparql-results+json" },
+      headers: {
+        Accept: "application/sparql-results+json",
+        "User-Agent": "Harbor",
+      },
+      signal: timeoutController.signal,
     });
     if (!res.ok) return null;
     const data = (await res.json()) as {
@@ -325,20 +359,41 @@ export async function fetchLetterboxdSlugFromWikidata(imdbId: string): Promise<s
     return raw.toLowerCase();
   } catch {
     return null;
+  } finally {
+    globalThis.clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
   }
 }
 
+function safeLetterboxdAuthorUrl(raw: string): string {
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw, "https://letterboxd.com");
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+    if (!/^(?:www\.)?letterboxd\.com$/i.test(parsed.hostname)) return "";
+    return parsed.toString();
+  } catch {
+    return "";
+  }
+}
+
+function safeAvatarUrl(raw: string): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw, "https://letterboxd.com");
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+// Parses up to 12 popular reviews from a letterboxd.com film page HTML document.
 export function parseLetterboxdReviewsHtml(
   html: string,
   reviewsPageUrl: string,
 ): LetterboxdReview[] {
   const doc = new DOMParser().parseFromString(html, "text/html");
-  const baseUrlEl = doc.querySelector("base");
-  if (!baseUrlEl && doc.head) {
-    const baseTag = doc.createElement("base");
-    baseTag.href = "https://letterboxd.com";
-    doc.head.appendChild(baseTag);
-  }
   const articles = doc.querySelectorAll("article.production-viewing");
   const reviews: LetterboxdReview[] = [];
 
@@ -355,19 +410,9 @@ export function parseLetterboxdReviewsHtml(
     const authorEl = art.querySelector(".displayname");
     const author = authorEl?.textContent?.trim() ?? "";
     const authorLink = art.querySelector("a.avatar") as HTMLAnchorElement | null;
-    const authorPath = authorLink?.getAttribute("href") ?? "";
-    const authorUrl = authorPath
-      ? authorPath.startsWith("http")
-        ? authorPath
-        : `https://letterboxd.com${authorPath}`
-      : "";
+    const authorUrl = safeLetterboxdAuthorUrl(authorLink?.getAttribute("href") ?? "");
     const avatarImg = art.querySelector("a.avatar img") as HTMLImageElement | null;
-    const avatarSrc = avatarImg?.getAttribute("src") ?? "";
-    const avatar = avatarSrc
-      ? avatarSrc.startsWith("http")
-        ? avatarSrc
-        : `https://letterboxd.com${avatarSrc}`
-      : null;
+    const avatar = safeAvatarUrl(avatarImg?.getAttribute("src") ?? "");
 
     const ratingSvg = art.querySelector(".inline-rating svg") as SVGSVGElement | null;
     const rating = ratingSvg?.getAttribute("aria-label") ?? null;
@@ -383,52 +428,49 @@ export function parseLetterboxdReviewsHtml(
   return reviews;
 }
 
-// Scrape reviews directly from letterboxd.com — bypasses Stremboxd's 2-review
-// English-only limit. Returns up to 12 reviews with full text, author, avatar,
-// rating stars, language, and date.
-async function fetchWithCloudflareBypass(url: string): Promise<Response> {
+// Uses safeFetch directly so harbor_fetch's SSRF and HTTPS-downgrade policy is never bypassed.
+async function fetchLetterboxdPage(url: string, signal?: AbortSignal): Promise<Response> {
   const headers: Record<string, string> = {
     Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
   };
-  try {
-    const res = await fetch(url, { headers });
-    return res;
-  } catch (e) {
-    console.warn("[Letterboxd] safeFetch failed, trying tauri plugin:", e);
-    try {
-      const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
-      const res = await tauriFetch(url, { headers });
-      return res;
-    } catch (e2) {
-      console.error("[Letterboxd] tauriFetch also failed:", e2);
-      throw e2;
-    }
-  }
+  return fetch(url, { headers, signal });
 }
 
 type FilmPageResult =
-  | { html: string; slug: string; status: number }
-  | { html: null; slug: null; status: number };
+  | { html: string; slug: string; status: number; blocked?: false }
+  | { html: null; slug: null; status: number; blocked?: boolean };
 
-async function fetchFilmPageHtml(url: string): Promise<FilmPageResult> {
+async function fetchFilmPageHtml(
+  url: string,
+  opts?: { signal?: AbortSignal; expectedImdbId?: string },
+): Promise<FilmPageResult> {
   try {
-    const res = await fetchWithCloudflareBypass(url);
+    const res = await fetchLetterboxdPage(url, opts?.signal);
+    if (res.status === 429) {
+      return { html: null, slug: null, status: res.status, blocked: true };
+    }
     if (!res.ok) {
       return { html: null, slug: null, status: res.status };
     }
     const html = await res.text();
-    if (isCloudflareChallengeHtml(html)) {
+    if (isCloudflareChallengeResponse(res, html)) {
       console.warn(`[Letterboxd] Cloudflare challenge detected for ${url}`);
-      return { html: null, slug: null, status: res.status };
+      return { html: null, slug: null, status: res.status, blocked: true };
     }
     const finalUrl = res.headers?.get?.(FINAL_URL_HEADER) || res.url || null;
     const slug = extractCanonicalFilmSlug(html, finalUrl);
     if (!slug) {
       return { html: null, slug: null, status: res.status };
     }
+    if (opts?.expectedImdbId && !pageMatchesImdbId(html, opts.expectedImdbId)) {
+      return { html: null, slug: null, status: res.status };
+    }
     return { html, slug, status: res.status };
   } catch (e) {
+    if (opts?.signal?.aborted) {
+      return { html: null, slug: null, status: 0, blocked: true };
+    }
     console.error(`[Letterboxd] film page fetch error (${url}):`, e);
     return { html: null, slug: null, status: 0 };
   }
@@ -437,7 +479,7 @@ async function fetchFilmPageHtml(url: string): Promise<FilmPageResult> {
 // Fetch popular reviews from the film's canonical page (letterboxd.com/film/{slug}/),
 // which returns 200 OK without Cloudflare challenges, unlike /imdb/{imdbId}/ and /reviews/.
 // Resolves IMDb ID -> slug via: (1) LRU slug cache, (2) Stremboxd LID -> boxd.it/{lid}
-// redirect, (3) Wikidata SPARQL P345 -> P6127 fallback.
+// redirect or /film/{slug}/, (3) Wikidata SPARQL P345 -> P6127 fallback.
 export async function fetchLetterboxdReviewsDirect(
   imdbId: string,
   optionsOrPage?: FetchLetterboxdReviewsOptions | number,
@@ -446,44 +488,61 @@ export async function fetchLetterboxdReviewsDirect(
   const options = typeof optionsOrPage === "object" && optionsOrPage !== null ? optionsOrPage : {};
   const configSegment = options.configSegment || DEFAULT_REVIEW_CONFIG;
   const userToken = options.userToken;
+  const signal = options.signal;
+
+  if (!/^tt\d+$/.test(imdbId) || signal?.aborted) {
+    return { reviews: [], hasNext: false, slug: null };
+  }
+
+  const triedUrls = new Set<string>();
+  const tryPage = async (url: string): Promise<FilmPageResult> => {
+    if (signal?.aborted) return { html: null, slug: null, status: 0, blocked: true };
+    if (triedUrls.has(url)) return { html: null, slug: null, status: 0 };
+    triedUrls.add(url);
+    return fetchFilmPageHtml(url, { signal, expectedImdbId: imdbId });
+  };
 
   let pageResult: FilmPageResult = { html: null, slug: null, status: 0 };
 
   // Step 1: Cached canonical slug
   const cachedSlug = getCachedFilmSlug(imdbId);
   if (cachedSlug) {
-    pageResult = await fetchFilmPageHtml(
-      `https://letterboxd.com/film/${encodeURIComponent(cachedSlug)}/`,
-    );
+    pageResult = await tryPage(`https://letterboxd.com/film/${encodeURIComponent(cachedSlug)}/`);
+    if (!pageResult.html && pageResult.status === 404) {
+      deleteCachedFilmSlug(imdbId);
+    }
   }
 
   // Step 2: Stremboxd primary resolution (full-mode resolve-film or public meta -> boxd.it/{lid})
-  if (!pageResult.html && userToken) {
+  if (!pageResult.html && !pageResult.blocked && userToken) {
     try {
       const film = await resolveLetterboxdFilm(imdbId, userToken);
-      if (film?.id) {
-        pageResult = await fetchFilmPageHtml(`https://boxd.it/${encodeURIComponent(film.id)}`);
+      if (film?.id && !signal?.aborted) {
+        pageResult = await tryPage(`https://boxd.it/${encodeURIComponent(film.id)}`);
       }
     } catch {
       /* fall through to public meta */
     }
   }
 
-  if (!pageResult.html) {
+  if (!pageResult.html && !pageResult.blocked && !signal?.aborted) {
     try {
       const meta = await fetchStremboxdMeta(configSegment, imdbId);
       const target = extractLetterboxdTargetFromMeta(meta);
       if (target?.kind === "lid") {
-        pageResult = await fetchFilmPageHtml(`https://boxd.it/${encodeURIComponent(target.value)}`);
-        if (!pageResult.html && pageResult.status === 404 && /^[a-z0-9-]+$/.test(target.value)) {
-          pageResult = await fetchFilmPageHtml(
+        pageResult = await tryPage(`https://boxd.it/${encodeURIComponent(target.value)}`);
+        if (!pageResult.html && !pageResult.blocked && /^[a-z0-9-]+$/.test(target.value)) {
+          pageResult = await tryPage(
             `https://letterboxd.com/film/${encodeURIComponent(target.value)}/`,
           );
         }
       } else if (target?.kind === "slug") {
-        pageResult = await fetchFilmPageHtml(
+        pageResult = await tryPage(
           `https://letterboxd.com/film/${encodeURIComponent(target.value)}/`,
         );
+        if (!pageResult.html && !pageResult.blocked && /^[A-Za-z0-9]{2,6}$/.test(target.value)) {
+          pageResult = await tryPage(`https://boxd.it/${encodeURIComponent(target.value)}`);
+        }
       }
     } catch {
       /* fall through to Wikidata */
@@ -491,12 +550,10 @@ export async function fetchLetterboxdReviewsDirect(
   }
 
   // Step 3: Wikidata P345 -> P6127 fallback
-  if (!pageResult.html) {
-    const wikiSlug = await fetchLetterboxdSlugFromWikidata(imdbId);
+  if (!pageResult.html && !pageResult.blocked && !signal?.aborted) {
+    const wikiSlug = await fetchLetterboxdSlugFromWikidata(imdbId, signal);
     if (wikiSlug) {
-      pageResult = await fetchFilmPageHtml(
-        `https://letterboxd.com/film/${encodeURIComponent(wikiSlug)}/`,
-      );
+      pageResult = await tryPage(`https://letterboxd.com/film/${encodeURIComponent(wikiSlug)}/`);
     }
   }
 
@@ -505,7 +562,7 @@ export async function fetchLetterboxdReviewsDirect(
   }
 
   setCachedFilmSlug(imdbId, pageResult.slug);
-  const reviewsPageUrl = `https://letterboxd.com/film/${pageResult.slug}/reviews/`;
+  const reviewsPageUrl = `https://letterboxd.com/film/${encodeURIComponent(pageResult.slug)}/reviews/`;
   const reviews = parseLetterboxdReviewsHtml(pageResult.html, reviewsPageUrl);
   return { reviews, hasNext: false, slug: pageResult.slug };
 }
@@ -524,22 +581,21 @@ export async function fetchLetterboxdFriendsReviews(
   }
   if (!slug) return [];
 
-  const friendsUrl = `https://letterboxd.com/${encodeURIComponent(username)}/friends/film/${slug}/reviews/`;
+  const friendsUrl = `https://letterboxd.com/${encodeURIComponent(username)}/friends/film/${encodeURIComponent(slug)}/reviews/`;
   let friendsHtml: string;
   try {
-    const res = await fetchWithCloudflareBypass(friendsUrl);
+    const res = await fetchLetterboxdPage(friendsUrl, options?.signal);
     if (!res.ok) {
       console.warn(`[Letterboxd] friends reviews HTTP ${res.status}`);
       return [];
     }
     friendsHtml = await res.text();
+    if (isCloudflareChallengeResponse(res, friendsHtml)) {
+      console.warn("[Letterboxd] Cloudflare on friends reviews");
+      return [];
+    }
   } catch (e) {
     console.error("[Letterboxd] friends reviews fetch error:", e);
-    return [];
-  }
-
-  if (isCloudflareChallengeHtml(friendsHtml)) {
-    console.warn("[Letterboxd] Cloudflare on friends reviews");
     return [];
   }
 

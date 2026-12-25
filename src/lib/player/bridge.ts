@@ -154,6 +154,7 @@ export type PlayerBridge = {
     origin?: SubtitleSelectionOrigin,
   ) => Promise<boolean>;
   getSelectedTrackCues: () => SubCue[] | null;
+  getSecondaryTrackCues?: () => SubCue[] | null;
   getSelectedTrackUrl: () => string | null;
   setAudioNormalize: (on: boolean) => void;
   setAudioProfile?: (profile: string) => void;

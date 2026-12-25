@@ -587,6 +587,10 @@ async fn harbor_fetch_inner(
     };
     let mut redirect_count = 0usize;
 
+    let mut visited_hosts: Vec<String> = Vec::new();
+    if let Some(h) = original_host.as_deref() {
+        visited_hosts.push(h.to_string());
+    }
     let mut res = loop {
         let pinned_client = if public_network_only {
             Some(public_http_client(&current_url).await?)
@@ -674,6 +678,11 @@ async fn harbor_fetch_inner(
                 ],
             );
         }
+        if let Some(next_host) = next_url.host_str() {
+            if !visited_hosts.iter().any(|h| h == next_host) {
+                visited_hosts.push(next_host.to_string());
+            }
+        }
         current_url = next_url;
     };
 
@@ -721,22 +730,16 @@ async fn harbor_fetch_inner(
     };
 
     if is_cloudflare_challenge(status, cf_mitigated.as_deref(), &body) {
-        if let Some(h) = original_host.as_deref() {
-            crate::cf_solver::cf_invalidate(h);
-        }
         if let Some(final_host) = current_url.host_str() {
-            if original_host.as_deref() != Some(final_host) {
-                crate::cf_solver::cf_invalidate(final_host);
+            if !visited_hosts.iter().any(|h| h == final_host) {
+                visited_hosts.push(final_host.to_string());
             }
         }
-        let solver_ok = original_host
-            .as_deref()
-            .map(solver_host_allowed)
-            .unwrap_or(false)
-            && current_url
-                .host_str()
-                .map(solver_host_allowed)
-                .unwrap_or(false);
+        for host in &visited_hosts {
+            crate::cf_solver::cf_invalidate(host);
+        }
+        let solver_ok =
+            !visited_hosts.is_empty() && visited_hosts.iter().all(|h| solver_host_allowed(h));
         // The solver returns text, not a byte-preserving/base64 response, and does not
         // participate in the caller's response-size contract. Binary/capped callers
         // must receive the original bounded response instead of bypassing those rules.
@@ -773,13 +776,15 @@ const BACKGROUND_PROVIDER_HOSTS: &[&str] = &[
     "api.introdb.app",
     "api.skipdb.tv",
     "letterboxd.com",
-    "www.letterboxd.com",
     "boxd.it",
+    "stremboxd.com",
 ];
 
 fn solver_host_allowed(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    !BACKGROUND_PROVIDER_HOSTS.contains(&host.as_str())
+    !BACKGROUND_PROVIDER_HOSTS
+        .iter()
+        .any(|blocked| host == *blocked || host.ends_with(&format!(".{blocked}")))
 }
 
 fn is_cloudflare_hard_block(body: &str) -> bool {
@@ -887,7 +892,7 @@ fn cross_origin_redirect_forwards_body(cross_origin: bool, body: &Option<Vec<u8>
 mod tests {
     use super::{
         apply_redirect_method, cross_origin_redirect_forwards_body, host_is_blocked_literal,
-        is_https_downgrade, is_public_network_ip, same_origin, solver_host_allowed, strip_headers,
+        is_https_downgrade, is_public_network_ip, same_origin, solver_host_allowed,
         validate_target,
     };
 
@@ -1025,11 +1030,23 @@ mod tests {
             "letterboxd.com",
             "Letterboxd.com.",
             "www.letterboxd.com",
+            "m.letterboxd.com",
+            "sub.letterboxd.com.",
             "boxd.it",
+            "www.boxd.it",
+            "stremboxd.com",
+            "api.stremboxd.com",
             "api.theintrodb.org",
         ] {
             assert!(!solver_host_allowed(host), "{host} should not use cf_solver");
         }
-        assert!(solver_host_allowed("example.com"));
+        for host in [
+            "example.com",
+            "notletterboxd.com",
+            "myboxd.it",
+            "notstremboxd.com",
+        ] {
+            assert!(solver_host_allowed(host), "{host} should be allowed");
+        }
     }
 }

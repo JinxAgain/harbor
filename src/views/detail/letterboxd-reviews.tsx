@@ -48,58 +48,74 @@ function LetterboxdReviewsInner({ meta, imdbId }: { meta: Meta; imdbId: string |
   const [filter, setFilter] = useState<Filter>("all");
   const [filmSlug, setFilmSlug] = useState<string | null>(null);
   const [tried, setTried] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [showAll, setShowAll] = useState(false); // "Load more" toggle
   const { settings } = useSettings();
   const [blurred, setBlurred] = useState(true);
   const reqIdRef = useRef(0);
 
-  const effectiveImdbId = imdbId ?? (meta.id.startsWith("tt") ? meta.id : null);
+  const rawImdbId = imdbId ?? meta.id;
+  const effectiveImdbId = rawImdbId && /^tt\d+$/.test(rawImdbId) ? rawImdbId : null;
+  const enabled = lb.isActive && meta.type !== "series" && Boolean(effectiveImdbId);
 
   useEffect(() => {
     setFilmSlug(null);
+    setReviews([]);
     setFilter("all");
     setBlurred(true);
-  }, [effectiveImdbId]);
+    setTried(false);
+    setLoadFailed(false);
+  }, [effectiveImdbId, enabled]);
 
-  const fetchReviews = useCallback(async () => {
-    const reqId = ++reqIdRef.current;
-    if (!effectiveImdbId) {
-      setTried(true);
-      return;
-    }
-    setLoading(true);
-    setReviews([]);
-    setShowAll(false);
-    try {
-      const result = await fetchLetterboxdReviewsDirect(effectiveImdbId, {
-        configSegment: lb.configSegment || undefined,
-        userToken: lb.session?.userToken,
-      });
-      if (reqId !== reqIdRef.current) return;
-      setReviews(result.reviews);
-      const matchedFromUrl =
-        result.reviews[0]?.url?.match(/letterboxd\.com\/film\/([^/]+)/)?.[1] ?? null;
-      setFilmSlug(result.slug ?? matchedFromUrl);
-    } catch (e) {
-      if (reqId !== reqIdRef.current) return;
-      console.error("[Letterboxd Reviews] fetch error:", e);
-    } finally {
-      if (reqId === reqIdRef.current) {
-        setLoading(false);
-        setTried(true);
+  const fetchReviews = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!enabled || !effectiveImdbId) return;
+      const reqId = ++reqIdRef.current;
+      setLoading(true);
+      setLoadFailed(false);
+      setReviews([]);
+      setShowAll(false);
+      try {
+        const result = await fetchLetterboxdReviewsDirect(effectiveImdbId, {
+          configSegment: lb.configSegment || undefined,
+          userToken: lb.session?.userToken,
+          signal,
+        });
+        if (reqId !== reqIdRef.current || signal?.aborted) return;
+        setReviews(result.reviews);
+        const matchedFromUrl =
+          result.reviews[0]?.url?.match(/letterboxd\.com\/film\/([a-z0-9-]+)\/?/i)?.[1] ?? null;
+        const resolvedSlug = result.slug ?? matchedFromUrl;
+        setFilmSlug(resolvedSlug);
+        setLoadFailed(resolvedSlug == null);
+      } catch (e) {
+        if (reqId !== reqIdRef.current || signal?.aborted) return;
+        setLoadFailed(true);
+        console.error("[Letterboxd Reviews] fetch error:", e);
+      } finally {
+        if (reqId === reqIdRef.current && !signal?.aborted) {
+          setLoading(false);
+          setTried(true);
+        }
       }
-    }
-  }, [effectiveImdbId, lb.configSegment, lb.session?.userToken]);
+    },
+    [enabled, effectiveImdbId, lb.configSegment, lb.session?.userToken],
+  );
 
   useEffect(() => {
-    fetchReviews();
-  }, [fetchReviews]);
+    if (!enabled) return;
+    const controller = new AbortController();
+    void fetchReviews(controller.signal);
+    return () => {
+      reqIdRef.current += 1;
+      controller.abort();
+    };
+  }, [enabled, fetchReviews]);
 
-  if (!lb.isActive || meta.type === "series") return null;
-  if (!effectiveImdbId) return null;
+  if (!enabled || !effectiveImdbId) return null;
 
-  // Skeleton while loading
-  if (loading && reviews.length === 0) {
+  // Skeleton while loading or before the first attempt settles
+  if (!tried || (loading && reviews.length === 0)) {
     return (
       <section>
         <div className="mb-5 flex items-center gap-2">
@@ -122,30 +138,40 @@ function LetterboxdReviewsInner({ meta, imdbId }: { meta: Meta; imdbId: string |
     );
   }
 
-  // Fallback if nothing loaded
-  if (tried && reviews.length === 0 && !loading) {
+  // Fallback only when loading failed (valid films with 0 popular reviews keep the full header)
+  if (tried && loadFailed && reviews.length === 0 && !loading) {
     const filmUrl = filmSlug
-      ? `https://letterboxd.com/film/${filmSlug}/reviews/`
-      : effectiveImdbId
-        ? `https://letterboxd.com/imdb/${effectiveImdbId}/reviews/`
-        : null;
+      ? `https://letterboxd.com/film/${encodeURIComponent(filmSlug)}/reviews/`
+      : `https://letterboxd.com/imdb/${encodeURIComponent(effectiveImdbId)}/`;
     return (
       <section>
-        <div className="mb-5 flex items-center gap-2">
-          <MessageCircle size={18} className="text-amber-300" />
-          <h2 className="text-[20px] font-bold text-ink">{t("Letterboxd Reviews")}</h2>
+        <div className="mb-5 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
+            <MessageCircle size={18} className="text-amber-300" />
+            <h2 className="text-[20px] font-bold text-ink">{t("Letterboxd Reviews")}</h2>
+          </div>
+          <HoverTooltip label={t("Refresh")} align="center" className="shrink-0">
+            <button
+              type="button"
+              onClick={() => void fetchReviews()}
+              disabled={loading}
+              aria-label={t("Refresh")}
+              className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/[0.06] text-ink-muted transition-colors hover:bg-white/[0.10] hover:text-ink disabled:opacity-50"
+            >
+              {loading ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+            </button>
+          </HoverTooltip>
         </div>
         <div className="rounded-xl border border-edge-soft bg-elevated/40 p-5 text-center">
           <p className="text-[14px] text-ink-muted">{t("Reviews couldn't be loaded right now.")}</p>
-          {filmUrl && (
-            <button
-              onClick={() => openUrl(filmUrl)}
-              className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-ink px-4 py-2 text-[13px] font-semibold text-canvas transition-transform hover:scale-[1.02]"
-            >
-              {t("View on Letterboxd")}
-              <ExternalLink size={12} strokeWidth={2.2} />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => openUrl(filmUrl)}
+            className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-ink px-4 py-2 text-[13px] font-semibold text-canvas transition-transform hover:scale-[1.02]"
+          >
+            {t("View on Letterboxd")}
+            <ExternalLink size={12} strokeWidth={2.2} />
+          </button>
         </div>
       </section>
     );
@@ -156,13 +182,13 @@ function LetterboxdReviewsInner({ meta, imdbId }: { meta: Meta; imdbId: string |
   const visible = showAll ? reviews : reviews.slice(0, VISIBLE_COUNT);
   const hiddenCount = reviews.length - visible.length;
 
-  const reviewsUrl = filmSlug ? `https://letterboxd.com/film/${filmSlug}/reviews/` : null;
+  const reviewsUrl = filmSlug
+    ? `https://letterboxd.com/film/${encodeURIComponent(filmSlug)}/reviews/`
+    : null;
   const friendsReviewsUrl =
     filmSlug && lb.username
-      ? `https://letterboxd.com/${encodeURIComponent(lb.username)}/friends/film/${filmSlug}/reviews/`
-      : effectiveImdbId
-        ? `https://letterboxd.com/imdb/${effectiveImdbId}/reviews/`
-        : null;
+      ? `https://letterboxd.com/${encodeURIComponent(lb.username)}/friends/film/${encodeURIComponent(filmSlug)}/reviews/`
+      : `https://letterboxd.com/imdb/${encodeURIComponent(effectiveImdbId)}/`;
 
   return (
     <section>
@@ -203,7 +229,8 @@ function LetterboxdReviewsInner({ meta, imdbId }: { meta: Meta; imdbId: string |
           {/* Refresh */}
           <HoverTooltip label={t("Refresh")} align="center" className="shrink-0">
             <button
-              onClick={() => fetchReviews()}
+              type="button"
+              onClick={() => void fetchReviews()}
               disabled={loading}
               aria-label={t("Refresh")}
               className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/[0.06] text-ink-muted transition-colors hover:bg-white/[0.10] hover:text-ink disabled:opacity-50"
@@ -214,6 +241,7 @@ function LetterboxdReviewsInner({ meta, imdbId }: { meta: Meta; imdbId: string |
 
           {reviewsUrl && (
             <button
+              type="button"
               onClick={() => openUrl(reviewsUrl)}
               className="flex items-center gap-1.5 rounded-lg bg-white/[0.06] px-3 py-1.5 text-[12px] font-medium text-ink-muted transition-colors hover:bg-white/[0.10] hover:text-ink"
             >
@@ -231,6 +259,7 @@ function LetterboxdReviewsInner({ meta, imdbId }: { meta: Meta; imdbId: string |
           </p>
           {friendsReviewsUrl && (
             <button
+              type="button"
               onClick={() => openUrl(friendsReviewsUrl)}
               className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-ink px-4 py-2 text-[13px] font-semibold text-canvas transition-transform hover:scale-[1.02]"
             >
@@ -360,6 +389,8 @@ function FilterBtn({
 }) {
   return (
     <button
+      type="button"
+      aria-pressed={active}
       onClick={onClick}
       className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors ${
         active ? "bg-ink text-canvas" : "text-ink-muted hover:bg-raised hover:text-ink"

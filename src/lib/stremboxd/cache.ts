@@ -68,6 +68,9 @@ export function getCachedFilmSlug(imdbId: string): string | undefined {
 export function setCachedFilmSlug(imdbId: string, slug: string): void {
   write(filmSlugs, imdbId, slug, TTL_FILM_SLUG, MAX_FILM_SLUGS);
 }
+export function deleteCachedFilmSlug(imdbId: string): void {
+  filmSlugs.delete(imdbId);
+}
 
 export function invalidateLetterboxdCache(): void {
   manifests.clear();

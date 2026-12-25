@@ -160,6 +160,7 @@ export function MenuBody(props: SubtitleMenuProps & { onClose: () => void }) {
         engine={props.engine ?? "html5"}
         count={visibleVariants.length}
         selectedTrack={selectedTrack}
+        secondaryTrack={secondaryTrack}
         hasSecondary={secondaryTrack != null}
         delaySec={delaySec}
         delayNonZero={delayNonZero}

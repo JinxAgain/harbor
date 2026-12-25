@@ -232,6 +232,17 @@ pub struct AlignSubtitlesRequest {
     pub scope: AutoSyncCandidateScope,
     pub selected_track: SubtitleCandidateInput,
     pub candidates: Vec<SubtitleCandidateInput>,
+    #[serde(default)]
+    pub fallback_reference_track: Option<SubtitleCandidateInput>,
+    #[serde(default)]
+    pub skip_embedded: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferenceKind {
+    Embedded,
+    Primary,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -282,6 +293,7 @@ pub struct AlignSubtitlesResponse {
     pub matched_cue_count: usize,
     pub total_cue_count: usize,
     pub reference_track_label: Option<String>,
+    pub reference_kind: Option<ReferenceKind>,
 }
 
 impl AlignSubtitlesResponse {
@@ -303,6 +315,7 @@ impl AlignSubtitlesResponse {
             matched_cue_count: 0,
             total_cue_count: 0,
             reference_track_label: None,
+            reference_kind: None,
         }
     }
 }
@@ -363,66 +376,149 @@ pub async fn subsync_align_subtitles(
     let mut cancel_rx = cancel.subscribe();
     let media_headers = request.media_headers.clone().unwrap_or_default();
 
-    let loaded_selected_fut = load_candidate_subtitle(&request.selected_track, cancel.clone(), true);
-    let container_fut = load_embedded_timeline(&request.media_url, &media_headers);
+    let (container_outcome, loaded_selected) = if request.skip_embedded {
+        let loaded_sel = tokio::select! {
+            biased;
+            _ = wait_cancelled(&mut cancel_rx) => {
+                return Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled));
+            }
+            res = load_candidate_subtitle(&request.selected_track, cancel.clone(), true) => res,
+        };
+        (ContainerLoadOutcome::NoSubtitleTracks, loaded_sel)
+    } else {
+        let loaded_selected_fut = load_candidate_subtitle(&request.selected_track, cancel.clone(), true);
+        let container_fut = load_embedded_timeline(&request.media_url, &media_headers);
 
-    let (container_outcome, loaded_selected) = tokio::select! {
-        biased;
-        _ = wait_cancelled(&mut cancel_rx) => {
-            return Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled));
+        tokio::select! {
+            biased;
+            _ = wait_cancelled(&mut cancel_rx) => {
+                return Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled));
+            }
+            res = async { tokio::join!(container_fut, loaded_selected_fut) } => res,
         }
-        res = async { tokio::join!(container_fut, loaded_selected_fut) } => res,
     };
     if cancel.is_cancelled() {
         return Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled));
     }
 
-    let timeline = match container_outcome {
-        ContainerLoadOutcome::Ready(tl) => tl,
-        ContainerLoadOutcome::NoSubtitleTracks => {
-            return Ok(AlignSubtitlesResponse::empty(AlignOutcome::NoSubtitleTracks));
-        }
-        ContainerLoadOutcome::NoUsableReference => {
-            return Ok(AlignSubtitlesResponse::empty(AlignOutcome::NoUsableReference));
-        }
-        ContainerLoadOutcome::Unavailable => {
-            return Ok(AlignSubtitlesResponse::empty(
-                AlignOutcome::ContainerUnavailable,
-            ));
-        }
-    };
+    let (mut primary_refs, mut forced_refs, mut ref_activity_cache, mut reference_kind, fallback_empty_outcome) =
+        match container_outcome {
+            ContainerLoadOutcome::Ready(tl) => {
+                let cancel_prep = cancel.flag();
+                let (p, f, cache) = tokio::task::spawn_blocking(move || {
+                    let (mut primary_refs, mut forced_refs) =
+                        select_and_filter_references(&tl.tracks, &cancel_prep);
+                    if cancel_prep.load(Ordering::Relaxed) {
+                        return (Vec::new(), Vec::new(), HashMap::new());
+                    }
+                    if primary_refs.is_empty() && !forced_refs.is_empty() {
+                        primary_refs = std::mem::take(&mut forced_refs);
+                    }
+                    let mut ref_activity_cache: HashMap<String, Option<PreparedActivity>> =
+                        HashMap::new();
+                    for track in primary_refs.iter().chain(forced_refs.iter()) {
+                        if !ref_activity_cache.contains_key(&track.key) {
+                            let act = if track.sampled {
+                                None
+                            } else {
+                                prepare_unit_activity(&track.cues)
+                            };
+                            ref_activity_cache.insert(track.key.clone(), act);
+                        }
+                    }
+                    (primary_refs, forced_refs, ref_activity_cache)
+                })
+                .await
+                .map_err(|e| format!("autosync reference prep failed: {e}"))?;
+                (
+                    p,
+                    f,
+                    cache,
+                    ReferenceKind::Embedded,
+                    AlignOutcome::NoUsableReference,
+                )
+            }
+            ContainerLoadOutcome::NoSubtitleTracks => (
+                Vec::new(),
+                Vec::new(),
+                HashMap::new(),
+                ReferenceKind::Embedded,
+                AlignOutcome::NoSubtitleTracks,
+            ),
+            ContainerLoadOutcome::NoUsableReference => (
+                Vec::new(),
+                Vec::new(),
+                HashMap::new(),
+                ReferenceKind::Embedded,
+                AlignOutcome::NoUsableReference,
+            ),
+            ContainerLoadOutcome::Unavailable => {
+                return Ok(AlignSubtitlesResponse::empty(
+                    AlignOutcome::ContainerUnavailable,
+                ));
+            }
+        };
 
-    let cancel_prep = cancel.flag();
-    let (primary_refs, forced_refs, ref_activity_cache) = tokio::task::spawn_blocking(move || {
-        let (mut primary_refs, mut forced_refs) =
-            select_and_filter_references(&timeline.tracks, &cancel_prep);
-        if cancel_prep.load(Ordering::Relaxed) {
-            return (Vec::new(), Vec::new(), HashMap::new());
-        }
-        if primary_refs.is_empty() && !forced_refs.is_empty() {
-            primary_refs = std::mem::take(&mut forced_refs);
-        }
-        let mut ref_activity_cache: HashMap<String, Option<PreparedActivity>> = HashMap::new();
-        for track in primary_refs.iter().chain(forced_refs.iter()) {
-            if !ref_activity_cache.contains_key(&track.key) {
-                let act = if track.sampled {
-                    None
-                } else {
-                    prepare_unit_activity(&track.cues)
-                };
-                ref_activity_cache.insert(track.key.clone(), act);
+    if cancel.is_cancelled() {
+        return Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled));
+    }
+
+    if primary_refs.is_empty() && forced_refs.is_empty() {
+        if let Some(ref fallback_input) = request.fallback_reference_track {
+            let loaded_fallback = tokio::select! {
+                biased;
+                _ = wait_cancelled(&mut cancel_rx) => {
+                    return Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled));
+                }
+                res = load_candidate_subtitle(fallback_input, cancel.clone(), true) => res,
+            };
+            if cancel.is_cancelled() {
+                return Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled));
+            }
+            if let Some(loaded_ref) = loaded_fallback {
+                let cues_ok = loaded_ref.cues.len() >= MIN_FULL_DIALOGUE_CUES
+                    && reference_span_ms(&loaded_ref.cues) >= MIN_INDEXED_REFERENCE_SPAN_MS;
+                if cues_ok {
+                    let ref_track = ReferenceTrack {
+                        key: format!("fallback-primary:{}", fallback_input.url),
+                        language: fallback_input.lang.clone(),
+                        label: fallback_input
+                            .title
+                            .clone()
+                            .or_else(|| Some("Primary subtitle".to_string())),
+                        cues: loaded_ref.cues,
+                        is_forced: false,
+                        is_commentary: false,
+                        is_descriptive: false,
+                        is_sdh: false,
+                        sampled: false,
+                    };
+                    let ref_key = ref_track.key.clone();
+                    let ref_cues_for_act = ref_track.cues.clone();
+                    let act = tokio::task::spawn_blocking(move || {
+                        prepare_unit_activity(&ref_cues_for_act)
+                    })
+                    .await
+                    .map_err(|e| format!("autosync fallback reference prep failed: {e}"))?;
+                    ref_activity_cache.insert(ref_key, act);
+                    primary_refs = vec![ref_track];
+                    forced_refs = Vec::new();
+                    reference_kind = ReferenceKind::Primary;
+                }
             }
         }
-        (primary_refs, forced_refs, ref_activity_cache)
-    })
-    .await
-    .map_err(|e| format!("autosync reference prep failed: {e}"))?;
+    }
 
     if cancel.is_cancelled() {
         return Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled));
     }
     if primary_refs.is_empty() && forced_refs.is_empty() {
-        return Ok(AlignSubtitlesResponse::empty(AlignOutcome::NoUsableReference));
+        let outcome = if request.skip_embedded {
+            AlignOutcome::NoUsableReference
+        } else {
+            fallback_empty_outcome
+        };
+        return Ok(AlignSubtitlesResponse::empty(outcome));
     }
 
     let primary_refs = Arc::new(primary_refs);
@@ -453,7 +549,7 @@ pub async fn subsync_align_subtitles(
             if cancel.is_cancelled() {
                 return Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled));
             }
-            finalize_pool_response(&request, eval, &request.selected_track.url, &cancel).await
+            finalize_pool_response(&request, eval, &request.selected_track.url, reference_kind, &cancel).await
         }
         AutoSyncCandidateScope::SelectedThenSearch => {
             let mut selected_confirmed_no_fit = false;
@@ -476,6 +572,7 @@ pub async fn subsync_align_subtitles(
                         &request,
                         first_eval,
                         &request.selected_track.url,
+                        reference_kind,
                         &cancel,
                     )
                     .await;
@@ -516,7 +613,7 @@ pub async fn subsync_align_subtitles(
             if cancel.is_cancelled() {
                 return Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled));
             }
-            finalize_pool_response(&request, alt_eval, &request.selected_track.url, &cancel).await
+            finalize_pool_response(&request, alt_eval, &request.selected_track.url, reference_kind, &cancel).await
         }
         AutoSyncCandidateScope::StartupSearch => {
             let selected_eval = if !selected_only_list.is_empty() {
@@ -547,6 +644,7 @@ pub async fn subsync_align_subtitles(
                             &request,
                             ev,
                             &request.selected_track.url,
+                            reference_kind,
                             &cancel,
                         )
                         .await;
@@ -617,7 +715,7 @@ pub async fn subsync_align_subtitles(
                     },
                 },
             };
-            finalize_pool_response(&request, merged_eval, &request.selected_track.url, &cancel).await
+            finalize_pool_response(&request, merged_eval, &request.selected_track.url, reference_kind, &cancel).await
         }
     }
 }
@@ -985,6 +1083,7 @@ async fn finalize_pool_response(
     request: &AlignSubtitlesRequest,
     eval: PoolEvalResult,
     selected_url: &str,
+    reference_kind: ReferenceKind,
     cancel: &RunCancellation,
 ) -> Result<AlignSubtitlesResponse, String> {
     if cancel.is_cancelled() {
@@ -1026,6 +1125,7 @@ async fn finalize_pool_response(
             matched_cue_count,
             total_cue_count,
             reference_track_label: winner.reference.label,
+            reference_kind: Some(reference_kind),
         });
     }
 
@@ -1128,6 +1228,7 @@ async fn finalize_pool_response(
         matched_cue_count,
         total_cue_count,
         reference_track_label: winner.reference.label,
+        reference_kind: Some(reference_kind),
     })
 }
 
@@ -2444,6 +2545,8 @@ mod tests {
                 sub_id: None,
             },
             candidates: Vec::new(),
+            fallback_reference_track: None,
+            skip_embedded: false,
         }
     }
 
@@ -2592,7 +2695,13 @@ Dialogue: 0,0:00:10.00,0:00:12.00,Default,,0,0,0,,Line 4
         };
 
         let cancel = RunCancellation::new();
-        let resp = finalize_pool_response(&req, eval, &req.selected_track.url, &cancel)
+        let resp = finalize_pool_response(
+            &req,
+            eval,
+            &req.selected_track.url,
+            ReferenceKind::Embedded,
+            &cancel,
+        )
             .await
             .expect("finalize");
         assert_eq!(resp.outcome, AlignOutcome::Synced);
@@ -2639,6 +2748,7 @@ Dialogue: 0,0:00:10.00,0:00:12.00,Default,,0,0,0,,Line 4
                 confirmed_no_fit: false,
             },
             &req_zero.selected_track.url,
+            ReferenceKind::Embedded,
             &cancel,
         )
         .await
@@ -2668,6 +2778,7 @@ Dialogue: 0,0:00:10.00,0:00:12.00,Default,,0,0,0,,Line 4
                 confirmed_no_fit: false,
             },
             &req_tol.selected_track.url,
+            ReferenceKind::Embedded,
             &cancel,
         )
         .await
@@ -2695,6 +2806,7 @@ Dialogue: 0,0:00:10.00,0:00:12.00,Default,,0,0,0,,Line 4
                 confirmed_no_fit: false,
             },
             &req_bad.selected_track.url,
+            ReferenceKind::Embedded,
             &cancel,
         )
         .await
@@ -3055,6 +3167,263 @@ Dialogue: 0,0:00:10.00,0:00:12.00,Default,,0,0,0,,Line 4
             .unwrap();
         assert!(is_path_inside_autosync_temp_dir(std::path::Path::new(&inside)));
         let _ = std::fs::remove_file(&inside);
+    }
+
+    fn make_synthetic_srt(count: usize, step_ms: i64, offset_ms: i64, dur_ms: i64) -> String {
+        fn fmt_ts(ms: i64) -> String {
+            let clamped = ms.max(0);
+            let h = clamped / 3_600_000;
+            let m = (clamped % 3_600_000) / 60_000;
+            let s = (clamped % 60_000) / 1_000;
+            let rem = clamped % 1_000;
+            format!("{h:02}:{m:02}:{s:02},{rem:03}")
+        }
+        let mut out = String::new();
+        for i in 0..count {
+            let start = 5_000 + (i as i64) * step_ms + offset_ms;
+            let end = start + dur_ms;
+            out.push_str(&format!(
+                "{}\n{} --> {}\nLine {}\n\n",
+                i + 1,
+                fmt_ts(start),
+                fmt_ts(end),
+                i + 1
+            ));
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn fallback_primary_reference_aligns_shifted_secondary_and_reports_primary_kind() {
+        let primary_srt = make_synthetic_srt(30, 3_500, 0, 1_800);
+        let secondary_srt = make_synthetic_srt(30, 3_500, 2_500, 1_800);
+
+        let req = AlignSubtitlesRequest {
+            run_id: format!("fallback-primary-{}", uuid::Uuid::new_v4()),
+            media_url: "file:///nonexistent/no-embedded.mp4".to_string(),
+            media_headers: None,
+            mode: AutoSyncMode::Quick,
+            tolerance_ms: 200,
+            scope: AutoSyncCandidateScope::SelectedOnly,
+            selected_track: SubtitleCandidateInput {
+                url: "memory://secondary.srt".to_string(),
+                local_path: None,
+                inline_text: Some(secondary_srt),
+                format: Some("srt".to_string()),
+                lang: Some("de".to_string()),
+                title: Some("German".to_string()),
+                release: None,
+                filename: None,
+                season: None,
+                episode: None,
+                headers: None,
+                local_trusted: None,
+                download_auth: None,
+                sub_id: None,
+            },
+            candidates: Vec::new(),
+            fallback_reference_track: Some(SubtitleCandidateInput {
+                url: "memory://primary.srt".to_string(),
+                local_path: None,
+                inline_text: Some(primary_srt),
+                format: Some("srt".to_string()),
+                lang: Some("zh".to_string()),
+                title: Some("Chinese".to_string()),
+                release: None,
+                filename: None,
+                season: None,
+                episode: None,
+                headers: None,
+                local_trusted: None,
+                download_auth: None,
+                sub_id: None,
+            }),
+            skip_embedded: true,
+        };
+
+        let res = subsync_align_subtitles(req).await.unwrap();
+        assert_eq!(res.outcome, AlignOutcome::Synced);
+        assert_eq!(res.reference_kind, Some(ReferenceKind::Primary));
+        assert!(
+            (res.median_offset_ms + 2_500).abs() <= 150,
+            "expected ~-2500ms shift, got {}ms",
+            res.median_offset_ms
+        );
+        if let Some(p) = res.retimed_path {
+            let _ = std::fs::remove_file(p);
+        }
+        if let Some(p) = res.selected_original_path {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    #[tokio::test]
+    async fn fallback_primary_reference_within_tolerance_and_short_reference_rejection() {
+        let primary_srt = make_synthetic_srt(30, 3_500, 0, 1_800);
+        let secondary_in_sync = make_synthetic_srt(30, 3_500, 50, 1_800);
+
+        let req_tol = AlignSubtitlesRequest {
+            run_id: format!("fallback-tol-{}", uuid::Uuid::new_v4()),
+            media_url: "file:///nonexistent/no-embedded.mp4".to_string(),
+            media_headers: None,
+            mode: AutoSyncMode::Quick,
+            tolerance_ms: 200,
+            scope: AutoSyncCandidateScope::SelectedOnly,
+            selected_track: SubtitleCandidateInput {
+                url: "memory://secondary-tol.srt".to_string(),
+                local_path: None,
+                inline_text: Some(secondary_in_sync.clone()),
+                format: Some("srt".to_string()),
+                lang: Some("de".to_string()),
+                title: Some("German".to_string()),
+                release: None,
+                filename: None,
+                season: None,
+                episode: None,
+                headers: None,
+                local_trusted: None,
+                download_auth: None,
+                sub_id: None,
+            },
+            candidates: Vec::new(),
+            fallback_reference_track: Some(SubtitleCandidateInput {
+                url: "memory://primary-tol.srt".to_string(),
+                local_path: None,
+                inline_text: Some(primary_srt),
+                format: Some("srt".to_string()),
+                lang: Some("zh".to_string()),
+                title: Some("Chinese".to_string()),
+                release: None,
+                filename: None,
+                season: None,
+                episode: None,
+                headers: None,
+                local_trusted: None,
+                download_auth: None,
+                sub_id: None,
+            }),
+            skip_embedded: true,
+        };
+        let res_tol = subsync_align_subtitles(req_tol).await.unwrap();
+        assert_eq!(res_tol.outcome, AlignOutcome::WithinTolerance);
+        assert_eq!(res_tol.reference_kind, Some(ReferenceKind::Primary));
+
+        let short_primary = make_synthetic_srt(3, 2_000, 0, 1_000);
+        let req_short = AlignSubtitlesRequest {
+            run_id: format!("fallback-short-{}", uuid::Uuid::new_v4()),
+            media_url: "file:///nonexistent/no-embedded.mp4".to_string(),
+            media_headers: None,
+            mode: AutoSyncMode::Quick,
+            tolerance_ms: 200,
+            scope: AutoSyncCandidateScope::SelectedOnly,
+            selected_track: SubtitleCandidateInput {
+                url: "memory://secondary-short.srt".to_string(),
+                local_path: None,
+                inline_text: Some(secondary_in_sync),
+                format: Some("srt".to_string()),
+                lang: Some("de".to_string()),
+                title: Some("German".to_string()),
+                release: None,
+                filename: None,
+                season: None,
+                episode: None,
+                headers: None,
+                local_trusted: None,
+                download_auth: None,
+                sub_id: None,
+            },
+            candidates: Vec::new(),
+            fallback_reference_track: Some(SubtitleCandidateInput {
+                url: "memory://primary-short.srt".to_string(),
+                local_path: None,
+                inline_text: Some(short_primary),
+                format: Some("srt".to_string()),
+                lang: Some("zh".to_string()),
+                title: Some("Chinese".to_string()),
+                release: None,
+                filename: None,
+                season: None,
+                episode: None,
+                headers: None,
+                local_trusted: None,
+                download_auth: None,
+                sub_id: None,
+            }),
+            skip_embedded: true,
+        };
+        let res_short = subsync_align_subtitles(req_short).await.unwrap();
+        assert_eq!(res_short.outcome, AlignOutcome::NoUsableReference);
+    }
+
+    #[tokio::test]
+    async fn fallback_primary_reference_allows_local_file_outside_temp_dir() {
+        let primary_srt = make_synthetic_srt(30, 3_500, 0, 1_800);
+        let secondary_srt = make_synthetic_srt(30, 3_500, 1_800, 1_800);
+        let local_primary = std::env::temp_dir().join(format!(
+            "harbor_test_saved_primary_{}.srt",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&local_primary, &primary_srt).unwrap();
+        assert!(!is_path_inside_autosync_temp_dir(&local_primary));
+
+        let req = AlignSubtitlesRequest {
+            run_id: format!("fallback-local-{}", uuid::Uuid::new_v4()),
+            media_url: "file:///nonexistent/no-embedded.mp4".to_string(),
+            media_headers: None,
+            mode: AutoSyncMode::Quick,
+            tolerance_ms: 200,
+            scope: AutoSyncCandidateScope::SelectedOnly,
+            selected_track: SubtitleCandidateInput {
+                url: "memory://secondary-local.srt".to_string(),
+                local_path: None,
+                inline_text: Some(secondary_srt),
+                format: Some("srt".to_string()),
+                lang: Some("de".to_string()),
+                title: Some("German".to_string()),
+                release: None,
+                filename: None,
+                season: None,
+                episode: None,
+                headers: None,
+                local_trusted: None,
+                download_auth: None,
+                sub_id: None,
+            },
+            candidates: Vec::new(),
+            fallback_reference_track: Some(SubtitleCandidateInput {
+                url: local_primary.to_string_lossy().into_owned(),
+                local_path: Some(local_primary.to_string_lossy().into_owned()),
+                inline_text: None,
+                format: Some("srt".to_string()),
+                lang: Some("zh".to_string()),
+                title: Some("Synced (SRT) · Chinese".to_string()),
+                release: None,
+                filename: None,
+                season: None,
+                episode: None,
+                headers: None,
+                local_trusted: None,
+                download_auth: None,
+                sub_id: None,
+            }),
+            skip_embedded: true,
+        };
+
+        let res = subsync_align_subtitles(req).await.unwrap();
+        let _ = std::fs::remove_file(&local_primary);
+        assert_eq!(res.outcome, AlignOutcome::Synced);
+        assert_eq!(res.reference_kind, Some(ReferenceKind::Primary));
+        assert!(
+            (res.median_offset_ms + 1_800).abs() <= 150,
+            "expected ~-1800ms shift, got {}ms",
+            res.median_offset_ms
+        );
+        if let Some(p) = res.retimed_path {
+            let _ = std::fs::remove_file(p);
+        }
+        if let Some(p) = res.selected_original_path {
+            let _ = std::fs::remove_file(p);
+        }
     }
 }
 

@@ -12,6 +12,7 @@ type Props = {
   engine: "html5" | "mpv";
   count: number;
   selectedTrack: TrackInfo | null;
+  secondaryTrack?: TrackInfo | null;
   hasSecondary: boolean;
   delaySec: number;
   delayNonZero: boolean;
@@ -25,7 +26,9 @@ export function MenuHeader(p: Props) {
   const autoSync = useAutoSyncHandle();
 
   const autoSyncOn = autoSync?.status === "analyzing" || autoSync?.status === "synced";
-  const canAutoSync = isDesktopTauri() && (p.selectedTrack?.external === true || autoSyncOn);
+  const canAutoSync =
+    isDesktopTauri() &&
+    (p.selectedTrack?.external === true || p.secondaryTrack?.external === true || autoSyncOn);
 
   return (
     <header className="flex items-center justify-between border-b border-edge-soft pe-4 ps-10 py-2.5">

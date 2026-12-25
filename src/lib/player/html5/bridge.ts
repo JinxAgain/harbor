@@ -846,10 +846,14 @@ export function createHtml5Bridge(): PlayerBridge {
     async addSubtitle(url, lang, title, select, metadata, origin = "manual"): Promise<boolean> {
       const requestMediaRevision = mediaRevision;
       const id = `ext-${subTracks.length}-${Date.now()}`;
+      const wantsSecondary = metadata?.selectSecondary === true && select !== true;
       const selectionRequest =
-        select === true && mainSubtitleSelection.claim(mediaRevision, origin)
+        !wantsSecondary && select === true && mainSubtitleSelection.claim(mediaRevision, origin)
           ? mainSubtitleSelection.begin(mediaRevision, id, activeSubId)
           : null;
+      const secondarySelectionRequest = wantsSecondary
+        ? secondarySubtitleSelection.begin(mediaRevision, id, secondarySubId)
+        : null;
       const prepared = takePreparedSubtitle(url);
       if (metadata?.replaceExisting === true && select === true && !selectionRequest) {
         prepared?.cleanup();
@@ -912,8 +916,50 @@ export function createHtml5Bridge(): PlayerBridge {
           const [oldTrack] = subTracks.splice(priorIdx, 1);
           oldTrack.cleanup?.();
           if (activeSubId === oldTrack.id) activeSubId = null;
+          if (secondarySubId === oldTrack.id) secondarySubId = null;
         }
       };
+      if (secondarySelectionRequest) {
+        const loaded = await ensureLoaded(track);
+        if (requestMediaRevision !== mediaRevision || !subTracks.includes(track)) {
+          const index = subTracks.indexOf(track);
+          if (index >= 0) {
+            subTracks.splice(index, 1);
+            track.cleanup?.();
+            track.cleanup = undefined;
+          }
+          return false;
+        }
+        if (!loaded) {
+          const index = subTracks.indexOf(track);
+          if (index >= 0) subTracks.splice(index, 1);
+          track.cleanup?.();
+          track.cleanup = undefined;
+        }
+        const settlement = secondarySubtitleSelection.settle(
+          secondarySelectionRequest,
+          mediaRevision,
+          loaded,
+          (candidateId) => subTracks.some((candidate) => candidate.id === candidateId),
+        );
+        if (!settlement.current) {
+          const index = subTracks.indexOf(track);
+          if (index >= 0) {
+            subTracks.splice(index, 1);
+            track.cleanup?.();
+            track.cleanup = undefined;
+          }
+          refreshSnapshot();
+          return false;
+        }
+        secondarySubId = settlement.selectedId;
+        lastSecondRaw = null;
+        if (secondarySubId == null) snap.secondarySubText = "";
+        if (loaded) removeSupersededTrack();
+        refreshSnapshot();
+        tickCues();
+        return loaded;
+      }
       if (selectionRequest) {
         const loaded = await ensureLoaded(track);
         if (requestMediaRevision !== mediaRevision || !subTracks.includes(track)) {
@@ -960,6 +1006,10 @@ export function createHtml5Bridge(): PlayerBridge {
     },
     getSelectedTrackCues() {
       const track = subTracks.find((t) => t.id === activeSubId);
+      return track?.cues ?? null;
+    },
+    getSecondaryTrackCues() {
+      const track = subTracks.find((t) => t.id === secondarySubId);
       return track?.cues ?? null;
     },
     getSelectedTrackUrl() {

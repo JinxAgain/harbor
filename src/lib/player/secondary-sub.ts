@@ -19,6 +19,17 @@ export function resetSecondarySub(): void {
   publish("auto");
 }
 
+export function getSecondarySubSelectionOrigin(): "automatic" | "manual" {
+  return choice === "auto" ? "automatic" : "manual";
+}
+
+export function adoptSecondarySubTrackId(previousId: string | null, nextId: string | null): void {
+  if (choice === "auto" || choice === null) return;
+  if (previousId != null && choice === previousId && nextId != null) {
+    publish(nextId);
+  }
+}
+
 export function useSecondarySubChoice(): SecondarySubChoice {
   return useSyncExternalStore(
     (cb) => {

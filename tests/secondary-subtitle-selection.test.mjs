@@ -13,7 +13,7 @@ const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
-function select(choice, tracks, lang = "en") {
+function select(choice, tracks, lang = "en", extra = {}) {
   const effects = [],
     picked = [];
   const dependencies = {
@@ -37,6 +37,7 @@ function select(choice, tracks, lang = "en") {
     snap: { subtitleTracks: tracks },
     sourceUrl: "fixture.mkv",
     lang,
+    ...extra,
   });
   effects.forEach((effect) => effect());
   return picked;
@@ -97,4 +98,39 @@ test("known bitmap formats are excluded while text and unknown tracks remain eli
     assert.equal(formats.canBeSecondarySub(track("text", codec)), true, codec);
   }
   assert.equal(formats.canBeSecondarySub(null), false);
+});
+
+test("autoSyncPinnedId keeps auto-synced secondary track selected over default autoPick", () => {
+  assert.deepEqual(
+    select(
+      "auto",
+      [
+        primary,
+        track("default-en", "subrip", { default: true }),
+        track("synced-en", "subrip", { autoSynced: true }),
+      ],
+      "en",
+      { autoSyncPinnedId: "synced-en" },
+    ),
+    ["synced-en"],
+  );
+});
+
+test("autoSyncPinnedId is cleared when automatic secondary language is turned off", () => {
+  assert.deepEqual(
+    select(
+      "auto",
+      [primary, track("synced-en", "subrip", { autoSynced: true, secondary: true })],
+      "",
+      { autoSyncPinnedId: "synced-en" },
+    ),
+    [null],
+  );
+});
+
+test("autoSyncTransitioning suppresses secondary track changes while replacement is in flight", () => {
+  assert.deepEqual(
+    select("auto", [primary, track("text", "subrip")], "en", { autoSyncTransitioning: true }),
+    [],
+  );
 });

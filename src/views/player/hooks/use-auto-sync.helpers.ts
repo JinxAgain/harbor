@@ -4,6 +4,7 @@ import type { SubtitleSelectionOrigin } from "@/lib/player/subtitle-selection";
 import { subtitleTrackDownloadHeaders } from "@/lib/subtitles/provider-auth";
 import {
   trackAutoSyncKey,
+  type AutoSyncReferenceKind,
   type SubtitleCandidateInput,
 } from "@/lib/subtitles/autosync/embedded-sync";
 import { parseSubtitle, type SubCue } from "@/lib/subtitles/parser";
@@ -12,6 +13,7 @@ import { toSrt } from "@/lib/subtitles/serialize";
 import type { SubtitleLoadMetadata } from "@/lib/subtitles/types";
 
 export type AutoSyncScope = { mediaKey: string; trackId: string };
+export type AutoSyncRole = "primary" | "secondary";
 export type SupportedTextSubFormat = "srt" | "vtt" | "ass" | "ssa";
 
 export type AppliedAutoSyncState = {
@@ -29,6 +31,8 @@ export type AppliedAutoSyncState = {
   scale: number | null;
   scope: AutoSyncScope | null;
   changed: boolean;
+  referenceKind?: AutoSyncReferenceKind | null;
+  referenceTrackKey?: string | null;
 };
 
 export const EMPTY_APPLIED_STATE: AppliedAutoSyncState = {
@@ -46,6 +50,8 @@ export const EMPTY_APPLIED_STATE: AppliedAutoSyncState = {
   scale: null,
   scope: null,
   changed: false,
+  referenceKind: null,
+  referenceTrackKey: null,
 };
 
 export function normalizeUrlKey(url: string | null | undefined): string {
@@ -111,6 +117,7 @@ function createTextBlobUrl(text: string): { url: string; cleanup: () => void } {
 export async function commitSyncedSubtitleTrack(params: {
   bridge: Pick<PlayerBridge, "addSubtitle" | "setSubDelay">;
   engine: "html5" | "mpv";
+  role?: AutoSyncRole;
   chosenUrl: string;
   retimedPath: string | null;
   retimedText: string;
@@ -133,6 +140,7 @@ export async function commitSyncedSubtitleTrack(params: {
   const {
     bridge,
     engine,
+    role = "primary",
     chosenUrl,
     retimedPath,
     retimedText,
@@ -147,6 +155,7 @@ export async function commitSyncedSubtitleTrack(params: {
     getCurrentTracks,
     isStillCurrent,
   } = params;
+  const isSecondary = role === "secondary";
 
   let playableUrl: string;
   let cleanup = () => {};
@@ -181,13 +190,14 @@ export async function commitSyncedSubtitleTrack(params: {
     playableUrl,
     lang,
     title,
-    true,
+    !isSecondary,
     {
       ...baseMetadata,
       originalUrl: chosenUrl || playableUrl,
       format,
       prepared: true,
       autoSynced: true,
+      ...(isSecondary ? { selectSecondary: true } : {}),
       replaceExisting,
       replaceTrackId,
     },
@@ -202,7 +212,10 @@ export async function commitSyncedSubtitleTrack(params: {
   const tracks = getCurrentTracks();
   const committedTrack =
     tracks.find(
-      (t) => t.selected && t.autoSynced === true && (!replaceTrackId || t.id !== replaceTrackId),
+      (t) =>
+        (isSecondary ? t.secondary === true : t.selected) &&
+        t.autoSynced === true &&
+        (!replaceTrackId || t.id !== replaceTrackId),
     ) ?? null;
   // Pre-seed the deterministic source key because HTML5 emits snapshot updates asynchronously
   // after addSubtitle resolves and liveSnapRef may still hold pre-commit tracks here.
@@ -217,7 +230,9 @@ export async function commitSyncedSubtitleTrack(params: {
     };
   }
 
-  bridge.setSubDelay(0);
+  if (!isSecondary) {
+    bridge.setSubDelay(0);
+  }
   return {
     ok: true,
     staleCommit: false,
@@ -227,16 +242,27 @@ export async function commitSyncedSubtitleTrack(params: {
 }
 
 export async function restoreRevertedSubtitleTrack(params: {
-  bridge: Pick<PlayerBridge, "addSubtitle" | "setSubtitleTrack" | "setSubDelay">;
+  bridge: Pick<PlayerBridge, "addSubtitle" | "setSubtitleTrack" | "setSubDelay"> &
+    Partial<Pick<PlayerBridge, "setSecondarySubtitleTrack">>;
   applied: AppliedAutoSyncState;
   currentSelected: TrackInfo | null;
   availableTracks?: readonly TrackInfo[];
   engine: "html5" | "mpv";
+  role?: AutoSyncRole;
   commitOrigin: SubtitleSelectionOrigin;
   isCancelled?: () => boolean;
 }): Promise<boolean> {
-  const { bridge, applied, currentSelected, availableTracks, engine, commitOrigin, isCancelled } =
-    params;
+  const {
+    bridge,
+    applied,
+    currentSelected,
+    availableTracks,
+    engine,
+    role = "primary",
+    commitOrigin,
+    isCancelled,
+  } = params;
+  const isSecondary = role === "secondary";
   if (!applied.changed) return false;
   if (
     currentSelected &&
@@ -291,7 +317,7 @@ export async function restoreRevertedSubtitleTrack(params: {
           playableUrl,
           orig.lang,
           orig.title,
-          true,
+          !isSecondary,
           {
             ...buildRestoreMetadata(orig),
             originalUrl: origUrl || playableUrl,
@@ -303,6 +329,7 @@ export async function restoreRevertedSubtitleTrack(params: {
                 }
               : {}),
             autoSynced: false,
+            ...(isSecondary ? { selectSecondary: true } : {}),
             replaceExisting: true,
             replaceTrackId: currentSelected?.id,
           },
@@ -317,7 +344,7 @@ export async function restoreRevertedSubtitleTrack(params: {
       if (!ok && usedPrepared) {
         takePreparedSubtitle(playableUrl)?.cleanup();
       }
-      if (ok && !isCancelled?.()) {
+      if (ok && !isSecondary && !isCancelled?.()) {
         bridge.setSubDelay(applied.subDelayBefore);
       }
       return ok;
@@ -328,8 +355,12 @@ export async function restoreRevertedSubtitleTrack(params: {
     if (availableTracks && !availableTracks.some((track) => track.id === applied.originalTrackId)) {
       return false;
     }
-    bridge.setSubtitleTrack(applied.originalTrackId, commitOrigin);
-    bridge.setSubDelay(applied.subDelayBefore);
+    if (isSecondary) {
+      bridge.setSecondarySubtitleTrack?.(applied.originalTrackId);
+    } else {
+      bridge.setSubtitleTrack(applied.originalTrackId, commitOrigin);
+      bridge.setSubDelay(applied.subDelayBefore);
+    }
     return true;
   }
   return false;
@@ -525,5 +556,341 @@ export function buildRestoreMetadata(track: TrackInfo): SubtitleLoadMetadata {
     matchConfidence: track.matchConfidence,
     matchReasons: track.matchReasons,
     subId: track.subId,
+  };
+}
+
+/**
+ * Builds a reference subtitle input from the currently active primary track so secondary
+ * subtitles can align against it when the video container has no usable embedded subtitles.
+ * Unlike `resolveAutoSyncRunTarget`, this intentionally preserves retimed local paths so
+ * the secondary subtitle aligns to the primary track's live (already-synced) timeline.
+ */
+export function buildFallbackPrimaryReferenceInput(
+  primaryTrack: TrackInfo | null | undefined,
+  context?: { season?: number; episode?: number },
+  getInlineCues?: () => readonly SubCue[] | null | undefined,
+): SubtitleCandidateInput | null {
+  if (!primaryTrack) return null;
+  const externalPath =
+    primaryTrack.externalFilename &&
+    !/^(blob|data|memory|https?):/i.test(primaryTrack.externalFilename)
+      ? primaryTrack.externalFilename
+      : undefined;
+  const sourceUrl =
+    primaryTrack.originalUrl || primaryTrack.url || externalPath || `id:${primaryTrack.id}`;
+  const input = buildSelectedCandidateInput(primaryTrack, context) ?? {
+    url: sourceUrl,
+    format: primaryTrack.format,
+    lang: primaryTrack.lang,
+    title: primaryTrack.title,
+    release: primaryTrack.release,
+    filename: primaryTrack.externalFilename,
+    season: context?.season,
+    episode: context?.episode,
+  };
+  if (externalPath && !input.localPath) {
+    input.localPath = externalPath;
+  }
+  if (!input.localPath && !input.inlineText && !/^https?:/i.test(input.url)) {
+    const inlineCues = getInlineCues?.();
+    if (inlineCues && inlineCues.length > 0) {
+      input.inlineText = toSrt([...inlineCues]);
+      input.format = "srt";
+    }
+  }
+  const usable =
+    Boolean(input.localPath) || input.inlineText != null || /^https?:/i.test(input.url);
+  return usable ? input : null;
+}
+
+export type SlotAutoSyncStatus =
+  | "idle"
+  | "analyzing"
+  | "reverting"
+  | "synced"
+  | "within-tolerance"
+  | "no-fit"
+  | "no-embedded"
+  | "error";
+
+export type SlotAutoSyncSnapshot = {
+  status: SlotAutoSyncStatus;
+  offsetMs: number | null;
+  scale: number | null;
+  withinTolerance: boolean;
+  canRevert: boolean;
+  errorMessage: string | null;
+  errorAction: "run" | "revert";
+  referenceKind: AutoSyncReferenceKind | null;
+};
+
+export type DualAutoSyncSummary = {
+  status: SlotAutoSyncStatus;
+  offsetMs: number | null;
+  secondaryOffsetMs: number | null;
+  scale: number | null;
+  withinTolerance: boolean;
+  canRevert: boolean;
+  errorMessage: string | null;
+  errorAction: "run" | "revert";
+  syncedTarget: "primary" | "secondary" | "both" | null;
+  referenceKind: AutoSyncReferenceKind | null;
+  secondaryFailed: boolean;
+};
+
+export function summarizeDualAutoSyncNotice(params: {
+  primary: SlotAutoSyncSnapshot;
+  secondary: SlotAutoSyncSnapshot;
+  batchSlots: ReadonlySet<AutoSyncRole>;
+}): DualAutoSyncSummary {
+  const { primary, secondary, batchSlots } = params;
+  const anyCanRevert = primary.canRevert || secondary.canRevert;
+
+  if (primary.status === "reverting" || secondary.status === "reverting") {
+    return {
+      status: "reverting",
+      offsetMs: primary.offsetMs,
+      secondaryOffsetMs: secondary.offsetMs,
+      scale: primary.scale ?? secondary.scale,
+      withinTolerance: false,
+      canRevert: anyCanRevert,
+      errorMessage: null,
+      errorAction: "run",
+      syncedTarget: null,
+      referenceKind: null,
+      secondaryFailed: false,
+    };
+  }
+
+  if (primary.status === "analyzing" || secondary.status === "analyzing") {
+    return {
+      status: "analyzing",
+      offsetMs: primary.offsetMs,
+      secondaryOffsetMs: secondary.offsetMs,
+      scale: primary.scale ?? secondary.scale,
+      withinTolerance: false,
+      canRevert: anyCanRevert,
+      errorMessage: null,
+      errorAction: "run",
+      syncedTarget: null,
+      referenceKind: null,
+      secondaryFailed: false,
+    };
+  }
+
+  const hasPrimary = batchSlots.has("primary");
+  const hasSecondary = batchSlots.has("secondary");
+
+  if (hasPrimary && hasSecondary) {
+    if (primary.status === "synced" && secondary.status === "synced") {
+      return {
+        status: "synced",
+        offsetMs: primary.offsetMs,
+        secondaryOffsetMs: secondary.offsetMs,
+        scale: primary.scale,
+        withinTolerance: false,
+        canRevert: anyCanRevert,
+        errorMessage: null,
+        errorAction: "run",
+        syncedTarget: "both",
+        referenceKind: secondary.referenceKind ?? primary.referenceKind ?? "embedded",
+        secondaryFailed: false,
+      };
+    }
+    if (primary.status === "synced") {
+      const secFailed =
+        secondary.status === "no-fit" ||
+        secondary.status === "error" ||
+        secondary.status === "no-embedded";
+      return {
+        status: "synced",
+        offsetMs: primary.offsetMs,
+        secondaryOffsetMs: secondary.offsetMs,
+        scale: primary.scale,
+        withinTolerance: false,
+        canRevert: anyCanRevert,
+        errorMessage: null,
+        errorAction: "run",
+        syncedTarget: "primary",
+        referenceKind: primary.referenceKind ?? "embedded",
+        secondaryFailed: secFailed,
+      };
+    }
+    if (secondary.status === "synced") {
+      return {
+        status: "synced",
+        offsetMs: secondary.offsetMs,
+        secondaryOffsetMs: secondary.offsetMs,
+        scale: secondary.scale,
+        withinTolerance: false,
+        canRevert: anyCanRevert,
+        errorMessage: null,
+        errorAction: "run",
+        syncedTarget: "secondary",
+        referenceKind: secondary.referenceKind ?? "embedded",
+        secondaryFailed: false,
+      };
+    }
+    if (
+      (primary.status === "within-tolerance" && secondary.status === "within-tolerance") ||
+      (primary.status === "no-embedded" &&
+        secondary.status === "within-tolerance" &&
+        secondary.referenceKind === "primary") ||
+      (primary.status === "within-tolerance" && secondary.status === "idle") ||
+      (secondary.status === "within-tolerance" && primary.status === "idle")
+    ) {
+      return {
+        status: "within-tolerance",
+        offsetMs: primary.status === "within-tolerance" ? primary.offsetMs : secondary.offsetMs,
+        secondaryOffsetMs: secondary.offsetMs,
+        scale: primary.scale ?? secondary.scale,
+        withinTolerance: true,
+        canRevert: anyCanRevert,
+        errorMessage: null,
+        errorAction: "run",
+        syncedTarget: null,
+        referenceKind: secondary.referenceKind ?? primary.referenceKind ?? null,
+        secondaryFailed: false,
+      };
+    }
+    if (primary.status === "error" || secondary.status === "error") {
+      const errSlot = primary.status === "error" ? primary : secondary;
+      return {
+        status: "error",
+        offsetMs: primary.offsetMs,
+        secondaryOffsetMs: secondary.offsetMs,
+        scale: primary.scale ?? secondary.scale,
+        withinTolerance: false,
+        canRevert: anyCanRevert,
+        errorMessage: errSlot.errorMessage,
+        errorAction: errSlot.errorAction,
+        syncedTarget: null,
+        referenceKind: null,
+        secondaryFailed: secondary.status === "error",
+      };
+    }
+    if (primary.status === "no-fit" || secondary.status === "no-fit") {
+      return {
+        status: "no-fit",
+        offsetMs: primary.offsetMs,
+        secondaryOffsetMs: secondary.offsetMs,
+        scale: primary.scale ?? secondary.scale,
+        withinTolerance: false,
+        canRevert: anyCanRevert,
+        errorMessage: null,
+        errorAction: "run",
+        syncedTarget: null,
+        referenceKind: null,
+        secondaryFailed: secondary.status === "no-fit",
+      };
+    }
+    if (primary.status === "no-embedded" || secondary.status === "no-embedded") {
+      return {
+        status: "no-embedded",
+        offsetMs: null,
+        secondaryOffsetMs: null,
+        scale: null,
+        withinTolerance: false,
+        canRevert: anyCanRevert,
+        errorMessage: null,
+        errorAction: "run",
+        syncedTarget: null,
+        referenceKind: null,
+        secondaryFailed: false,
+      };
+    }
+  }
+
+  if (hasSecondary && !hasPrimary) {
+    return {
+      status: secondary.status,
+      offsetMs: secondary.offsetMs,
+      secondaryOffsetMs: secondary.offsetMs,
+      scale: secondary.scale,
+      withinTolerance: secondary.withinTolerance,
+      canRevert: anyCanRevert,
+      errorMessage: secondary.errorMessage,
+      errorAction: secondary.errorAction,
+      syncedTarget: secondary.status === "synced" ? "secondary" : null,
+      referenceKind: secondary.referenceKind,
+      secondaryFailed: secondary.status === "no-fit" || secondary.status === "error",
+    };
+  }
+
+  if (hasPrimary && !hasSecondary) {
+    return {
+      status: primary.status,
+      offsetMs: primary.offsetMs,
+      secondaryOffsetMs: secondary.offsetMs,
+      scale: primary.scale,
+      withinTolerance: primary.withinTolerance,
+      canRevert: anyCanRevert,
+      errorMessage: primary.errorMessage,
+      errorAction: primary.errorAction,
+      syncedTarget: primary.status === "synced" ? "primary" : null,
+      referenceKind: primary.referenceKind,
+      secondaryFailed: false,
+    };
+  }
+
+  // Fallback when no active batch (e.g. steady-state after dismissal or track reset).
+  if (primary.status === "synced" && secondary.status === "synced") {
+    return {
+      status: "synced",
+      offsetMs: primary.offsetMs,
+      secondaryOffsetMs: secondary.offsetMs,
+      scale: primary.scale,
+      withinTolerance: false,
+      canRevert: anyCanRevert,
+      errorMessage: null,
+      errorAction: "run",
+      syncedTarget: "both",
+      referenceKind: secondary.referenceKind ?? primary.referenceKind ?? "embedded",
+      secondaryFailed: false,
+    };
+  }
+  if (primary.status === "synced") {
+    return {
+      status: "synced",
+      offsetMs: primary.offsetMs,
+      secondaryOffsetMs: secondary.offsetMs,
+      scale: primary.scale,
+      withinTolerance: false,
+      canRevert: anyCanRevert,
+      errorMessage: null,
+      errorAction: "run",
+      syncedTarget: "primary",
+      referenceKind: primary.referenceKind ?? "embedded",
+      secondaryFailed: false,
+    };
+  }
+  if (secondary.status === "synced") {
+    return {
+      status: "synced",
+      offsetMs: secondary.offsetMs,
+      secondaryOffsetMs: secondary.offsetMs,
+      scale: secondary.scale,
+      withinTolerance: false,
+      canRevert: anyCanRevert,
+      errorMessage: null,
+      errorAction: "run",
+      syncedTarget: "secondary",
+      referenceKind: secondary.referenceKind ?? "embedded",
+      secondaryFailed: false,
+    };
+  }
+
+  return {
+    status: "idle",
+    offsetMs: null,
+    secondaryOffsetMs: null,
+    scale: null,
+    withinTolerance: false,
+    canRevert: anyCanRevert,
+    errorMessage: null,
+    errorAction: "run",
+    syncedTarget: null,
+    referenceKind: null,
+    secondaryFailed: false,
   };
 }

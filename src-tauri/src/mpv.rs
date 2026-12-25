@@ -2838,6 +2838,36 @@ pub async fn mpv_on_pip_changed(
     Ok(())
 }
 
+fn read_external_sub_tracks(mpv: &Mpv) -> Vec<(String, Option<String>)> {
+    let Ok(node) = mpv.get_property::<MpvNode>("track-list") else {
+        return Vec::new();
+    };
+    let Value::Array(tracks) = mpv_node_to_json(node) else {
+        return Vec::new();
+    };
+    tracks
+        .into_iter()
+        .filter_map(|entry| {
+            if entry.get("type")?.as_str()? != "sub" {
+                return None;
+            }
+            if entry.get("external")?.as_bool() != Some(true) {
+                return None;
+            }
+            let id = match entry.get("id")? {
+                Value::Number(n) => n.to_string(),
+                Value::String(s) if !s.is_empty() => s.clone(),
+                _ => return None,
+            };
+            let ext_file = entry
+                .get("external-filename")
+                .and_then(|v| v.as_str())
+                .map(|s| s.replace('\\', "/"));
+            Some((id, ext_file))
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub async fn mpv_sub_add(
     state: State<'_, MpvState>,
@@ -2845,7 +2875,8 @@ pub async fn mpv_sub_add(
     lang: Option<String>,
     title: Option<String>,
     select: Option<bool>,
-) -> Result<(), String> {
+    secondary: Option<bool>,
+) -> Result<Option<String>, String> {
     let mpv = {
         let g = state.inner.lock().await;
         g.as_ref()
@@ -2853,8 +2884,19 @@ pub async fn mpv_sub_add(
             .ok_or_else(|| "mpv not started".to_string())?
     };
     let url = url.replace('\\', "/");
+    let is_secondary = secondary == Some(true) && !select.unwrap_or(true);
+    let before_ids: std::collections::HashSet<String> = if is_secondary {
+        read_external_sub_tracks(&mpv)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    } else {
+        std::collections::HashSet::new()
+    };
     let flag = if select.unwrap_or(true) {
         "select"
+    } else if is_secondary {
+        "cached"
     } else {
         "auto"
     };
@@ -2894,7 +2936,26 @@ pub async fn mpv_sub_add(
     if rc < 0 {
         return Err(format!("sub-add failed: mpv_command rc={}", rc));
     }
-    Ok(())
+    if is_secondary {
+        let after = read_external_sub_tracks(&mpv);
+        let added_id = after
+            .iter()
+            .rev()
+            .find_map(|(id, _)| (!before_ids.contains(id)).then(|| id.clone()))
+            .or_else(|| {
+                after.into_iter().rev().find_map(|(id, ext_file)| {
+                    let ext = ext_file?;
+                    let matched = if cfg!(windows) {
+                        ext.eq_ignore_ascii_case(&url)
+                    } else {
+                        ext == url
+                    };
+                    matched.then_some(id)
+                })
+            });
+        return Ok(added_id);
+    }
+    Ok(None)
 }
 
 /// Remove an external subtitle track by its mpv track id.

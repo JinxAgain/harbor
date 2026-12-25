@@ -3,7 +3,7 @@ import { Loader2, Wand2 } from "lucide-react";
 import { useAutoSyncHandle } from "@/components/player/autosync/autosync-store";
 import { loadSubPresets } from "@/lib/player/sub-presets";
 import { useSettings } from "@/lib/settings";
-import { formatSyncShift } from "@/lib/subtitles/autosync/embedded-sync";
+import { formatAutoSyncSyncedLabel } from "@/lib/subtitles/autosync/embedded-sync";
 import { useBpT } from "../bp-i18n";
 import { Chip, LABEL, NOTE, Row, SPIN, Stepper, offsetLabel } from "./bp-subtitle-parts";
 
@@ -27,7 +27,6 @@ export function BpSubtitleSync({
   const busy = autoSync?.status === "analyzing" || autoSync?.status === "reverting";
   const synced = autoSync?.status === "synced";
   const offset = offsetLabel(delaySec, t);
-  const shiftLabel = autoSync?.offsetMs != null ? formatSyncShift(autoSync.offsetMs) : "";
   const syncNote = (() => {
     switch (autoSync?.status) {
       case "analyzing":
@@ -35,9 +34,7 @@ export function BpSubtitleSync({
       case "reverting":
         return t("Reverting subtitles…");
       case "synced":
-        return shiftLabel && shiftLabel !== "0s"
-          ? t("Subtitles synced ({shift})", { shift: shiftLabel })
-          : t("Subtitles synced");
+        return formatAutoSyncSyncedLabel(autoSync, t);
       case "within-tolerance":
         return t("Subtitles already in sync");
       case "no-embedded":
@@ -64,7 +61,7 @@ export function BpSubtitleSync({
           }
           onPress={() => {
             if (!canSync || !autoSync || autoSync.status === "reverting") return;
-            if (autoSync.status === "analyzing") autoSync.stop();
+            if (autoSync.status === "analyzing") (autoSync.cancel ?? autoSync.stop)();
             else autoSync.run();
           }}
         />

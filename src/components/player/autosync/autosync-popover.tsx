@@ -2,7 +2,7 @@ import { Check, Loader2, RotateCcw, SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useT } from "@/lib/i18n";
 import { openSyncBar } from "@/lib/player/sub-sync";
-import { formatSyncShift } from "@/lib/subtitles/autosync/embedded-sync";
+import { formatAutoSyncSyncedLabel } from "@/lib/subtitles/autosync/embedded-sync";
 import type { AutoSyncHandle } from "@/views/player/hooks/use-auto-sync";
 
 function dwellMsFor(handle: AutoSyncHandle): number | null {
@@ -83,7 +83,7 @@ export function AutosyncPopover({
     handle.dismiss();
   };
 
-  const shiftLabel = handle.offsetMs != null ? formatSyncShift(handle.offsetMs) : "";
+  const syncedText = formatAutoSyncSyncedLabel(handle, tr);
 
   return (
     <div
@@ -112,7 +112,7 @@ export function AutosyncPopover({
                 type="button"
                 onClick={() => {
                   setHeld(false);
-                  handle.stop();
+                  (handle.cancel ?? handle.stop)();
                 }}
                 className="rounded-full px-2 py-0.5 text-[12px] font-semibold text-ink-muted transition-colors hover:bg-raised hover:text-ink"
               >
@@ -125,11 +125,7 @@ export function AutosyncPopover({
         {handle.status === "synced" && (
           <>
             <Check size={14} strokeWidth={2.6} className="text-accent" />
-            <span>
-              {shiftLabel && shiftLabel !== "0s"
-                ? tr("Subtitles synced ({shift})", { shift: shiftLabel })
-                : tr("Subtitles synced")}
-            </span>
+            <span>{syncedText}</span>
             {!tenFoot && handle.canRevert && (
               <button
                 type="button"

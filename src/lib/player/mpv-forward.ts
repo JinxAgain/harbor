@@ -123,6 +123,7 @@ export function createForwardingMpvBridge(): ForwardingBridge {
     },
     setSubDelay(sec) {
       void set("sub-delay", sec);
+      void set("secondary-sub-delay", sec);
     },
     setAudioDelay(sec) {
       void set("audio-delay", sec);
@@ -164,6 +165,9 @@ export function createForwardingMpvBridge(): ForwardingBridge {
       void set("audio-device", name && name !== "auto" ? name : "auto");
     },
     getSelectedTrackCues() {
+      return null;
+    },
+    getSecondaryTrackCues() {
       return null;
     },
     getSelectedTrackUrl() {

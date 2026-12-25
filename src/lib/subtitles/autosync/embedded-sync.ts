@@ -14,6 +14,8 @@ export type AutoSyncCandidateScope = "startup_search" | "selected_then_search" |
 
 export type AutoSyncTrigger = "automatic" | "manual";
 
+export type AutoSyncReferenceKind = "embedded" | "primary";
+
 export type SubtitleCandidateInput = {
   url: string;
   localPath?: string;
@@ -40,6 +42,8 @@ export type AlignSubtitlesRequest = {
   scope: AutoSyncCandidateScope;
   selectedTrack: SubtitleCandidateInput;
   candidates: SubtitleCandidateInput[];
+  fallbackReferenceTrack?: SubtitleCandidateInput;
+  skipEmbedded?: boolean;
 };
 
 export type PrefetchEmbeddedResponse = {
@@ -74,6 +78,7 @@ export type AlignSubtitlesResponse = {
   matchedCueCount: number;
   totalCueCount: number;
   referenceTrackLabel: string | null;
+  referenceKind?: AutoSyncReferenceKind | null;
 };
 
 export async function prefetchEmbeddedSubtitles(
@@ -130,12 +135,17 @@ export function collectSameLanguageCandidates(
   availableSubs: readonly SubResult[],
   allTracks: readonly TrackInfo[],
   limit = 12,
-  context?: { season?: number; episode?: number },
+  context?: {
+    season?: number;
+    episode?: number;
+    excludeUrls?: readonly (string | undefined)[];
+    filterTrack?: (track: TrackInfo) => boolean;
+  },
 ): SubtitleCandidateInput[] {
   const targetLang = normalizeLang(selected.lang ?? "");
   if (!targetLang) return [];
   const selectedUrls = new Set(
-    [selected.originalUrl, selected.url, selected.externalFilename]
+    [selected.originalUrl, selected.url, selected.externalFilename, ...(context?.excludeUrls ?? [])]
       .filter((v): v is string => typeof v === "string" && v.length > 0)
       .map((v) => v.replace(/\\/g, "/")),
   );
@@ -153,6 +163,7 @@ export function collectSameLanguageCandidates(
   for (const track of allTracks) {
     if (out.length >= limit) break;
     if (!track.external) continue;
+    if (context?.filterTrack && !context.filterTrack(track)) continue;
     const trackLang = normalizeLang(track.lang ?? "");
     if (trackLang !== targetLang) continue;
     const url = track.originalUrl || track.url;
@@ -226,4 +237,54 @@ export function formatSyncShift(offsetMs: number): string {
   if (absMs < 1000) return `${sign}${Math.round(absMs)}ms`;
   const sec = absMs / 1000;
   return `${sign}${sec >= 10 ? sec.toFixed(0) : sec.toFixed(1)}s`;
+}
+
+export function formatAutoSyncSyncedLabel(
+  state: {
+    offsetMs: number | null;
+    secondaryOffsetMs?: number | null;
+    syncedTarget?: "primary" | "secondary" | "both" | null;
+    referenceKind?: AutoSyncReferenceKind | null;
+    secondaryFailed?: boolean;
+  },
+  tr: (key: string, params?: Record<string, string | number>) => string,
+): string {
+  const shiftLabel = state.offsetMs != null ? formatSyncShift(state.offsetMs) : "";
+  const secondaryShiftLabel =
+    state.secondaryOffsetMs != null ? formatSyncShift(state.secondaryOffsetMs) : "";
+  if (state.syncedTarget === "both") {
+    if (
+      shiftLabel &&
+      secondaryShiftLabel &&
+      (shiftLabel !== "0s" || secondaryShiftLabel !== "0s")
+    ) {
+      if (secondaryShiftLabel !== "0s") {
+        return tr("Subtitles synced ({primary} · 2nd {secondary})", {
+          primary: shiftLabel || "0s",
+          secondary: secondaryShiftLabel,
+        });
+      }
+      return tr("Subtitles synced ({shift})", { shift: shiftLabel });
+    }
+    return tr("Subtitles synced");
+  }
+  if (state.syncedTarget === "secondary") {
+    const secShift = secondaryShiftLabel || shiftLabel;
+    if (state.referenceKind === "primary") {
+      return secShift && secShift !== "0s"
+        ? tr("2nd subtitle synced to primary ({shift})", { shift: secShift })
+        : tr("2nd subtitle synced to primary");
+    }
+    return secShift && secShift !== "0s"
+      ? tr("2nd subtitle synced ({shift})", { shift: secShift })
+      : tr("2nd subtitle synced");
+  }
+  if (state.syncedTarget === "primary" && state.secondaryFailed) {
+    return shiftLabel && shiftLabel !== "0s"
+      ? tr("Subtitles synced ({shift}) · 2nd could not sync", { shift: shiftLabel })
+      : tr("Subtitles synced · 2nd could not sync");
+  }
+  return shiftLabel && shiftLabel !== "0s"
+    ? tr("Subtitles synced ({shift})", { shift: shiftLabel })
+    : tr("Subtitles synced");
 }

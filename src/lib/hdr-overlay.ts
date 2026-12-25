@@ -43,12 +43,16 @@ export type HdrStageAutoSyncState = {
     | "error";
   trigger: "automatic" | "manual";
   offsetMs: number | null;
+  secondaryOffsetMs?: number | null;
   scale: number | null;
   withinTolerance: boolean;
   canRevert: boolean;
   errorMessage: string | null;
   errorAction?: "run" | "revert";
   noticeSeq?: number;
+  syncedTarget?: "primary" | "secondary" | "both" | null;
+  referenceKind?: "embedded" | "primary" | null;
+  secondaryFailed?: boolean;
 };
 
 export type HdrStageAutoSyncActionRequest = {

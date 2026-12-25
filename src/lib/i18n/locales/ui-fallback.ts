@@ -1205,6 +1205,18 @@ const uiFallback: Record<string, string> = {
   "HDR (HDR10 / HDR10+ / HLG)": "HDR (HDR10 / HDR10+ / HLG)",
   "Dolby Vision": "Dolby Vision",
   SDR: "SDR",
+  "Subtitles synced ({primary} · 2nd {secondary})":
+    "Subtitles synced ({primary} · 2nd {secondary})",
+  "2nd subtitle synced ({shift})": "2nd subtitle synced ({shift})",
+  "2nd subtitle synced": "2nd subtitle synced",
+  "2nd subtitle synced to primary ({shift})": "2nd subtitle synced to primary ({shift})",
+  "2nd subtitle synced to primary": "2nd subtitle synced to primary",
+  "Subtitles synced ({shift}) · 2nd could not sync":
+    "Subtitles synced ({shift}) · 2nd could not sync",
+  "Subtitles synced · 2nd could not sync": "Subtitles synced · 2nd could not sync",
+  "Letterboxd requires opening friends' reviews in your browser.":
+    "Letterboxd requires opening friends' reviews in your browser.",
+  "View friends' reviews on Letterboxd": "View friends' reviews on Letterboxd",
 };
 
 export default uiFallback;

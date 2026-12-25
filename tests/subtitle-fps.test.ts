@@ -557,7 +557,7 @@ test("mpv lifecycle and Auto Sync boundaries reset only subtitle FPS", () => {
   assert.doesNotMatch(autoSyncStore, /resetMpvSubtitleFpsForTransition/);
   assert.match(autoSync, /resetMpvSubtitleFpsForTransition/);
   assert.match(autoSync, /runAfterSubtitleFpsReset/);
-  assert.match(autoSync, /subtitle FPS reset failed[\s\S]*setStatus\("error"\)/);
+  assert.match(autoSync, /subtitle FPS reset failed[\s\S]*status:\s*"error"/);
   assert.match(autoSync, /runWithSubtitleFpsReset/);
   assert.match(
     autoSyncHelpers,
@@ -565,7 +565,7 @@ test("mpv lifecycle and Auto Sync boundaries reset only subtitle FPS", () => {
   );
   assert.match(
     autoSync,
-    /const canRevertCurrent =[\s\S]*a\.changed &&[\s\S]*isCurrentAutoSyncScope\(a\.scope\)[\s\S]*if \(b && canRevertCurrent\)/,
+    /const canRevertCurrent =[\s\S]*a\.changed &&[\s\S]*isCurrentAutoSyncScope\(role,\s*a\.scope(?:,\s*true)?\)[\s\S]*if \(b && canRevertCurrent\)/,
   );
   assert.match(autoSyncHelpers, /changed: boolean/);
   assert.match(autoSync, /changed: true/);

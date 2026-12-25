@@ -542,6 +542,7 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
     download,
     subDropToast,
     suspendAutoSyncForManualTiming,
+    onLiveSyncPrimarySaved,
     hdrAutoSyncState,
     hdrAutoSyncActions,
   } = usePlayerMedia({
@@ -888,7 +889,14 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
       notifyGuestSeek,
     });
 
-  const textSync = useTextSync(bridgeRef.current, src.meta.id, rememberSubChoice);
+  const handleLiveSyncSaved = useCallback(
+    (choice: Parameters<typeof rememberSubChoice>[0]) => {
+      rememberSubChoice(choice);
+      if (choice) onLiveSyncPrimarySaved(choice);
+    },
+    [rememberSubChoice, onLiveSyncPrimarySaved],
+  );
+  const textSync = useTextSync(bridgeRef.current, src.meta.id, handleLiveSyncSaved);
   const [syncToast, setSyncToast] = useState<ToastInfo | null>(null);
   const syncToastTimerRef = useRef<number | null>(null);
   const showSyncToast = useCallback((kind: "ok" | "error", text: string) => {

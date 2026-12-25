@@ -3,20 +3,26 @@ import type { StremboxdMeta } from "./types";
 
 const LETTERBOXD_FILM_URL_RE = /^https?:\/\/(?:www\.)?letterboxd\.com\/film\/([^/"'?\s#]+)\/?$/i;
 
-// Stremboxd emits short Letterboxd IDs (LIDs) under /film/{lid}/ which 404 on
-// letterboxd.com unless rewritten to the boxd.it/{lid} short-link host.
+// Stremboxd sometimes emits short Letterboxd IDs (LIDs) under /film/{lid}/ which 404 on
+// letterboxd.com unless rewritten to boxd.it/{lid}. Keep real lowercase canonical slugs
+// (e.g. 1917, up, dune, se7en, m3gan, 8mm) intact.
 export function normalizeStremboxdFilmUrl(url: string, fromStremboxd = false): string {
   const match = url.match(LETTERBOXD_FILM_URL_RE);
   if (!match) return url;
   const token = match[1]!;
+  if (/^[A-Za-z0-9]{2,6}$/.test(token) && /[A-Z]/.test(token)) {
+    return `https://boxd.it/${token}`;
+  }
   if (fromStremboxd) {
-    if (/^[A-Za-z0-9]{2,8}$/.test(token)) return `https://boxd.it/${token}`;
+    if (/^[a-z0-9]{4,5}$/.test(token) && /[a-z]/.test(token) && /\d/.test(token)) {
+      return `https://boxd.it/${token}`;
+    }
     return url;
   }
-  const looksLikeLid =
-    /^[A-Za-z0-9]{3,6}$/.test(token) &&
-    (/[A-Z]/.test(token) || (/[a-zA-Z]/.test(token) && /\d/.test(token)));
-  return looksLikeLid ? `https://boxd.it/${token}` : url;
+  if (/^\d[a-z0-9]{3}$/.test(token) && /[a-z]/.test(token)) {
+    return `https://boxd.it/${token}`;
+  }
+  return url;
 }
 
 export function stremboxdMetaToMeta(m: StremboxdMeta): Meta {

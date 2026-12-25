@@ -125,6 +125,7 @@ export type SubtitleLoadMetadata = {
   matchReasons?: string[];
   subId?: string;
   autoSynced?: boolean;
+  selectSecondary?: boolean;
   replaceExisting?: boolean;
   replaceTrackId?: string;
 };

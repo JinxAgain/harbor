@@ -136,12 +136,16 @@ function HdrOverlayChrome() {
   const asStatus = autoSyncState?.status ?? "idle";
   const asTrigger = autoSyncState?.trigger ?? "automatic";
   const asOffsetMs = autoSyncState?.offsetMs ?? null;
+  const asSecondaryOffsetMs = autoSyncState?.secondaryOffsetMs ?? null;
   const asScale = autoSyncState?.scale ?? null;
   const asWithinTolerance = autoSyncState?.withinTolerance ?? false;
   const asCanRevert = autoSyncState?.canRevert ?? false;
   const asErrorMessage = autoSyncState?.errorMessage ?? null;
   const asErrorAction = autoSyncState?.errorAction;
   const asNoticeSeq = autoSyncState?.noticeSeq ?? 0;
+  const asSyncedTarget = autoSyncState?.syncedTarget ?? null;
+  const asReferenceKind = autoSyncState?.referenceKind ?? null;
+  const asSecondaryFailed = autoSyncState?.secondaryFailed ?? false;
 
   const forwardedAutoSync = useMemo<AutoSyncHandle | null>(() => {
     if (!hasAutoSync) return null;
@@ -150,12 +154,16 @@ function HdrOverlayChrome() {
       status: asStatus,
       trigger: asTrigger,
       offsetMs: asOffsetMs,
+      secondaryOffsetMs: asSecondaryOffsetMs,
       scale: asScale,
       withinTolerance: asWithinTolerance,
       canRevert: asCanRevert,
       errorMessage: asErrorMessage,
       errorAction: asErrorAction,
       noticeSeq: asNoticeSeq,
+      syncedTarget: asSyncedTarget,
+      referenceKind: asReferenceKind,
+      secondaryFailed: asSecondaryFailed,
       run: () => void hdrOverlayEmitAction(HDR_STAGE_AUTOSYNC_RUN, actionPayload()),
       stop: () => void hdrOverlayEmitAction(HDR_STAGE_AUTOSYNC_STOP, actionPayload()),
       revert: () => void hdrOverlayEmitAction(HDR_STAGE_AUTOSYNC_REVERT, actionPayload()),
@@ -168,12 +176,16 @@ function HdrOverlayChrome() {
     asStatus,
     asTrigger,
     asOffsetMs,
+    asSecondaryOffsetMs,
     asScale,
     asWithinTolerance,
     asCanRevert,
     asErrorMessage,
     asErrorAction,
     asNoticeSeq,
+    asSyncedTarget,
+    asReferenceKind,
+    asSecondaryFailed,
     currentMediaKey,
   ]);
 
