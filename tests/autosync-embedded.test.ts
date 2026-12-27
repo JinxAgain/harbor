@@ -1410,6 +1410,17 @@ test("mpv bridge mirrors sub-delay to secondary-sub-delay", () => {
   assert.match(mpvSource, /setSubDelay\(sec\)[\s\S]*?"sub-delay"[\s\S]*?"secondary-sub-delay"/);
 });
 
+test("mpv_sub_add uses auto flag for secondary tracks and guards primary sid", () => {
+  const mpvRs = readFileSync(new URL("../src-tauri/src/mpv.rs", import.meta.url), "utf8");
+  const flagFnStart = mpvRs.indexOf("fn sub_add_flag(");
+  const flagFnEnd = mpvRs.indexOf("\nfn secondary_sub_add_sid_restore_target(", flagFnStart);
+  assert.ok(flagFnStart >= 0 && flagFnEnd > flagFnStart, "sub_add_flag helper must exist");
+  const flagFnBody = mpvRs.slice(flagFnStart, flagFnEnd);
+  assert.match(flagFnBody, /else if is_secondary \{\s*(?:\/\/[^\n]*\n\s*)*"auto"\s*\}/);
+  assert.doesNotMatch(flagFnBody, /return\s+"cached"|=>\s*"cached"|\{\s*"cached"\s*\}/);
+  assert.match(mpvRs, /secondary_sub_add_sid_restore_target/);
+});
+
 test("formatAutoSyncSyncedLabel preserves secondary shift when primary shift is 0s", async () => {
   const embeddedSync = await import("../src/lib/subtitles/autosync/embedded-sync.ts");
   const tr = (key: string, params?: Record<string, string | number>) =>

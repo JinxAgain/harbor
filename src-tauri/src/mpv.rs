@@ -2868,6 +2868,38 @@ fn read_external_sub_tracks(mpv: &Mpv) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
+fn sub_add_flag(select: Option<bool>, secondary: Option<bool>) -> &'static str {
+    let is_secondary = secondary == Some(true) && !select.unwrap_or(true);
+    if select.unwrap_or(true) {
+        "select"
+    } else if is_secondary {
+        // "auto" loads in the background without selecting as primary sid.
+        // Never use "cached" here: mpv's "cached" selects the track as primary sid.
+        "auto"
+    } else {
+        "auto"
+    }
+}
+
+fn secondary_sub_add_sid_restore_target(
+    sid_before: Option<&str>,
+    sid_after: Option<&str>,
+    added_id: Option<&str>,
+) -> Option<String> {
+    if sid_after == sid_before {
+        return None;
+    }
+    // Only intervene if sub-add changed primary sid (e.g. sid was "auto" with no active track).
+    let hijacked = added_id.is_some() && sid_after == added_id;
+    if !hijacked && sid_before.is_none() {
+        return None;
+    }
+    match sid_before.map(str::trim) {
+        Some(prev) if !prev.is_empty() && prev != "auto" => Some(prev.to_string()),
+        _ => Some("no".to_string()),
+    }
+}
+
 #[tauri::command]
 pub async fn mpv_sub_add(
     state: State<'_, MpvState>,
@@ -2885,6 +2917,11 @@ pub async fn mpv_sub_add(
     };
     let url = url.replace('\\', "/");
     let is_secondary = secondary == Some(true) && !select.unwrap_or(true);
+    let sid_before = if is_secondary {
+        mpv.get_property::<String>("sid").ok()
+    } else {
+        None
+    };
     let before_ids: std::collections::HashSet<String> = if is_secondary {
         read_external_sub_tracks(&mpv)
             .into_iter()
@@ -2893,13 +2930,7 @@ pub async fn mpv_sub_add(
     } else {
         std::collections::HashSet::new()
     };
-    let flag = if select.unwrap_or(true) {
-        "select"
-    } else if is_secondary {
-        "cached"
-    } else {
-        "auto"
-    };
+    let flag = sub_add_flag(select, secondary);
     let title_input = title.filter(|s| !s.is_empty()).unwrap_or_default();
     let lang_owned = lang.filter(|s| !s.is_empty()).unwrap_or_default();
     let title_for_mpv = if !title_input.is_empty() {
@@ -2953,6 +2984,14 @@ pub async fn mpv_sub_add(
                     matched.then_some(id)
                 })
             });
+        let sid_after = mpv.get_property::<String>("sid").ok();
+        if let Some(restore_sid) = secondary_sub_add_sid_restore_target(
+            sid_before.as_deref(),
+            sid_after.as_deref(),
+            added_id.as_deref(),
+        ) {
+            let _ = mpv.set_property("sid", restore_sid.as_str());
+        }
         return Ok(added_id);
     }
     Ok(None)
@@ -4123,6 +4162,40 @@ mod network_timeout_tests {
         assert_eq!(
             network_timeout_for("https://cdn.example.com/movie.mkv"),
             "60"
+        );
+    }
+}
+
+#[cfg(test)]
+mod sub_add_tests {
+    use super::{secondary_sub_add_sid_restore_target, sub_add_flag};
+
+    #[test]
+    fn secondary_sub_add_uses_auto_flag_never_cached() {
+        assert_eq!(sub_add_flag(Some(true), None), "select");
+        assert_eq!(sub_add_flag(Some(false), Some(true)), "auto");
+        assert_ne!(sub_add_flag(Some(false), Some(true)), "cached");
+        assert_ne!(sub_add_flag(Some(false), Some(true)), "select");
+        assert_eq!(sub_add_flag(Some(false), None), "auto");
+    }
+
+    #[test]
+    fn secondary_sub_add_restores_primary_sid_when_hijacked() {
+        assert_eq!(
+            secondary_sub_add_sid_restore_target(Some("37"), Some("37"), Some("38")),
+            None
+        );
+        assert_eq!(
+            secondary_sub_add_sid_restore_target(Some("37"), Some("38"), Some("38")),
+            Some("37".to_string())
+        );
+        assert_eq!(
+            secondary_sub_add_sid_restore_target(Some("no"), Some("38"), Some("38")),
+            Some("no".to_string())
+        );
+        assert_eq!(
+            secondary_sub_add_sid_restore_target(Some("auto"), Some("38"), Some("38")),
+            Some("no".to_string())
         );
     }
 }
