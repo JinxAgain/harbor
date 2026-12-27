@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import type { Meta } from "@/lib/cinemeta";
+import { isPipActive } from "@/lib/player/pip-state";
 import { queueIndexOf, useQueue } from "@/lib/queue";
 import type { PlayEpisode, PlayerSrc } from "@/lib/view";
 
@@ -31,11 +32,21 @@ export function useQueueNav(params: {
   const hasNextEpisodeNow = (canChangeEpisode && !!adjacent.next) || !!queueNextItem;
   const hasPrevEpisodeNow = (canChangeEpisode && !!adjacent.prev) || !!queuePrevItem;
   const playNext = () => {
-    if (queueNextItem) openPicker(queueNextItem.meta, queueNextItem.episode);
+    if (queueNextItem)
+      openPicker(
+        queueNextItem.meta,
+        queueNextItem.episode,
+        isPipActive() ? { autoPlay: true } : undefined,
+      );
     else if (canChangeEpisode && adjacent.next) goToEpisode(adjacent.next);
   };
   const playPrev = () => {
-    if (queuePrevItem) openPicker(queuePrevItem.meta, queuePrevItem.episode);
+    if (queuePrevItem)
+      openPicker(
+        queuePrevItem.meta,
+        queuePrevItem.episode,
+        isPipActive() ? { autoPlay: true } : undefined,
+      );
     else if (canChangeEpisode && adjacent.prev) goToEpisode(adjacent.prev);
   };
   const playNextRef = useRef(playNext);

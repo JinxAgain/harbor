@@ -35,6 +35,7 @@ export function VideoPipApp() {
   const media = useFloatingMedia();
   const [menu, setMenu] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const [transition, setTransition] = useState<{ title?: string; subtitle?: string } | null>(null);
   const volumeRoot = useRef<HTMLDivElement>(null);
 
   const wake = useCallback(() => {
@@ -58,6 +59,8 @@ export function VideoPipApp() {
       const stop = await listen<MpvEvent>("mpv://event", (event) => {
         const payload = event.payload;
         if (payload?.event === "file-loaded") {
+          setTransition(null);
+          void invoke("pip_window_fit").catch(() => {});
           void invoke<unknown>("mpv_get_property", { name: "media-title" }).then(value => { if (!cancelled && typeof value === "string") setTitle(value); }).catch(() => {});
         }
         if (!payload || payload.event !== "property-change") return;
@@ -102,6 +105,34 @@ export function VideoPipApp() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    let off: (() => void) | undefined;
+    void listen<{ active?: boolean; title?: string | null; subtitle?: string | null }>(
+      "pip://detached-transition",
+      (event) => {
+        if (cancelled) return;
+        const p = event.payload;
+        if (p?.active) {
+          setTransition({
+            title: p.title ?? undefined,
+            subtitle: p.subtitle ?? undefined,
+          });
+          wake();
+        } else {
+          setTransition(null);
+        }
+      },
+    ).then((stop) => {
+      if (cancelled) stop();
+      else off = stop;
+    });
+    return () => {
+      cancelled = true;
+      off?.();
+    };
+  }, [wake]);
+
+  useEffect(() => {
     const fit = () => void invoke("pip_window_fit").catch(() => {});
     window.addEventListener("resize", fit);
     fit();
@@ -144,9 +175,10 @@ export function VideoPipApp() {
   }, [media.volume, media.property, wake]);
 
   const stop = useCallback(() => {
+    setTransition(null);
     void leaveFullscreen().then(async () => {
-      await invoke("pip_window_exit");
-      await invoke("mpv_command", { cmd: ["stop"] });
+      await invoke("pip_window_stop");
+      await invoke("mpv_command", { cmd: ["stop"] }).catch(() => {});
     }).catch(() => media.setError(true));
   }, [leaveFullscreen, media.setError]);
 
@@ -189,11 +221,19 @@ export function VideoPipApp() {
   return (
     <div
       className="vpip"
-      data-awake={awake || menu || paused || media.error ? "" : undefined}
+      data-awake={awake || menu || paused || media.error || transition ? "" : undefined}
       onPointerMove={wake}
       onFocusCapture={wake}
       onPointerLeave={() => setAwake(false)}
     >
+      {transition && (
+        <div className="vpip-loading" role="status" aria-live="polite">
+          <div className="vpip-spinner" aria-hidden />
+          {transition.title && <span className="vpip-loading-title">{transition.title}</span>}
+          {transition.subtitle && <span className="vpip-loading-sub">{transition.subtitle}</span>}
+          <span className="vpip-loading-caption">{t("Connecting")}</span>
+        </div>
+      )}
       <div className="vpip-drag" data-tauri-drag-region onDoubleClick={() => { void toggleFullscreen(); }} />
       <div className="vpip-chrome">
         <div className="vpip-top" data-tauri-drag-region>

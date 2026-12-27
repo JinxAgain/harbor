@@ -2,6 +2,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import type { PlayerSnapshot } from "@/lib/player/bridge";
 import { getPlaybackPosition } from "@/lib/player/playback-clock";
 import { isNaturalEnd } from "@/lib/player/playback-end";
+import { isPipActive } from "@/lib/player/pip-state";
 import type { Meta } from "@/lib/cinemeta";
 import type { PlayEpisode, PlayerSrc } from "@/lib/view";
 import { getSleepAtEnd, queueItemAfter, setSleepAtEnd, type QueueItem } from "@/lib/queue";
@@ -43,7 +44,7 @@ export function useQueueAdvance(params: {
     const nextItem = queueItemAfter(src.meta, src.episode);
     if (nextItem) {
       firedForRef.current = src.url;
-      openPicker(nextItem.meta, nextItem.episode);
+      openPicker(nextItem.meta, nextItem.episode, isPipActive() ? { autoPlay: true } : undefined);
       return;
     }
     if (getSleepAtEnd()) {
@@ -51,5 +52,15 @@ export function useQueueAdvance(params: {
       setSleepAtEnd(false);
       exitPlayer();
     }
-  }, [snap.status, snap.errorCode, snap.durationSec, src.url, isLive, queue, startedNearEndRef, openPicker, exitPlayer]);
+  }, [
+    snap.status,
+    snap.errorCode,
+    snap.durationSec,
+    src.url,
+    isLive,
+    queue,
+    startedNearEndRef,
+    openPicker,
+    exitPlayer,
+  ]);
 }

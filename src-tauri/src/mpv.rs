@@ -1074,15 +1074,17 @@ pub async fn mpv_start(
         }
     }
 
+    let host_label = embed_host_label(&app);
     let embed_hwnd = if want_embed {
-        get_main_hwnd_str(&app)
+        get_window_hwnd_str(&app, host_label)
     } else {
         None
     };
     eprintln!(
-        "[harbor::mpv] start source_kind={} want_embed={} embed_hwnd={:?}",
+        "[harbor::mpv] start source_kind={} want_embed={} host_label={} embed_hwnd={:?}",
         source_kind(&args.url),
         want_embed,
+        host_label,
         embed_hwnd
     );
     let embed_hwnd_for_init = embed_hwnd.clone();
@@ -1216,8 +1218,8 @@ pub async fn mpv_start(
     #[cfg(target_os = "macos")]
     if use_render_api {
         let window = app
-            .get_webview_window("main")
-            .ok_or_else(|| "main window missing for render API install".to_string())?;
+            .get_webview_window(host_label)
+            .ok_or_else(|| format!("{host_label} window missing for render API install"))?;
         let ns_window_ptr = window
             .ns_window()
             .map_err(|e| format!("ns_window: {:?}", e))? as i64;
@@ -1248,8 +1250,8 @@ pub async fn mpv_start(
     #[cfg(target_os = "linux")]
     if use_render_api {
         let window = app
-            .get_webview_window("main")
-            .ok_or_else(|| "main window missing for render API install".to_string())?;
+            .get_webview_window(host_label)
+            .ok_or_else(|| format!("{host_label} window missing for render API install"))?;
         let mpv_ctx_addr: usize = mpv.ctx.as_ptr() as usize;
         let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
         let _ = app.run_on_main_thread(move || {
@@ -1476,6 +1478,10 @@ pub async fn mpv_start(
         hdr_monitor,
     });
     drop(g);
+
+    if want_embed && host_label == crate::pip_window::PIP_LABEL {
+        crate::pip_window::fit_windows_pip(&app);
+    }
 
     #[cfg(not(windows))]
     let _ = embed_hwnd;
@@ -3517,12 +3523,35 @@ pub async fn mpv_restore_media_surface(
     }
 }
 
+fn embed_host_label(app: &AppHandle) -> &'static str {
+    if app
+        .try_state::<crate::pip_window::PipWindowState>()
+        .is_some_and(|s| s.active.load(std::sync::atomic::Ordering::SeqCst))
+        && app.get_webview_window(crate::pip_window::PIP_LABEL).is_some()
+    {
+        crate::pip_window::PIP_LABEL
+    } else {
+        "main"
+    }
+}
+
 #[cfg(windows)]
-fn get_main_hwnd_str(app: &AppHandle) -> Option<String> {
-    let window = app.get_webview_window("main")?;
+fn get_window_hwnd_str(app: &AppHandle, label: &str) -> Option<String> {
+    let window = app.get_webview_window(label)?;
     let hwnd = window.hwnd().ok()?;
     let raw: isize = hwnd.0 as isize;
     Some(raw.to_string())
+}
+
+#[cfg(not(windows))]
+fn get_window_hwnd_str(app: &AppHandle, _label: &str) -> Option<String> {
+    get_main_hwnd_str(app)
+}
+
+#[cfg(windows)]
+#[allow(dead_code)]
+fn get_main_hwnd_str(app: &AppHandle) -> Option<String> {
+    get_window_hwnd_str(app, "main")
 }
 
 #[cfg(target_os = "macos")]
@@ -3603,9 +3632,10 @@ fn set_embedded_mpv_children_visible(app: &AppHandle, visible: bool) -> Result<(
         SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     };
 
+    let host_label = embed_host_label(app);
     let window = app
-        .get_webview_window("main")
-        .ok_or_else(|| "main window missing".to_string())?;
+        .get_webview_window(host_label)
+        .ok_or_else(|| format!("{host_label} window missing"))?;
     let parent_hwnd = window.hwnd().map_err(|e| format!("hwnd: {e}"))?;
     let mut children: Vec<isize> = Vec::new();
     let children_ptr = &mut children as *mut Vec<isize>;
@@ -3640,6 +3670,9 @@ fn set_embedded_mpv_children_visible(app: &AppHandle, visible: bool) -> Result<(
         for child in children {
             let _ = SetWindowPos(HWND(child as *mut _), Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
         }
+    }
+    if visible && host_label == crate::pip_window::PIP_LABEL {
+        crate::pip_window::fit_windows_pip(app);
     }
     Ok(())
 }

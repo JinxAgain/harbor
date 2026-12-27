@@ -2,10 +2,20 @@ import type { SportsGame } from "./sports/espn";
 import type { SectionId } from "@/views/settings/shared";
 import type { EsportsMatch } from "./sports/esports-feeds";
 import {
+  isOverlayFrame,
   navigateUnderPreview,
   previewPageStack,
+  withoutTrailingOverlays,
   withoutTrailingPlayers,
 } from "./player/docked-navigation";
+import {
+  beginPipTransition,
+  clearPipTransition,
+  ensurePipListeners,
+  isDetachedPipActive,
+  isResizePipActive,
+} from "./player/pip-state";
+import { makeSafeTauriUnlisten } from "./tauri-unlisten";
 import {
   createContext,
   useCallback,
@@ -240,6 +250,7 @@ export type Frame =
       resume?: boolean;
       startPositionMs?: number;
       startFromZero?: boolean;
+      pipBackground?: boolean;
     }
   | { kind: "player"; src: PlayerSrc }
   | { kind: "match-detail"; game: SportsGame; eventGames?: SportsGame[] };
@@ -356,6 +367,18 @@ type ViewValue = {
     startPositionMs?: number;
     startFromZero?: boolean;
   } | null;
+  backgroundPicker: {
+    meta: Meta;
+    episode?: PlayEpisode;
+    autoPlay?: boolean;
+    attempt?: number;
+    intent?: "play" | "download";
+    seasonEpisodes?: PlayEpisode[];
+    resume?: boolean;
+    startPositionMs?: number;
+    startFromZero?: boolean;
+  } | null;
+  promoteBackgroundPicker: () => void;
   openPicker: (
     meta: Meta,
     episode?: PlayEpisode,
@@ -578,10 +601,8 @@ export function ViewProvider({ children }: { children: ReactNode }) {
 
   const playbackTop = stack[stack.length - 1];
   const top =
-    playbackTop.kind === "player" &&
-    (playbackTop.src.sportsDocked || playbackTop.src.pipDocked) &&
-    stack.length > 1
-      ? withoutTrailingPlayers(stack).at(-1)!
+    isOverlayFrame(playbackTop) && stack.length > 1
+      ? withoutTrailingOverlays(stack).at(-1)!
       : playbackTop;
   const rootFrame = stack[0];
 
@@ -702,6 +723,20 @@ export function ViewProvider({ children }: { children: ReactNode }) {
           startFromZero: top.startFromZero,
         }
       : null;
+  const backgroundPicker =
+    playbackTop.kind === "picker" && playbackTop.pipBackground
+      ? {
+          meta: playbackTop.meta,
+          episode: playbackTop.episode,
+          autoPlay: playbackTop.autoPlay,
+          attempt: playbackTop.attempt,
+          intent: playbackTop.intent,
+          seasonEpisodes: playbackTop.seasonEpisodes,
+          resume: playbackTop.resume,
+          startPositionMs: playbackTop.startPositionMs,
+          startFromZero: playbackTop.startFromZero,
+        }
+      : null;
   const player = playbackTop.kind === "player" ? playbackTop.src : null;
   const canGoBack = previewPageStack(stack).length > 1 || sectionBackActive;
   const canGoForward = forwardStack.length > 0;
@@ -773,6 +808,65 @@ export function ViewProvider({ children }: { children: ReactNode }) {
     },
     [setNavStack],
   );
+
+  const promoteBackgroundPicker = useCallback(() => {
+    setNavStack((s) => {
+      const at = s.length - 1;
+      const frame = s[at];
+      if (!frame || frame.kind !== "picker" || !frame.pipBackground) return s;
+      const next = s.slice();
+      next[at] = { ...frame, pipBackground: false };
+      return next;
+    }, false);
+  }, [setNavStack]);
+
+  useEffect(() => {
+    const isTauri =
+      typeof window !== "undefined" && ("__TAURI__" in window || "__TAURI_INTERNALS__" in window);
+    if (!isTauri) return;
+    ensurePipListeners();
+    let cancelled = false;
+    const unlisteners: Array<() => void> = [];
+    void (async () => {
+      const { listen } = await import("@tauri-apps/api/event");
+      const onStop = makeSafeTauriUnlisten(
+        await listen("pip://detached-stop", () => {
+          clearPipTransition();
+          exitPlayback();
+        }),
+      );
+      const onExited = makeSafeTauriUnlisten(
+        await listen("pip://detached-exited", () => {
+          setNavStack((s) => {
+            const at = s.length - 1;
+            const frame = s[at];
+            if (!frame) return s;
+            if (frame.kind === "picker" && frame.pipBackground) {
+              const next = s.slice();
+              next[at] = { ...frame, pipBackground: false };
+              return next;
+            }
+            if (frame.kind === "player" && frame.src.pipDocked) {
+              const next = s.slice();
+              next[at] = { ...frame, src: { ...frame.src, pipDocked: false } };
+              return next;
+            }
+            return s;
+          }, false);
+        }),
+      );
+      if (cancelled) {
+        onStop();
+        onExited();
+        return;
+      }
+      unlisteners.push(onStop, onExited);
+    })();
+    return () => {
+      cancelled = true;
+      for (const off of unlisteners) off();
+    };
+  }, [exitPlayback, setNavStack]);
 
   const exitPickerToDetail = useCallback(
     (m: Meta) => {
@@ -1341,6 +1435,45 @@ export function ViewProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (opts?.autoPlay) beginMarathonAdvance();
+      const autoFlow = opts?.autoPlay === true && opts?.intent !== "download";
+      const epLabel = ep
+        ? `S${ep.season} · E${String(ep.episode).padStart(2, "0")}${ep.name ? ` · ${ep.name}` : ""}`
+        : undefined;
+      if (autoFlow && isDetachedPipActive()) {
+        beginPipTransition({ title: m.name, subtitle: epLabel });
+        setNavStack((cur) => {
+          const t = cur[cur.length - 1];
+          if (
+            t.kind === "picker" &&
+            t.pipBackground &&
+            t.meta.id === m.id &&
+            (t.attempt ?? 0) === (opts?.attempt ?? 0) &&
+            (t.intent ?? "play") === (opts?.intent ?? "play") &&
+            Boolean(t.seasonEpisodes?.length) === Boolean(opts?.seasonEpisodes?.length) &&
+            (t.episode?.season ?? null) === (ep?.season ?? null) &&
+            (t.episode?.episode ?? null) === (ep?.episode ?? null)
+          ) {
+            return cur;
+          }
+          return pushFrame(withoutTrailingOverlays(cur), {
+            kind: "picker",
+            meta: m,
+            episode: ep,
+            autoPlay: opts?.autoPlay,
+            attempt: opts?.attempt,
+            intent: opts?.intent,
+            seasonEpisodes: opts?.seasonEpisodes,
+            resume: opts?.resume,
+            startPositionMs: opts?.startPositionMs,
+            startFromZero: opts?.startFromZero,
+            pipBackground: true,
+          });
+        }, false);
+        return;
+      }
+      if (autoFlow && isResizePipActive()) {
+        beginPipTransition({ title: m.name, subtitle: epLabel });
+      }
       setNavStack((cur) => {
         const t = cur[cur.length - 1];
         if (
@@ -1385,12 +1518,19 @@ export function ViewProvider({ children }: { children: ReactNode }) {
         return;
       }
       setNavStack((cur) => {
+        const tail = cur[cur.length - 1];
+        const keepDetachedPip =
+          isDetachedPipActive() || (tail?.kind === "picker" && tail.pipBackground === true);
+        if (keepDetachedPip) {
+          const nextSrc = src.pipDocked === undefined ? { ...src, pipDocked: true } : src;
+          return pushFrame(withoutTrailingOverlays(cur), { kind: "player", src: nextSrc });
+        }
         if (src.sportsDocked) {
           // Switching a docked channel replaces playback; the match stays underneath.
           return pushFrame(withoutTrailingPlayers(cur), { kind: "player", src });
         }
         return pushFrame(cur, { kind: "player", src });
-      });
+      }, false);
     },
     [setNavStack],
   );
@@ -1412,7 +1552,11 @@ export function ViewProvider({ children }: { children: ReactNode }) {
       setNavStack((cur) => {
         const top = cur[cur.length - 1];
         if (top.kind !== "player") return cur;
-        return [...cur.slice(0, -1), { kind: "player", src }];
+        const nextSrc =
+          src.pipDocked === undefined && top.src.pipDocked !== undefined
+            ? { ...src, pipDocked: top.src.pipDocked }
+            : src;
+        return [...cur.slice(0, -1), { kind: "player", src: nextSrc }];
       }, false);
     },
     [setNavStack],
@@ -1500,6 +1644,8 @@ export function ViewProvider({ children }: { children: ReactNode }) {
       openCuratedList,
       homeResetTick,
       picker,
+      backgroundPicker,
+      promoteBackgroundPicker,
       openPicker,
       player,
       openPlayer,
@@ -1571,6 +1717,7 @@ export function ViewProvider({ children }: { children: ReactNode }) {
       awardType,
       homeResetTick,
       picker,
+      backgroundPicker,
       player,
       canGoBack,
       canGoForward,
@@ -1600,6 +1747,7 @@ export function ViewProvider({ children }: { children: ReactNode }) {
       goForward,
       exitPlayback,
       setPipDocked,
+      promoteBackgroundPicker,
       exitPickerToDetail,
       exitPlayer,
       rememberScroll,

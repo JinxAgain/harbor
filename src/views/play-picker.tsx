@@ -88,6 +88,13 @@ import { useImdbId } from "./play-picker/use-imdb-id";
 import { usePipelineResult } from "./play-picker/use-pipeline-result";
 import { animeAbsoluteFromStreamIds } from "@/lib/streams/anime-identity";
 import { useStreamIds } from "./play-picker/use-stream-ids";
+import {
+  clearPipTransition,
+  exitDetachedPip,
+  exitResizePip,
+  isResizePipActive,
+  usePipState,
+} from "@/lib/player/pip-state";
 import { findLocalEpisodeVersions, findLocalMovieVersions } from "@/lib/local-library/versions";
 import { localPlayerSrc } from "@/lib/local-library/player-src";
 import { downloadableSeasonPacks } from "@/lib/download/season-pack";
@@ -122,6 +129,7 @@ export function PlayPicker({
   startPositionMs,
   startFromZero,
   playerActive,
+  pipBackground = false,
 }: {
   meta: Meta;
   episode?: PlayEpisode;
@@ -133,13 +141,16 @@ export function PlayPicker({
   startPositionMs?: number;
   startFromZero?: boolean;
   playerActive?: boolean;
+  pipBackground?: boolean;
 }) {
   const t = useT();
   const isDownload = intent === "download";
   const isSeasonDownload = isDownload && (seasonEpisodes?.length ?? 0) > 0;
-  const { openPlayer, openSettings, exitPickerToDetail } = useView();
+  const { openPlayer, openSettings, exitPickerToDetail, promoteBackgroundPicker } = useView();
+  const activePipMode = usePipState();
   const backToDetail = () => {
     if (playerActive) void exitWindowFullscreen();
+    if (isResizePipActive()) void exitResizePip();
     exitPickerToDetail(meta);
   };
   const { settings, update } = useSettings();
@@ -1020,6 +1031,38 @@ export function PlayPicker({
   useScrollMemory(pickerScrollKey, mainRef, !showAutoTransition);
 
   const noSourcesConfigured = addons !== null && addons.length === 0 && debrids.length === 0;
+  const pickerNeedsManualUi =
+    !showAutoTransition ||
+    Boolean(pendingPreselect) ||
+    noSourcesConfigured ||
+    Boolean(p2pConfirm) ||
+    Boolean(debridDown) ||
+    autoExhausted;
+
+  useEffect(() => {
+    if (!pickerNeedsManualUi) return;
+    if (activePipMode === "resize") {
+      void exitResizePip();
+    } else if (pipBackground || activePipMode === "detached") {
+      clearPipTransition();
+      if (pipBackground) promoteBackgroundPicker();
+      if (activePipMode === "detached") {
+        void exitDetachedPip().then(async () => {
+          try {
+            const { getCurrentWindow } = await import("@tauri-apps/api/window");
+            const w = getCurrentWindow();
+            await w.show().catch(() => {});
+            await w.unminimize().catch(() => {});
+            await w.setFocus().catch(() => {});
+          } catch {}
+        });
+      }
+    }
+  }, [pickerNeedsManualUi, activePipMode, pipBackground, promoteBackgroundPicker]);
+
+  if (pipBackground && !pickerNeedsManualUi) {
+    return null;
+  }
 
   if (pendingPreselect) {
     return (
@@ -1062,6 +1105,7 @@ export function PlayPicker({
         p2p={resolving?.p2p === true}
         attemptIdx={autoAttemptIdx}
         download={isDownload}
+        compactPip={activePipMode === "resize"}
         onCancel={() => {
           abortResolve();
           setResolving(null);

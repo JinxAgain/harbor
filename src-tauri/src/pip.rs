@@ -71,6 +71,11 @@ pub fn window_pip_is_active(app: &AppHandle) -> bool {
 }
 
 #[tauri::command]
+pub fn window_pip_active(state: State<'_, PipState>) -> bool {
+    state.window_pip_active.load(Ordering::SeqCst)
+}
+
+#[tauri::command]
 pub async fn pip_open(
     app: AppHandle,
     state: State<'_, PipState>,
@@ -178,6 +183,11 @@ pub async fn pip_publish_state(app: AppHandle, exit: PipExitState) -> Result<(),
 
 #[tauri::command]
 pub async fn window_pip_enter(app: AppHandle, state: State<'_, PipState>) -> Result<(), String> {
+    if state.window_pip_active.load(Ordering::SeqCst) {
+        let _ = app.emit_to("main", "pip://entered", ());
+        return Ok(());
+    }
+
     let main = app
         .get_webview_window("main")
         .ok_or_else(|| "main window missing".to_string())?;
@@ -270,6 +280,10 @@ pub async fn window_pip_enter(app: AppHandle, state: State<'_, PipState>) -> Res
 
 #[tauri::command]
 pub async fn window_pip_exit(app: AppHandle, state: State<'_, PipState>) -> Result<(), String> {
+    if !state.window_pip_active.swap(false, Ordering::SeqCst) {
+        return Ok(());
+    }
+
     let main = app
         .get_webview_window("main")
         .ok_or_else(|| "main window missing".to_string())?;
@@ -278,7 +292,6 @@ pub async fn window_pip_exit(app: AppHandle, state: State<'_, PipState>) -> Resu
         let mut g = state.snapshot.lock().await;
         g.take()
     };
-    state.window_pip_active.store(false, Ordering::SeqCst);
 
     if let Some(s) = saved {
         let _ = main.set_always_on_top(s.always_on_top || crate::tray::always_on_top_pref());

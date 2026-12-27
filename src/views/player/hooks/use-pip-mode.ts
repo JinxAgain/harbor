@@ -1,7 +1,16 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, type RefObject } from "react";
 import type { PlayerBridge } from "@/lib/player/bridge";
+import {
+  enterDetachedPip,
+  enterResizePip,
+  exitAnyPip,
+  isDetachedPipActive,
+  isPipActive,
+  isPipTransitioning,
+  syncPipStateFromNative,
+  usePipState,
+} from "@/lib/player/pip-state";
 import { useSettings } from "@/lib/settings";
-import { makeSafeTauriUnlisten } from "@/lib/tauri-unlisten";
 
 export function usePipMode(params: {
   bridgeRef: RefObject<PlayerBridge | null>;
@@ -17,104 +26,71 @@ export function usePipMode(params: {
   onDetachRef.current = onDetach;
   const onReattachRef = useRef(onReattach);
   onReattachRef.current = onReattach;
-  // Detached moves the live surface into its own window; resize shrinks Harbor itself.
-  const detached = settings.pipBehavior === "native";
-  const [pipMode, setPipMode] = useState(false);
-  const nativeDetached = useRef(false);
   const setChromeHiddenRef = useRef(setChromeHidden);
   setChromeHiddenRef.current = setChromeHidden;
+
+  // Detached moves the live surface into its own window; resize shrinks Harbor itself.
+  const detached = settings.pipBehavior === "native";
+  const activePipMode = usePipState();
+  const pipMode = activePipMode !== "none";
+  const prevModeRef = useRef(activePipMode);
+
+  const kickLayout = useCallback(() => {
+    const fire = () => {
+      try {
+        window.dispatchEvent(new Event("resize"));
+        window.dispatchEvent(new Event("harbor:mpv-refresh-geom"));
+        void import("@tauri-apps/api/core").then(({ invoke }) =>
+          invoke("hdr_overlay_sync").catch(() => {}),
+        );
+      } catch {}
+    };
+    requestAnimationFrame(fire);
+    window.setTimeout(fire, 60);
+    window.setTimeout(fire, 200);
+    window.setTimeout(fire, 500);
+    window.setTimeout(fire, 900);
+  }, []);
 
   useEffect(() => {
     const isTauri = "__TAURI__" in window || "__TAURI_INTERNALS__" in window;
     if (!isTauri) return;
-    let unlistenEntered: (() => void) | null = null;
-    let unlistenExited: (() => void) | null = null;
-    let unlistenDetached: Array<() => void> = [];
-    let cancelled = false;
-    const kickLayout = () => {
-      const fire = () => {
-        try {
-          window.dispatchEvent(new Event("resize"));
-          window.dispatchEvent(new Event("harbor:mpv-refresh-geom"));
-          void import("@tauri-apps/api/core").then(({ invoke }) =>
-            invoke("hdr_overlay_sync").catch(() => {}),
-          );
-        } catch {}
-      };
-      requestAnimationFrame(fire);
-      window.setTimeout(fire, 60);
-      window.setTimeout(fire, 200);
-      window.setTimeout(fire, 500);
-      window.setTimeout(fire, 900);
-    };
-    void (async () => {
-      const { listen } = await import("@tauri-apps/api/event");
-      const onEntered = makeSafeTauriUnlisten(
-        await listen("pip://entered", () => {
-          setPipMode(true);
-          setChromeHiddenRef.current(true);
-          kickLayout();
-        }),
-      );
-      const onExited = makeSafeTauriUnlisten(
-        await listen("pip://exited", () => {
-          setPipMode(false);
-          setChromeHiddenRef.current(false);
-          kickLayout();
-        }),
-      );
-      // Detached keeps the Harbor window full size, so its chrome stays put and the
-      // player closes back to whatever the viewer was on.
-      const onDetachedEntered = makeSafeTauriUnlisten(
-        await listen("pip://detached-entered", () => {
-          nativeDetached.current = true;
-          setPipMode(true);
-          onDetachRef.current?.();
-        }),
-      );
-      const onDetachedExited = makeSafeTauriUnlisten(
-        await listen("pip://detached-exited", () => {
-          nativeDetached.current = false;
-          setPipMode(false);
-          onReattachRef.current?.();
-          kickLayout();
-        }),
-      );
-      if (cancelled) {
-        for (const off of [onEntered, onExited, onDetachedEntered, onDetachedExited]) {
-          try {
-            off();
-          } catch {}
-        }
-        return;
-      }
-      unlistenEntered = onEntered;
-      unlistenExited = onExited;
-      unlistenDetached = [onDetachedEntered, onDetachedExited];
-    })();
+    void syncPipStateFromNative();
+    if (activePipMode === "resize") {
+      setChromeHiddenRef.current(true);
+      kickLayout();
+    } else if (activePipMode === "detached") {
+      onDetachRef.current?.();
+      void import("@tauri-apps/api/core")
+        .then(({ invoke }) => invoke("pip_window_fit"))
+        .catch(() => {});
+    }
     return () => {
-      cancelled = true;
-      try {
-        unlistenEntered?.();
-      } catch {}
-      try {
-        unlistenExited?.();
-      } catch {}
-      for (const off of unlistenDetached) {
-        try {
-          off();
-        } catch {}
-      }
-      unlistenDetached = [];
-      unlistenEntered = null;
-      unlistenExited = null;
-      if (nativeDetached.current) {
-        nativeDetached.current = false;
-        void import("@tauri-apps/api/core").then(({ invoke }) => invoke("pip_window_exit")).catch(() => {});
+      // Preserve detached PiP across episode/retry transitions where PlayerView remounts.
+      if (isDetachedPipActive() && !isPipTransitioning()) {
+        void exitAnyPip().catch(() => {});
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const prev = prevModeRef.current;
+    prevModeRef.current = activePipMode;
+    if (prev === activePipMode) return;
+    if (activePipMode === "resize") {
+      setChromeHiddenRef.current(true);
+      kickLayout();
+    } else if (activePipMode === "detached") {
+      onDetachRef.current?.();
+    } else if (prev === "resize") {
+      setChromeHiddenRef.current(false);
+      kickLayout();
+    } else if (prev === "detached") {
+      onReattachRef.current?.();
+      kickLayout();
+    }
+  }, [activePipMode, kickLayout]);
 
   const togglePipMode = useCallback(async () => {
     const isTauri = "__TAURI__" in window || "__TAURI_INTERNALS__" in window;
@@ -123,34 +99,28 @@ export function usePipMode(params: {
       return;
     }
     try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      if (pipMode) {
-        setPipMode(false);
+      if (isPipActive()) {
         setChromeHidden(false);
-        await invoke(nativeDetached.current ? "pip_window_exit" : "window_pip_exit");
+        await exitAnyPip();
+      } else if (detached) {
+        await enterDetachedPip();
       } else {
-        if (document.fullscreenElement) {
-          await document.exitFullscreen().catch(() => {});
-        }
-        await invoke(detached ? "pip_window_enter" : "window_pip_enter");
+        await enterResizePip();
       }
     } catch (e) {
       console.warn("[player] pip toggle failed, reverting", e);
-      setPipMode(false);
       setChromeHidden(false);
       bridgeRef.current?.requestPiP();
     }
-  }, [pipMode, setChromeHidden, detached]);
+  }, [setChromeHidden, detached, bridgeRef]);
 
   const exitPip = useCallback(async () => {
-    if (!pipMode) return;
-    setPipMode(false);
+    if (!isPipActive()) return;
     setChromeHidden(false);
     try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke(nativeDetached.current ? "pip_window_exit" : "window_pip_exit");
+      await exitAnyPip();
     } catch {}
-  }, [pipMode, setChromeHidden, detached]);
+  }, [setChromeHidden]);
 
   return { pipMode, togglePipMode, exitPip };
 }

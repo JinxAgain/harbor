@@ -34,6 +34,7 @@ import { TabHotkeys } from "@/chrome/tab-hotkeys";
 import { startMaintenance, subscribeMemoryPressure } from "@/lib/maintenance";
 import { MiddleClickScroll } from "@/lib/use-middle-click-scroll";
 import { exitWindowFullscreenOnPlayerClose, toggleWindowFullscreen } from "@/lib/fullscreen-state";
+import { exitResizePip, usePipState } from "@/lib/player/pip-state";
 import { flushCloudSync } from "@/views/player/hooks/use-stremio-sync";
 import { startWriteQueueFlusher } from "@/lib/stremio-write-queue";
 import {
@@ -808,6 +809,7 @@ function Shell({ onReady }: { onReady?: () => void }) {
     animeAwardSource,
     curatedListId,
     picker,
+    backgroundPicker,
     player,
     setView,
     openSettings,
@@ -1373,6 +1375,12 @@ function Shell({ onReady }: { onReady?: () => void }) {
   }, [activeProfile?.id]);
 
   const playerActive = !!player && !player.sportsDocked && !player.pipDocked;
+  const pipMode = usePipState();
+  useEffect(() => {
+    if (!player && !picker && !backgroundPicker && pipMode === "resize") {
+      void exitResizePip();
+    }
+  }, [player, picker, backgroundPicker, pipMode]);
   useEffect(() => setNativeMemoryActive(playerActive), [playerActive]);
   useEffect(() => {
     if (!playerActive) void exitWindowFullscreenOnPlayerClose();
@@ -2028,7 +2036,25 @@ function Shell({ onReady }: { onReady?: () => void }) {
               </Suspense>
             </div>
           )}
-            {pickerTop && !themeHasTopbar && (
+          {backgroundPicker && (
+            <Suspense fallback={null}>
+              <PlayPicker
+                key={`bg-picker-${backgroundPicker.meta.id}-${backgroundPicker.episode?.season ?? ""}-${backgroundPicker.episode?.episode ?? ""}-${backgroundPicker.attempt ?? 0}-${backgroundPicker.intent ?? "play"}`}
+                meta={backgroundPicker.meta}
+                episode={backgroundPicker.episode}
+                autoPlay={backgroundPicker.autoPlay}
+                attempt={backgroundPicker.attempt}
+                intent={backgroundPicker.intent}
+                seasonEpisodes={backgroundPicker.seasonEpisodes}
+                resume={backgroundPicker.resume}
+                startPositionMs={backgroundPicker.startPositionMs}
+                startFromZero={backgroundPicker.startFromZero}
+                playerActive={playerActive}
+                pipBackground
+              />
+            </Suspense>
+          )}
+            {pickerTop && !themeHasTopbar && pipMode !== "resize" && (
             <div className="fixed end-3 top-3 z-[120]">
               <WindowControls />
             </div>

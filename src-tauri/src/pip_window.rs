@@ -10,6 +10,14 @@ pub struct PipWindowState {
     pub active: AtomicBool,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipTransitionPayload {
+    pub active: bool,
+    pub title: Option<String>,
+    pub subtitle: Option<String>,
+}
+
 #[cfg(windows)]
 mod win {
     use windows::core::BOOL;
@@ -279,7 +287,12 @@ pub async fn pip_window_exit(
         }
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    retarget_render(&app, "main").await?;
+    {
+        let has_mpv = app.state::<crate::mpv::MpvState>().ctx_addr().await.is_some();
+        if has_mpv {
+            retarget_render(&app, "main").await?;
+        }
+    }
 
     if let Some(pip) = app.get_webview_window(PIP_LABEL) {
         let _ = pip.hide();
@@ -288,6 +301,57 @@ pub async fn pip_window_exit(
     // The player owns the video rect, so it re-asserts the geometry it wants.
     let _ = app.emit_to("main", "harbor:mpv-refresh-geom", ());
     Ok(())
+}
+
+/// Notifies the detached PiP window when a background next-episode transition starts or ends.
+#[tauri::command]
+pub async fn pip_window_set_transition(
+    app: AppHandle,
+    state: tauri::State<'_, PipWindowState>,
+    payload: PipTransitionPayload,
+) -> Result<(), String> {
+    if state.active.load(Ordering::SeqCst) {
+        let _ = app.emit_to(PIP_LABEL, "pip://detached-transition", payload);
+    }
+    Ok(())
+}
+
+/// Exits detached PiP and notifies the main window to stop playback and cancel any
+/// background picker transition.
+#[tauri::command]
+pub async fn pip_window_stop(
+    app: AppHandle,
+    state: tauri::State<'_, PipWindowState>,
+) -> Result<(), String> {
+    pip_window_exit(app.clone(), state).await?;
+    let _ = app.emit_to("main", "pip://detached-stop", ());
+    Ok(())
+}
+
+/// Fits any embedded mpv child surfaces inside the detached PiP window on Windows.
+pub(crate) fn fit_windows_pip(app: &AppHandle) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HWND;
+        if !app
+            .try_state::<PipWindowState>()
+            .is_some_and(|s| s.active.load(Ordering::SeqCst))
+        {
+            return;
+        }
+        let Some(pip) = app.get_webview_window(PIP_LABEL) else {
+            return;
+        };
+        let Ok(pip_hwnd) = pip.hwnd() else {
+            return;
+        };
+        let host = HWND(pip_hwnd.0 as *mut _);
+        win::fill(&win::mpv_children(host), host);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+    }
 }
 
 /// Restore floating playback to Harbor and reveal its existing main window.

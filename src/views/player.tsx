@@ -77,6 +77,11 @@ import { useAutoEndExit } from "./player/hooks/use-auto-end-exit";
 import { useQueueAdvance } from "./player/hooks/use-queue-advance";
 import { useQueueNav } from "./player/hooks/use-queue-nav";
 import { usePipMode } from "./player/hooks/use-pip-mode";
+import {
+  clearPipTransition,
+  isPipTransitioning,
+  isResizePipActive,
+} from "@/lib/player/pip-state";
 import { usePlaybackControls } from "./player/hooks/use-playback-controls";
 import { useRemotePlaybackBinding } from "@/lib/remote/use-remote-playback-binding";
 import { usePlaybackPresence } from "./player/hooks/use-playback-presence";
@@ -148,7 +153,7 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
     [docked, src.pipDocked, setAppChromeHidden],
   );
   useEffect(() => {
-    setAppChromeHidden(false);
+    if (!isResizePipActive()) setAppChromeHidden(false);
     window.dispatchEvent(new Event("resize"));
     window.dispatchEvent(new Event("harbor:mpv-refresh-geom"));
   }, [docked, src.pipDocked, setAppChromeHidden]);
@@ -275,6 +280,15 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
     onDetach: () => setPipDocked(true),
     onReattach: () => setPipDocked(false),
   });
+  useEffect(() => {
+    if (!snap.firstFrameReady && snap.status !== "playing" && snap.status !== "error") return;
+    if (isPipTransitioning()) clearPipTransition();
+    if (src.pipDocked && (snap.firstFrameReady || snap.status === "playing")) {
+      void import("@tauri-apps/api/core")
+        .then(({ invoke }) => invoke("pip_window_fit"))
+        .catch(() => {});
+    }
+  }, [snap.firstFrameReady, snap.status, src.pipDocked, src.url]);
   const inRoom = roomSnapshot.state === "joined" && roomSnapshot.participants.length >= 2;
   const [subReloadGen, setSubReloadGen] = useState(0);
   const handleSameUrlReload = useCallback((hadExternalSubs: boolean) => {
