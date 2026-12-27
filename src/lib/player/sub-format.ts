@@ -25,19 +25,31 @@ export function canBeSecondarySub(track: TrackInfo | null | undefined): boolean 
   return !!track && !isImageSubTrack(track);
 }
 
-export function isImageSubTrack(track: TrackInfo | null | undefined): boolean {
-  if (!track) return false;
+export type ImageSubKind = "dvd" | "pgs" | "other";
+
+export function getImageSubKind(track: TrackInfo | null | undefined): ImageSubKind | null {
+  if (!track) return null;
   const codec = (track.codec ?? "").toUpperCase();
-  return (
-    codec.includes("PGS") ||
-    codec.includes("HDMV") ||
+  if (
     codec.includes("DVD_SUB") ||
     codec.includes("DVD SUBTITLES") ||
     codec.includes("DVD SUBTITLE") ||
-    codec.includes("DVB") ||
     codec.includes("VOBSUB") ||
     codec.includes("XSUB")
-  );
+  ) {
+    return "dvd";
+  }
+  if (codec.includes("PGS") || codec.includes("HDMV")) {
+    return "pgs";
+  }
+  if (codec.includes("DVB")) {
+    return "other";
+  }
+  return null;
+}
+
+export function isImageSubTrack(track: TrackInfo | null | undefined): boolean {
+  return getImageSubKind(track) !== null;
 }
 
 export function isTextSubTrack(track: TrackInfo | null | undefined): boolean {

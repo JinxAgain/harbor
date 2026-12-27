@@ -5,7 +5,7 @@ import { downloadText } from "@/lib/download-text";
 import { getCuesAnySource } from "@/lib/subtitles/extract";
 import { toSrt } from "@/lib/subtitles/serialize";
 import { isWindowsDesktop } from "@/lib/platform";
-import { isAssTrack, isImageSubTrack } from "@/lib/player/sub-format";
+import { getImageSubKind, isAssTrack } from "@/lib/player/sub-format";
 import { clearImportedSubs } from "@/lib/player/imported-subs";
 import { readPlayerVolume } from "@/lib/player-volume";
 import { setPlayerActions } from "@/lib/player-actions";
@@ -319,7 +319,8 @@ export function usePlayerMedia(params: {
   const subAssOverridden =
     settings.subAssOverride === "force" || settings.subAssOverride === "strip";
   const selectedAssSub = isAssTrack(selectedSubTrack);
-  const selectedImageSub = isImageSubTrack(selectedSubTrack);
+  const selectedImageSubKind = getImageSubKind(selectedSubTrack);
+  const selectedImageSub = selectedImageSubKind !== null;
   const subAssNative =
     subEmbed && selectedAssSub && (!subAssOverridden || !selectedSubTrack?.external);
   const subNativeRender =
@@ -358,6 +359,7 @@ export function usePlayerMedia(params: {
     settings,
     assNativeActive,
     imageNativeActive,
+    imageSubKind: imageNativeActive ? selectedImageSubKind : null,
     bridgeReady,
     mediaReady: mpvMediaReadyForStyle,
     sourceGamma: snap.hdrGamma,

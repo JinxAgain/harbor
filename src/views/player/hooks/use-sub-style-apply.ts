@@ -8,6 +8,7 @@ import {
 } from "@/lib/player/motion-interp";
 import { applyRtxVideo, resetRtxVideoState } from "@/lib/player/rtx-video";
 import { applySubStyle, resetSubStyleCache } from "@/lib/player/sub-style";
+import type { ImageSubKind } from "@/lib/player/sub-format";
 import type { useSettings } from "@/lib/settings";
 
 export function useSubStyleApply(params: {
@@ -15,6 +16,7 @@ export function useSubStyleApply(params: {
   settings: ReturnType<typeof useSettings>["settings"];
   assNativeActive: boolean;
   imageNativeActive: boolean;
+  imageSubKind?: ImageSubKind | null;
   bridgeReady: boolean;
   mediaReady: boolean;
   sourceGamma: string;
@@ -29,6 +31,7 @@ export function useSubStyleApply(params: {
     settings,
     assNativeActive,
     imageNativeActive,
+    imageSubKind,
     bridgeReady,
     mediaReady,
     sourceGamma,
@@ -46,6 +49,7 @@ export function useSubStyleApply(params: {
     void applySubStyle(settings, {
       assNativeActive,
       imageNativeActive,
+      imageSubKind,
       assScale,
       sdhFilterAllowed,
       sessionKey: bridgeKey,
@@ -57,6 +61,7 @@ export function useSubStyleApply(params: {
     bridgeKey,
     assNativeActive,
     imageNativeActive,
+    imageSubKind,
     assScale,
     subTrackId,
     sdhFilterAllowed,

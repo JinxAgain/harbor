@@ -3,14 +3,18 @@ import assert from "node:assert/strict";
 // @ts-expect-error Node test types are intentionally outside the browser-only tsconfig.
 import test from "node:test";
 import type { Settings } from "../src/lib/settings/types.ts";
-import { applySubStyle, resetSubStyleCache } from "../src/lib/player/sub-style.ts";
+import {
+  applySubStyle,
+  computeImageSubScale,
+  resetSubStyleCache,
+} from "../src/lib/player/sub-style.ts";
 import {
   assNormalizeCacheKey,
   assNormalizeTrackOrigin,
   computeAssBaseFactor,
   assScaleFromFactor,
 } from "../src/lib/player/ass-header.ts";
-import { isAssTrack } from "../src/lib/player/sub-format.ts";
+import { getImageSubKind, isAssTrack, isImageSubTrack } from "../src/lib/player/sub-format.ts";
 import type { TrackInfo } from "../src/lib/player/bridge.ts";
 import { flushPromises, hookHarness } from "./helpers/hook-harness.ts";
 
@@ -568,4 +572,164 @@ test("assNormalizeTrackOrigin groups in-place auto-sync replacements while isola
   } finally {
     (globalThis as { window?: unknown }).window = origWindow;
   }
+});
+
+test("getImageSubKind and isImageSubTrack classify DVD, PGS, DVB, and non-image subtitle codecs", () => {
+  const dvdCodecs = ["DVD SUBTITLES", "dvd_subtitle", "DVD Subtitle", "vobsub", "XSUB"];
+  for (const codec of dvdCodecs) {
+    const track: TrackInfo = {
+      id: "1",
+      kind: "subtitle",
+      label: codec,
+      codec,
+      selected: true,
+    };
+    assert.equal(getImageSubKind(track), "dvd", `expected dvd for codec=${codec}`);
+    assert.equal(isImageSubTrack(track), true, `expected isImageSubTrack=true for codec=${codec}`);
+  }
+
+  const pgsCodecs = ["HDMV PGS SUBTITLE", "hdmv_pgs_subtitle", "pgs"];
+  for (const codec of pgsCodecs) {
+    const track: TrackInfo = {
+      id: "2",
+      kind: "subtitle",
+      label: codec,
+      codec,
+      selected: true,
+    };
+    assert.equal(getImageSubKind(track), "pgs", `expected pgs for codec=${codec}`);
+    assert.equal(isImageSubTrack(track), true, `expected isImageSubTrack=true for codec=${codec}`);
+  }
+
+  const dvbTrack: TrackInfo = {
+    id: "3",
+    kind: "subtitle",
+    label: "DVB",
+    codec: "dvb_subtitle",
+    selected: true,
+  };
+  assert.equal(getImageSubKind(dvbTrack), "other");
+  assert.equal(isImageSubTrack(dvbTrack), true);
+
+  for (const nonImage of [
+    null,
+    undefined,
+    { id: "4", kind: "subtitle", label: "SRT", codec: "subrip", selected: true } as TrackInfo,
+    { id: "5", kind: "subtitle", label: "ASS", codec: "ass", selected: true } as TrackInfo,
+  ]) {
+    assert.equal(getImageSubKind(nonImage), null);
+    assert.equal(isImageSubTrack(nonImage), false);
+  }
+});
+
+test("applySubStyle calibrates bitmap subtitle sub-scale by codec kind, tracks switches, ignores stale assScale, and preserves mpvExtraOptions override", async () => {
+  resetSubStyleCache();
+  assert.equal(computeImageSubScale(32, "dvd"), 32 / 72);
+  assert.equal(computeImageSubScale(32, "pgs"), 32 / 52);
+  assert.equal(computeImageSubScale(32, "other"), 32 / 52);
+  assert.equal(computeImageSubScale(32, null), 32 / 52);
+  assert.equal(computeImageSubScale(16, "dvd"), 16 / 72);
+  assert.equal(computeImageSubScale(8, "dvd"), 0.2);
+
+  // 1. DVD baseline across sizes including lower clamp below 0.4
+  let props = captureMpvProps();
+  await applySubStyle(createMockSettings({ subFontSize: 32 }), {
+    assNativeActive: false,
+    imageNativeActive: true,
+    imageSubKind: "dvd",
+  });
+  assert.equal(props.get("sub-scale"), 32 / 72);
+
+  props = captureMpvProps();
+  await applySubStyle(createMockSettings({ subFontSize: 48 }), {
+    assNativeActive: false,
+    imageNativeActive: true,
+    imageSubKind: "dvd",
+  });
+  assert.equal(props.get("sub-scale"), 48 / 72);
+
+  props = captureMpvProps();
+  await applySubStyle(createMockSettings({ subFontSize: 16 }), {
+    assNativeActive: false,
+    imageNativeActive: true,
+    imageSubKind: "dvd",
+  });
+  assert.equal(props.get("sub-scale"), 16 / 72);
+
+  // 2. PGS baseline and omitted imageSubKind fallback
+  props = captureMpvProps();
+  await applySubStyle(createMockSettings({ subFontSize: 32 }), {
+    assNativeActive: false,
+    imageNativeActive: true,
+    imageSubKind: "pgs",
+  });
+  assert.equal(props.get("sub-scale"), 32 / 52);
+
+  props = captureMpvProps();
+  await applySubStyle(createMockSettings({ subFontSize: 48 }), {
+    assNativeActive: false,
+    imageNativeActive: true,
+    imageSubKind: "pgs",
+  });
+  assert.equal(props.get("sub-scale"), 48 / 52);
+
+  props = captureMpvProps();
+  await applySubStyle(createMockSettings({ subFontSize: 32 }), {
+    assNativeActive: false,
+    imageNativeActive: true,
+  });
+  assert.equal(props.get("sub-scale"), 32 / 52);
+
+  // 3. Stale assScale is ignored when imageNativeActive is true
+  props = captureMpvProps();
+  await applySubStyle(createMockSettings({ subFontSize: 32 }), {
+    assNativeActive: false,
+    imageNativeActive: true,
+    imageSubKind: "dvd",
+    assScale: 2.0,
+  });
+  assert.equal(props.get("sub-scale"), 32 / 72);
+
+  // 4. Switching tracks on the same sessionKey updates sub-scale cleanly (dvd -> pgs -> text)
+  resetSubStyleCache();
+  props = captureMpvProps();
+  const baseSettings = createMockSettings({ subFontSize: 32 });
+  await applySubStyle(baseSettings, {
+    assNativeActive: false,
+    imageNativeActive: true,
+    imageSubKind: "dvd",
+    sessionKey: "img-switch",
+  });
+  assert.equal(props.get("sub-scale"), 32 / 72);
+
+  await applySubStyle(baseSettings, {
+    assNativeActive: false,
+    imageNativeActive: true,
+    imageSubKind: "pgs",
+    sessionKey: "img-switch",
+  });
+  assert.equal(props.get("sub-scale"), 32 / 52);
+
+  await applySubStyle(baseSettings, {
+    assNativeActive: false,
+    imageNativeActive: false,
+    imageSubKind: null,
+    sessionKey: "img-switch",
+  });
+  assert.equal(props.get("sub-scale"), 1);
+
+  // 5. Explicit sub-scale in mpvExtraOptions still overrides calibrated image scale
+  props = captureMpvProps();
+  await applySubStyle(
+    createMockSettings({
+      subFontSize: 32,
+      mpvExtraOptions: "sub-scale=0.85",
+    }),
+    {
+      assNativeActive: false,
+      imageNativeActive: true,
+      imageSubKind: "dvd",
+    },
+  );
+  assert.equal(props.get("sub-scale"), "0.85");
 });

@@ -1,6 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Settings } from "@/lib/settings";
 import { parseMpvExtraOptions } from "./mpv-tuning";
+import type { ImageSubKind } from "./sub-format";
+
+const IMAGE_SUB_REF_SIZE_DVD = 72;
+const IMAGE_SUB_REF_SIZE_PGS = 52;
+const IMAGE_SUB_MIN_SCALE = 0.2;
+const IMAGE_SUB_MAX_SCALE = 4;
+
+export function computeImageSubScale(baseFontSize: number, kind?: ImageSubKind | null): number {
+  const refSize = kind === "dvd" ? IMAGE_SUB_REF_SIZE_DVD : IMAGE_SUB_REF_SIZE_PGS;
+  return clamp(baseFontSize / refSize, IMAGE_SUB_MIN_SCALE, IMAGE_SUB_MAX_SCALE);
+}
 
 const EXTRA_SUB_KEY_RE =
   /^(?:sub-[a-z0-9-]+|secondary-sub-[a-z0-9-]+|embeddedfonts|blend-subtitles)$/i;
@@ -71,6 +82,7 @@ export function applySecondarySubNative(
 export type SubRenderContext = {
   assNativeActive: boolean;
   imageNativeActive: boolean;
+  imageSubKind?: ImageSubKind | null;
   assScale?: number;
   sdhFilterAllowed?: boolean;
   sessionKey?: string | number;
@@ -122,8 +134,11 @@ export async function applySubStyle(
   const isBox = s.subStyle === "box";
   const isShadow = s.subStyle === "shadow";
   const hideSdh = s.subHideSdh === true && context.sdhFilterAllowed !== false;
-  const computedScale =
-    normScale != null ? clamp(normScale, 0.2, 6) : Math.min(4, Math.max(0.4, baseFontSize / 32));
+  const computedScale = context.imageNativeActive
+    ? computeImageSubScale(baseFontSize, context.imageSubKind)
+    : normScale != null
+      ? clamp(normScale, 0.2, 6)
+      : Math.min(4, Math.max(0.4, baseFontSize / 32));
 
   // mpv treats sub-shadow-color as an alias for sub-back-color, so emit a single
   // deterministic value instead of racing both concurrently.
