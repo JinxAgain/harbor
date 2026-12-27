@@ -1217,6 +1217,10 @@ const uiFallback: Record<string, string> = {
   "Letterboxd requires opening friends' reviews in your browser.":
     "Letterboxd requires opening friends' reviews in your browser.",
   "View friends' reviews on Letterboxd": "View friends' reviews on Letterboxd",
+  "Auto-skip toggle": "Auto-skip toggle",
+  "Auto-skip: On": "Auto-skip: On",
+  "Auto-skip: Off": "Auto-skip: Off",
+  "Toggle auto-skip": "Toggle auto-skip",
 };
 
 export default uiFallback;

@@ -37,6 +37,7 @@ export type PlayerControlId =
   | "anime4k-menu"
   | "shader-menu"
   | "hdr-toggle"
+  | "auto-skip-toggle"
   | "rtx-hdr-toggle"
   | "rtx-vsr-toggle"
   | "draw-toggle"
@@ -101,6 +102,7 @@ export const CONTROL_STATES: Partial<Record<PlayerControlId, readonly string[]>>
   "play-pause": ["playing", "paused"],
   fullscreen: ["fullscreen", "windowed"],
   "draw-toggle": ["active", "inactive"],
+  "auto-skip-toggle": ["active", "inactive"],
   cast: ["connected", "idle"],
   dvr: ["recording", "idle"],
   pip: ["active", "inactive"],
@@ -155,6 +157,7 @@ export const ICON_REPLACEABLE_CONTROLS: readonly PlayerControlId[] = [
   "dvr",
   "download",
   "draw-toggle",
+  "auto-skip-toggle",
   "pip",
   "cast",
   "fullscreen",
@@ -195,6 +198,7 @@ export const DEFAULT_DEFAULT_CONFIG: PlayerChromeConfig = {
     { id: "audio-menu", slot: "bottom-right", order: 10 },
     { id: "subtitle-menu", slot: "bottom-right", order: 20 },
     { id: "aspect-menu", slot: "bottom-right", order: 25, hidden: true },
+    { id: "auto-skip-toggle", slot: "bottom-right", order: 26 },
     { id: "anime4k-menu", slot: "bottom-right", order: 27 },
     { id: "hdr-toggle", slot: "bottom-right", order: 28, hidden: true },
     { id: "rtx-hdr-toggle", slot: "bottom-right", order: 29, hidden: true },
@@ -235,6 +239,7 @@ export const DEFAULT_STREMIO_CONFIG: PlayerChromeConfig = {
     { id: "audio-menu", slot: "bottom-right", order: 10 },
     { id: "subtitle-menu", slot: "bottom-right", order: 20 },
     { id: "aspect-menu", slot: "bottom-right", order: 25, hidden: true },
+    { id: "auto-skip-toggle", slot: "bottom-right", order: 26 },
     { id: "anime4k-menu", slot: "bottom-right", order: 27 },
     { id: "hdr-toggle", slot: "bottom-right", order: 28, hidden: true },
     { id: "rtx-hdr-toggle", slot: "bottom-right", order: 29, hidden: true },
@@ -295,6 +300,11 @@ export const CONTROL_META: Record<
     defaultSlot: "bottom-right",
   },
   "hdr-toggle": { label: "HDR to SDR toggle", group: "menus", defaultSlot: "bottom-right" },
+  "auto-skip-toggle": {
+    label: "Auto-skip toggle",
+    group: "actions",
+    defaultSlot: "bottom-right",
+  },
   "rtx-hdr-toggle": { label: "RTX Video HDR toggle", group: "menus", defaultSlot: "bottom-right" },
   "rtx-vsr-toggle": {
     label: "RTX Super Resolution toggle",

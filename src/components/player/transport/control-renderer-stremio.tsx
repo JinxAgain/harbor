@@ -37,6 +37,7 @@ import { AspectMenu } from "./aspect-menu";
 import { Anime4kMenu } from "./anime4k-menu";
 import { ShaderMenu } from "./shader-menu";
 import { HdrToggleStremioBtn } from "./hdr-toggle-btn";
+import { AutoSkipToggleStremioBtn } from "./auto-skip-toggle-btn";
 import { QualityInfo } from "./quality-badge";
 import { RtxHdrToggleStremioBtn } from "./rtx-hdr-toggle-btn";
 import { RtxVsrToggleStremioBtn } from "./rtx-vsr-toggle-btn";
@@ -411,6 +412,14 @@ export function RenderedStremioControl({
     case "hdr-toggle":
       if (ctx.engine === "html5") return null;
       return <HdrToggleStremioBtn />;
+    case "auto-skip-toggle":
+      if (ctx.isLiveChannel) return null;
+      return (
+        <AutoSkipToggleStremioBtn
+          customIcons={ctx.customIcons}
+          previewState={ctx.previewStates?.["auto-skip-toggle"]}
+        />
+      );
     case "rtx-hdr-toggle":
       if (ctx.engine === "html5") return null;
       return <RtxHdrToggleStremioBtn meta={ctx.meta} />;

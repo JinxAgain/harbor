@@ -860,6 +860,10 @@ const coverage: Record<string, string> = {
   "NYT Books API key": "NYT Books API 密钥",
   "Choose whether Harbor prefers direct and debrid sources, peer-to-peer torrents, or shows both.":
     "选择 Harbor 优先使用直连和 debrid 来源、点对点种子，或同时显示两者。",
+  "Auto-skip toggle": "自动跳过开关",
+  "Auto-skip: On": "自动跳过：开",
+  "Auto-skip: Off": "自动跳过：关",
+  "Toggle auto-skip": "切换自动跳过",
 };
 
 export default coverage;
