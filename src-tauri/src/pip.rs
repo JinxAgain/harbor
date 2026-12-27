@@ -51,6 +51,7 @@ pub struct PipExitState {
 pub struct PipState {
     session: Arc<StdMutex<Option<PipSession>>>,
     snapshot: Arc<Mutex<Option<WindowSnapshot>>>,
+    transition: Arc<Mutex<()>>,
     window_pip_active: Arc<AtomicBool>,
 }
 
@@ -59,6 +60,7 @@ impl PipState {
         Self {
             session: Arc::new(StdMutex::new(None)),
             snapshot: Arc::new(Mutex::new(None)),
+            transition: Arc::new(Mutex::new(())),
             window_pip_active: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -183,6 +185,7 @@ pub async fn pip_publish_state(app: AppHandle, exit: PipExitState) -> Result<(),
 
 #[tauri::command]
 pub async fn window_pip_enter(app: AppHandle, state: State<'_, PipState>) -> Result<(), String> {
+    let _transition = state.transition.lock().await;
     if state.window_pip_active.load(Ordering::SeqCst) {
         let _ = app.emit_to("main", "pip://entered", ());
         return Ok(());
@@ -202,18 +205,14 @@ pub async fn window_pip_enter(app: AppHandle, state: State<'_, PipState>) -> Res
     let on_top = main.is_always_on_top().unwrap_or(false);
     let maximized = main.is_maximized().unwrap_or(false);
 
-    {
-        let mut g = state.snapshot.lock().await;
-        *g = Some(WindowSnapshot {
-            width: size.width,
-            height: size.height,
-            x: pos.x,
-            y: pos.y,
-            always_on_top: on_top,
-            maximized,
-        });
-    }
-    state.window_pip_active.store(true, Ordering::SeqCst);
+    let saved_snapshot = WindowSnapshot {
+        width: size.width,
+        height: size.height,
+        x: pos.x,
+        y: pos.y,
+        always_on_top: on_top,
+        maximized,
+    };
 
     if maximized {
         let _ = main.unmaximize();
@@ -240,14 +239,29 @@ pub async fn window_pip_enter(app: AppHandle, state: State<'_, PipState>) -> Res
     target_x = target_x.clamp(mon_x, (mon_x + mon_w - pip_w).max(mon_x));
     target_y = target_y.clamp(mon_y, (mon_y + mon_h - pip_h).max(mon_y));
 
-    main.set_min_size(Some(LogicalSize::new(360.0, 240.0)))
-        .map_err(|e| format!("set_min_size: {}", e))?;
-    main.set_always_on_top(true)
-        .map_err(|e| format!("set_always_on_top: {}", e))?;
-    main.set_size(LogicalSize::new(pip_w, pip_h))
-        .map_err(|e| format!("set_size: {}", e))?;
-    main.set_position(LogicalPosition::new(target_x, target_y))
-        .map_err(|e| format!("set_position: {}", e))?;
+    {
+        let mut g = state.snapshot.lock().await;
+        *g = Some(saved_snapshot);
+    }
+
+    let apply_result = (|| -> Result<(), String> {
+        main.set_min_size(Some(LogicalSize::new(360.0, 240.0)))
+            .map_err(|e| format!("set_min_size: {}", e))?;
+        main.set_always_on_top(true)
+            .map_err(|e| format!("set_always_on_top: {}", e))?;
+        main.set_size(LogicalSize::new(pip_w, pip_h))
+            .map_err(|e| format!("set_size: {}", e))?;
+        main.set_position(LogicalPosition::new(target_x, target_y))
+            .map_err(|e| format!("set_position: {}", e))?;
+        Ok(())
+    })();
+    if let Err(err) = apply_result {
+        let mut g = state.snapshot.lock().await;
+        g.take();
+        return Err(err);
+    }
+
+    state.window_pip_active.store(true, Ordering::SeqCst);
     let _ = main.set_focus();
 
     #[cfg(target_os = "macos")]
@@ -280,6 +294,7 @@ pub async fn window_pip_enter(app: AppHandle, state: State<'_, PipState>) -> Res
 
 #[tauri::command]
 pub async fn window_pip_exit(app: AppHandle, state: State<'_, PipState>) -> Result<(), String> {
+    let _transition = state.transition.lock().await;
     if !state.window_pip_active.swap(false, Ordering::SeqCst) {
         return Ok(());
     }
@@ -341,4 +356,18 @@ pub async fn window_pip_exit(app: AppHandle, state: State<'_, PipState>) -> Resu
 
     let _ = app.emit_to("main", "pip://exited", ());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PipState;
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn pip_state_initializes_inactive_with_empty_snapshot() {
+        let state = PipState::new();
+        assert!(!state.window_pip_active.load(Ordering::SeqCst));
+        assert!(state.snapshot.try_lock().unwrap().is_none());
+        assert!(state.transition.try_lock().is_ok());
+    }
 }

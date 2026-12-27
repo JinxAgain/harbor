@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { getSeekHovering, subscribeSeekHovering } from "@/lib/player/playback-clock";
-import { CHROME_HIDE_MS_PAUSED, CHROME_HIDE_MS_PLAYING, CHROME_HIDE_MS_RESUME } from "../player-utils";
+import { isResizePipActive } from "@/lib/player/pip-state";
+import {
+  CHROME_HIDE_MS_PAUSED,
+  CHROME_HIDE_MS_PLAYING,
+  CHROME_HIDE_MS_RESUME,
+} from "../player-utils";
 
 const UI_SCALE_ACTIVITY_EVENT = "harbor:ui-scale-activity";
 const UI_SCALE_RESIZE_HOLD_MS = 700;
@@ -102,7 +107,7 @@ export function useChromeVisibility(params: {
       window.removeEventListener("keydown", onKeyDown);
       if (hideTimer.current) window.clearTimeout(hideTimer.current);
       if (resizeTimer.current) window.clearTimeout(resizeTimer.current);
-      setChromeHidden(false);
+      if (!isResizePipActive()) setChromeHidden(false);
     };
   }, [wakeChrome, setChromeHidden, playing, keyboardPauseShowsControls]);
 

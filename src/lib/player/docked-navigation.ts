@@ -1,5 +1,10 @@
 import type { Frame, PlayerSrc } from "../view";
 
+/** Stable React key for PlayerView instances across mount/remount transitions. */
+export function playerViewKey(src: PlayerSrc): string {
+  return src.meta.id.startsWith("iptv:") ? "player-live" : `player-${src.meta.id}`;
+}
+
 /** A channel replacement must never leave another player behind the dock. */
 export function withoutTrailingPlayers(stack: Frame[]): Frame[] {
   let end = stack.length;
@@ -33,6 +38,90 @@ export function preservePreviewMode(previous: PlayerSrc, next: PlayerSrc): Playe
     ...next,
     ...(previous.sportsDocked === undefined ? {} : { sportsDocked: previous.sportsDocked }),
     ...(previous.pipDocked === undefined ? {} : { pipDocked: previous.pipDocked }),
+  };
+}
+
+/** Promotes a trailing background PiP picker into the foreground. */
+export function promoteBackgroundPickerFrame(stack: Frame[]): Frame[] {
+  const at = stack.length - 1;
+  const frame = stack[at];
+  if (!frame || frame.kind !== "picker" || !frame.pipBackground) return stack;
+  const next = stack.slice();
+  next[at] = { ...frame, pipBackground: false };
+  return next;
+}
+
+/** Reattaches a trailing detached PiP player or background picker to the main window. */
+export function reattachDetachedPipFrame(stack: Frame[]): Frame[] {
+  const at = stack.length - 1;
+  const frame = stack[at];
+  if (!frame) return stack;
+  if (frame.kind === "picker" && frame.pipBackground) {
+    const next = stack.slice();
+    next[at] = { ...frame, pipBackground: false };
+    return next;
+  }
+  if (frame.kind === "player" && frame.src.pipDocked) {
+    const next = stack.slice();
+    next[at] = { ...frame, src: { ...frame.src, pipDocked: false } };
+    return next;
+  }
+  return stack;
+}
+
+/** Applies openPlayer transitions while preserving detached PiP only for compatible streams. */
+export function applyOpenPlayerFrame(
+  stack: Frame[],
+  src: PlayerSrc,
+  detachedPipActive: boolean,
+  push: (s: Frame[], f: Frame) => Frame[],
+): {
+  nextStack: Frame[];
+  shouldExitDetachedPip: boolean;
+  shouldBeginTransition: boolean;
+} {
+  const incompatible = Boolean(src.officialBroadcast || src.sportsDocked);
+  const tail = stack[stack.length - 1];
+  const hadDetachedContext =
+    detachedPipActive || (tail?.kind === "picker" && tail.pipBackground === true);
+
+  if (hadDetachedContext && !incompatible) {
+    const nextSrc = src.pipDocked === undefined ? { ...src, pipDocked: true } : src;
+    const shouldBeginTransition =
+      tail?.kind === "player" && playerViewKey(tail.src) !== playerViewKey(nextSrc);
+    return {
+      nextStack: push(withoutTrailingOverlays(stack), { kind: "player", src: nextSrc }),
+      shouldExitDetachedPip: false,
+      shouldBeginTransition,
+    };
+  }
+
+  return {
+    nextStack: push(withoutTrailingOverlays(stack), { kind: "player", src }),
+    shouldExitDetachedPip: hadDetachedContext && incompatible,
+    shouldBeginTransition: false,
+  };
+}
+
+/** Applies replacePlayerSrc while preserving pipDocked across compatible replacements. */
+export function applyReplacePlayerSrcFrame(
+  stack: Frame[],
+  src: PlayerSrc,
+): { nextStack: Frame[]; shouldBeginTransition: boolean } {
+  const top = stack[stack.length - 1];
+  if (!top || top.kind !== "player") {
+    return { nextStack: stack, shouldBeginTransition: false };
+  }
+  const incompatible = Boolean(src.officialBroadcast || src.sportsDocked);
+  const nextSrc =
+    src.pipDocked === undefined && top.src.pipDocked !== undefined && !incompatible
+      ? { ...src, pipDocked: top.src.pipDocked }
+      : src;
+  const shouldBeginTransition =
+    Boolean(nextSrc.pipDocked) && playerViewKey(top.src) !== playerViewKey(nextSrc);
+  return {
+    nextStack: [...stack.slice(0, -1), { kind: "player", src: nextSrc }],
+    shouldBeginTransition,
   };
 }
 

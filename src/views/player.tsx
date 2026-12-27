@@ -79,9 +79,15 @@ import { useQueueNav } from "./player/hooks/use-queue-nav";
 import { usePipMode } from "./player/hooks/use-pip-mode";
 import {
   clearPipTransition,
+  isDetachedPipActive,
   isPipTransitioning,
   isResizePipActive,
+  revealMainWindow,
 } from "@/lib/player/pip-state";
+import {
+  computeToggleAutoSkipPatch,
+  isAutoSkipEnabled,
+} from "@/lib/skip-intro/auto-skip-toggle";
 import { usePlaybackControls } from "./player/hooks/use-playback-controls";
 import { useRemotePlaybackBinding } from "@/lib/remote/use-remote-playback-binding";
 import { usePlaybackPresence } from "./player/hooks/use-playback-presence";
@@ -158,6 +164,8 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
     window.dispatchEvent(new Event("harbor:mpv-refresh-geom"));
   }, [docked, src.pipDocked, setAppChromeHidden]);
   const { settings, update } = useSettings();
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
   const bigPictureActive = useBigPicture().active;
   const isKid = useActiveKid() != null;
   const t = useT();
@@ -548,6 +556,17 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
     bridgeRef,
     inRoomRef: inRoomLoadRef,
   });
+
+  const playerNeedsManualUi = Boolean(
+    (sourceError && !docked) || stillPrompt || pendingResumeSec != null,
+  );
+  useEffect(() => {
+    if (!playerNeedsManualUi || !pipMode) return;
+    const wasDetached = isDetachedPipActive();
+    void exitPip().then(() => {
+      if (wasDetached) void revealMainWindow();
+    });
+  }, [playerNeedsManualUi, pipMode, exitPip]);
 
   const {
     resolvedImdbId,
@@ -1834,6 +1853,7 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
           screenLockControlsVisible,
           screenLockBinding,
           autoSync: hdrAutoSyncState,
+          autoSkipEnabled: isAutoSkipEnabled(settings),
         }}
         handlers={{
           playPause: playPauseToggle,
@@ -1862,6 +1882,7 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
           autoSyncRevert: hdrAutoSyncActions.revert,
           autoSyncDismiss: hdrAutoSyncActions.dismiss,
           autoSyncSuspend: hdrAutoSyncActions.suspendForManualTiming,
+          toggleAutoSkip: () => update(computeToggleAutoSkipPatch(settingsRef.current)),
           pip: togglePipMode,
           cast: () => cast.openCastMenu(null),
           back: backFromPlayer,

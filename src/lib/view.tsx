@@ -2,16 +2,22 @@ import type { SportsGame } from "./sports/espn";
 import type { SectionId } from "@/views/settings/shared";
 import type { EsportsMatch } from "./sports/esports-feeds";
 import {
+  applyOpenPlayerFrame,
+  applyReplacePlayerSrcFrame,
   isOverlayFrame,
   navigateUnderPreview,
   previewPageStack,
+  promoteBackgroundPickerFrame,
+  reattachDetachedPipFrame,
   withoutTrailingOverlays,
   withoutTrailingPlayers,
 } from "./player/docked-navigation";
+import { formatEpisodeTransitionLabel } from "./player/episode-transition-label";
 import {
   beginPipTransition,
   clearPipTransition,
   ensurePipListeners,
+  exitDetachedPip,
   isDetachedPipActive,
   isResizePipActive,
 } from "./player/pip-state";
@@ -810,14 +816,7 @@ export function ViewProvider({ children }: { children: ReactNode }) {
   );
 
   const promoteBackgroundPicker = useCallback(() => {
-    setNavStack((s) => {
-      const at = s.length - 1;
-      const frame = s[at];
-      if (!frame || frame.kind !== "picker" || !frame.pipBackground) return s;
-      const next = s.slice();
-      next[at] = { ...frame, pipBackground: false };
-      return next;
-    }, false);
+    setNavStack((s) => promoteBackgroundPickerFrame(s), false);
   }, [setNavStack]);
 
   useEffect(() => {
@@ -837,22 +836,7 @@ export function ViewProvider({ children }: { children: ReactNode }) {
       );
       const onExited = makeSafeTauriUnlisten(
         await listen("pip://detached-exited", () => {
-          setNavStack((s) => {
-            const at = s.length - 1;
-            const frame = s[at];
-            if (!frame) return s;
-            if (frame.kind === "picker" && frame.pipBackground) {
-              const next = s.slice();
-              next[at] = { ...frame, pipBackground: false };
-              return next;
-            }
-            if (frame.kind === "player" && frame.src.pipDocked) {
-              const next = s.slice();
-              next[at] = { ...frame, src: { ...frame.src, pipDocked: false } };
-              return next;
-            }
-            return s;
-          }, false);
+          setNavStack((s) => reattachDetachedPipFrame(s), false);
         }),
       );
       if (cancelled) {
@@ -877,7 +861,7 @@ export function ViewProvider({ children }: { children: ReactNode }) {
         const top = base[base.length - 1];
         if (top && top.kind === "meta") return base;
         return [...base, { kind: "meta", meta: m }];
-      });
+      }, false);
     },
     [setNavStack],
   );
@@ -1436,9 +1420,7 @@ export function ViewProvider({ children }: { children: ReactNode }) {
       }
       if (opts?.autoPlay) beginMarathonAdvance();
       const autoFlow = opts?.autoPlay === true && opts?.intent !== "download";
-      const epLabel = ep
-        ? `S${ep.season} · E${String(ep.episode).padStart(2, "0")}${ep.name ? ` · ${ep.name}` : ""}`
-        : undefined;
+      const epLabel = formatEpisodeTransitionLabel(m, ep, true);
       if (autoFlow && isDetachedPipActive()) {
         beginPipTransition({ title: m.name, subtitle: epLabel });
         setNavStack((cur) => {
@@ -1517,20 +1499,20 @@ export function ViewProvider({ children }: { children: ReactNode }) {
         setPendingLiveSrc(src);
         return;
       }
-      setNavStack((cur) => {
-        const tail = cur[cur.length - 1];
-        const keepDetachedPip =
-          isDetachedPipActive() || (tail?.kind === "picker" && tail.pipBackground === true);
-        if (keepDetachedPip) {
-          const nextSrc = src.pipDocked === undefined ? { ...src, pipDocked: true } : src;
-          return pushFrame(withoutTrailingOverlays(cur), { kind: "player", src: nextSrc });
-        }
-        if (src.sportsDocked) {
-          // Switching a docked channel replaces playback; the match stays underneath.
-          return pushFrame(withoutTrailingPlayers(cur), { kind: "player", src });
-        }
-        return pushFrame(cur, { kind: "player", src });
-      }, false);
+      const detachedNow = isDetachedPipActive();
+      const previewDecision = applyOpenPlayerFrame(stackRef.current, src, detachedNow, pushFrame);
+      if (previewDecision.shouldExitDetachedPip) {
+        void exitDetachedPip();
+      } else if (previewDecision.shouldBeginTransition) {
+        beginPipTransition({
+          title: src.meta.name ?? src.title,
+          subtitle: formatEpisodeTransitionLabel(src.meta, src.episode, true),
+        });
+      }
+      setNavStack(
+        (cur) => applyOpenPlayerFrame(cur, src, detachedNow, pushFrame).nextStack,
+        false,
+      );
     },
     [setNavStack],
   );
@@ -1549,15 +1531,14 @@ export function ViewProvider({ children }: { children: ReactNode }) {
 
   const replacePlayerSrc = useCallback(
     (src: PlayerSrc) => {
-      setNavStack((cur) => {
-        const top = cur[cur.length - 1];
-        if (top.kind !== "player") return cur;
-        const nextSrc =
-          src.pipDocked === undefined && top.src.pipDocked !== undefined
-            ? { ...src, pipDocked: top.src.pipDocked }
-            : src;
-        return [...cur.slice(0, -1), { kind: "player", src: nextSrc }];
-      }, false);
+      const previewDecision = applyReplacePlayerSrcFrame(stackRef.current, src);
+      if (previewDecision.shouldBeginTransition) {
+        beginPipTransition({
+          title: src.meta.name ?? src.title,
+          subtitle: formatEpisodeTransitionLabel(src.meta, src.episode, true),
+        });
+      }
+      setNavStack((cur) => applyReplacePlayerSrcFrame(cur, src).nextStack, false);
     },
     [setNavStack],
   );

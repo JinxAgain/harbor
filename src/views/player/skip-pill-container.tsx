@@ -86,7 +86,7 @@ export function SkipPillContainer({
       (realActiveSkip.kind === "intro" && settings.autoSkipIntro) ||
       (realActiveSkip.kind === "recap" && settings.autoSkipRecap) ||
       (realActiveSkip.kind === "outro" && settings.autoSkipOutro) ||
-      (realActiveSkip.kind === "ad" && settings.autoSkipAd);
+      (realActiveSkip.kind === "ad" && settings.adSkipEnabled && settings.autoSkipAd);
     if (!wantSkip) return;
     if (autoSkippedRef.current === realActiveSkip) return;
     autoSkippedRef.current = realActiveSkip;
@@ -95,6 +95,7 @@ export function SkipPillContainer({
     settings.autoSkipIntro,
     settings.autoSkipRecap,
     settings.autoSkipOutro,
+    settings.adSkipEnabled,
     settings.autoSkipAd,
     allowAutoSkip,
     positionSec,

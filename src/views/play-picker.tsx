@@ -93,6 +93,7 @@ import {
   exitDetachedPip,
   exitResizePip,
   isResizePipActive,
+  revealMainWindow,
   usePipState,
 } from "@/lib/player/pip-state";
 import { findLocalEpisodeVersions, findLocalMovieVersions } from "@/lib/local-library/versions";
@@ -1047,20 +1048,12 @@ export function PlayPicker({
       clearPipTransition();
       if (pipBackground) promoteBackgroundPicker();
       if (activePipMode === "detached") {
-        void exitDetachedPip().then(async () => {
-          try {
-            const { getCurrentWindow } = await import("@tauri-apps/api/window");
-            const w = getCurrentWindow();
-            await w.show().catch(() => {});
-            await w.unminimize().catch(() => {});
-            await w.setFocus().catch(() => {});
-          } catch {}
-        });
+        void exitDetachedPip().then(() => revealMainWindow());
       }
     }
   }, [pickerNeedsManualUi, activePipMode, pipBackground, promoteBackgroundPicker]);
 
-  if (pipBackground && !pickerNeedsManualUi) {
+  if (pipBackground) {
     return null;
   }
 

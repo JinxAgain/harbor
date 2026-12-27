@@ -4,6 +4,7 @@ export function BigButton({
   children,
   onClick,
   ariaLabel,
+  ariaPressed,
   tooltip,
   active,
   disabled,
@@ -12,6 +13,7 @@ export function BigButton({
   children: React.ReactNode;
   onClick?: () => void;
   ariaLabel: string;
+  ariaPressed?: boolean;
   tooltip?: string;
   active?: boolean;
   disabled?: boolean;
@@ -19,9 +21,11 @@ export function BigButton({
 }) {
   const btn = (
     <button
+      type="button"
       onClick={onClick}
       disabled={disabled}
       aria-label={ariaLabel}
+      aria-pressed={ariaPressed}
       className={`flex h-12 w-12 items-center justify-center rounded-full transition-[background-color,color,opacity,transform] duration-150 active:scale-90 motion-reduce:active:scale-100 ${
         disabled
           ? "cursor-not-allowed text-white/30"

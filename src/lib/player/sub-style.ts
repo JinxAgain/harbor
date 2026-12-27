@@ -9,8 +9,9 @@ const IMAGE_SUB_MIN_SCALE = 0.2;
 const IMAGE_SUB_MAX_SCALE = 4;
 
 export function computeImageSubScale(baseFontSize: number, kind?: ImageSubKind | null): number {
+  const size = Number.isFinite(baseFontSize) && baseFontSize > 0 ? baseFontSize : 32;
   const refSize = kind === "dvd" ? IMAGE_SUB_REF_SIZE_DVD : IMAGE_SUB_REF_SIZE_PGS;
-  return clamp(baseFontSize / refSize, IMAGE_SUB_MIN_SCALE, IMAGE_SUB_MAX_SCALE);
+  return clamp(size / refSize, IMAGE_SUB_MIN_SCALE, IMAGE_SUB_MAX_SCALE);
 }
 
 const EXTRA_SUB_KEY_RE =
@@ -139,6 +140,13 @@ export async function applySubStyle(
     : normScale != null
       ? clamp(normScale, 0.2, 6)
       : Math.min(4, Math.max(0.4, baseFontSize / 32));
+  // mpv applies sub-scale globally to both primary bitmap tracks and native
+  // secondary text tracks (e.g. HDR), while sub-font-size only affects text.
+  // Compensate sub-font-size so secondary plain-text tracks stay at baseFontSize.
+  const subFontSizeProp =
+    context.imageNativeActive && !extraMap.has("sub-scale")
+      ? clamp(Math.round(baseFontSize / computedScale), 16, 160)
+      : 32;
 
   // mpv treats sub-shadow-color as an alias for sub-back-color, so emit a single
   // deterministic value instead of racing both concurrently.
@@ -151,7 +159,7 @@ export async function applySubStyle(
   const props: Array<[string, unknown]> = [
     ["sub-filter-sdh", hideSdh],
     ["sub-filter-sdh-harder", false],
-    ["sub-font-size", 32],
+    ["sub-font-size", subFontSizeProp],
     ["sub-font", chosenFont],
     ["sub-scale", computedScale],
     ["sub-color", mpvColor(s.subFontColor, opacity)],

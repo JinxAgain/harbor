@@ -558,7 +558,9 @@ export function renderControl(id: PlayerControlId, ctx: ControlContext): ReactNo
       return (
         <AutoSkipToggleBigBtn
           customIcons={ctx.customIcons}
-          previewState={ctx.previewStates?.["auto-skip-toggle"]}
+          previewState={
+            ctx.previewStates?.["auto-skip-toggle"] ?? (ctx.editing ? "active" : undefined)
+          }
         />
       );
     }

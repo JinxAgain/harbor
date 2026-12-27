@@ -1,19 +1,26 @@
 // @ts-expect-error Node test types are intentionally outside the browser-only tsconfig.
 import assert from "node:assert/strict";
 // @ts-expect-error Node test types are intentionally outside the browser-only tsconfig.
-import { readFileSync } from "node:fs";
-// @ts-expect-error Node test types are intentionally outside the browser-only tsconfig.
 import test from "node:test";
 import {
+  applyOpenPlayerFrame,
+  applyReplacePlayerSrcFrame,
   isOverlayFrame,
   navigateUnderPreview,
+  playerViewKey,
   preservePreviewMode,
   previewPageStack,
+  promoteBackgroundPickerFrame,
+  reattachDetachedPipFrame,
   withoutTrailingOverlays,
 } from "../src/lib/player/docked-navigation.ts";
+import { formatEpisodeTransitionLabel } from "../src/lib/player/episode-transition-label.ts";
 import {
   beginPipTransition,
   clearPipTransition,
+  ensurePipListeners,
+  enterDetachedPip,
+  enterResizePip,
   getPipMode,
   isDetachedPipActive,
   isPipActive,
@@ -21,7 +28,9 @@ import {
   isResizePipActive,
   resetPipStateForTests,
   setPipModeForTests,
+  setPipTransportForTests,
   subscribePipMode,
+  syncPipStateFromNative,
 } from "../src/lib/player/pip-state.ts";
 import type { Frame, PlayerSrc } from "../src/lib/view.tsx";
 
@@ -32,8 +41,7 @@ const makePlayerSrc = (overrides: Partial<PlayerSrc> = {}): PlayerSrc => ({
   ...overrides,
 });
 
-const readRepoFile = (relPath: string): string =>
-  readFileSync(new URL(`../${relPath}`, import.meta.url), "utf8");
+const pushFrame = (stack: Frame[], frame: Frame): Frame[] => [...stack, frame];
 
 test("pip-state tracks active mode, subscribers, and transition lifecycle", () => {
   resetPipStateForTests();
@@ -68,20 +76,97 @@ test("pip-state tracks active mode, subscribers, and transition lifecycle", () =
   resetPipStateForTests();
 });
 
-test("preservePreviewMode keeps existing contract and replacePlayerSrc inherits pipDocked", () => {
-  const pipPrev = makePlayerSrc({ pipDocked: true });
-  const nextEp = makePlayerSrc({ url: "https://example.com/ep2.mp4" });
-  assert.equal(preservePreviewMode(pipPrev, nextEp).pipDocked, true);
-
-  const sportsPrev = makePlayerSrc({ sportsDocked: false });
-  const sportsNext = makePlayerSrc({ sportsDocked: true });
-  assert.equal(preservePreviewMode(sportsPrev, sportsNext).sportsDocked, false);
-
-  const viewSource = readRepoFile("src/lib/view.tsx");
-  assert.match(viewSource, /src\.pipDocked === undefined && top\.src\.pipDocked !== undefined/);
+test("enterResizePip and enterDetachedPip no-op cleanly outside Tauri", async () => {
+  resetPipStateForTests();
+  await enterResizePip();
+  await enterDetachedPip();
+  assert.equal(getPipMode(), "none");
+  resetPipStateForTests();
 });
 
-test("docked-navigation keeps pipBackground picker alive across page navigation", () => {
+test("syncPipStateFromNative ignores stale responses when a local toggle wins the race", async () => {
+  resetPipStateForTests();
+  let resolveDetached!: (v: boolean) => void;
+  let resolveResize!: (v: boolean) => void;
+
+  setPipTransportForTests({
+    invoke: async <T>(cmd: string): Promise<T> => {
+      if (cmd === "pip_window_active") {
+        return new Promise<boolean>((r) => {
+          resolveDetached = r;
+        }) as Promise<T>;
+      }
+      if (cmd === "window_pip_active") {
+        return new Promise<boolean>((r) => {
+          resolveResize = r;
+        }) as Promise<T>;
+      }
+      return undefined as T;
+    },
+    listen: async () => () => {},
+  });
+
+  const syncPromise = syncPipStateFromNative();
+  // User enters detached PiP while the initial sync is still in flight.
+  await enterDetachedPip();
+  assert.equal(getPipMode(), "detached");
+
+  // Stale [false, false] arrives late and must NOT revert activeMode to "none".
+  resolveDetached(false);
+  resolveResize(false);
+  const result = await syncPromise;
+  assert.equal(result, "detached");
+  assert.equal(getPipMode(), "detached");
+
+  resetPipStateForTests();
+});
+
+test("ensurePipListeners cleans up partial listeners on failure and clears detached on pip://detached-stop", async () => {
+  resetPipStateForTests();
+  let unlistens = 0;
+  let calls = 0;
+  const handlers = new Map<string, () => void>();
+
+  setPipTransportForTests({
+    invoke: async <T>() => undefined as T,
+    listen: async (event, handler) => {
+      calls += 1;
+      if (calls === 2) {
+        throw new Error("boom");
+      }
+      handlers.set(event, handler);
+      return () => {
+        unlistens += 1;
+      };
+    },
+  });
+
+  ensurePipListeners();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(unlistens, 1, "first listener should be cleaned up after second listen fails");
+
+  // Retry succeeds and handles pip://detached-stop.
+  setPipTransportForTests({
+    invoke: async <T>() => undefined as T,
+    listen: async (event, handler) => {
+      handlers.set(event, handler);
+      return () => {};
+    },
+  });
+  ensurePipListeners();
+  await new Promise((r) => setTimeout(r, 10));
+
+  setPipModeForTests("detached");
+  beginPipTransition({ title: "Friends" });
+  assert.equal(isPipTransitioning(), true);
+  handlers.get("pip://detached-stop")?.();
+  assert.equal(getPipMode(), "none");
+  assert.equal(isPipTransitioning(), false);
+
+  resetPipStateForTests();
+});
+
+test("docked-navigation keeps pipBackground picker alive and promotes/reattaches cleanly", () => {
   const home: Frame = { kind: "home" };
   const settings: Frame = { kind: "settings" };
   const bgPicker: Frame = {
@@ -102,37 +187,123 @@ test("docked-navigation keeps pipBackground picker alive across page navigation"
   const navigated = navigateUnderPreview(stack, (pages) => [...pages, settings]);
   assert.deepEqual(navigated, [home, settings, bgPicker]);
 
-  const foregrounded = navigateUnderPreview(stack, (pages) => [...pages, fgPicker]);
-  assert.deepEqual(foregrounded, [home, fgPicker]);
+  const promoted = promoteBackgroundPickerFrame(stack);
+  assert.deepEqual(promoted, [home, fgPicker]);
+  assert.deepEqual(reattachDetachedPipFrame(stack), [home, fgPicker]);
+
+  const dockedPlayer: Frame = { kind: "player", src: makePlayerSrc({ pipDocked: true }) };
+  assert.deepEqual(reattachDetachedPipFrame([home, dockedPlayer]), [
+    home,
+    { kind: "player", src: makePlayerSrc({ pipDocked: false }) },
+  ]);
 });
 
-test("Rust PiP backend is idempotent and routes detached mpv embed to PIP_LABEL", () => {
-  const pipRs = readRepoFile("src-tauri/src/pip.rs");
-  assert.match(pipRs, /pub fn window_pip_active\(/);
-  assert.match(
-    pipRs,
-    /if state\.window_pip_active\.load\(Ordering::SeqCst\)\s*\{\s*let _ = app\.emit_to\("main", "pip:\/\/entered", \(\)\);\s*return Ok\(\(\)\);/,
+test("applyOpenPlayerFrame and applyReplacePlayerSrcFrame preserve PiP safely and guard incompatible streams", () => {
+  const home: Frame = { kind: "home" };
+  const showA = makePlayerSrc({
+    meta: { id: "tt0108778", type: "series", name: "Friends" },
+    pipDocked: true,
+  });
+  const showB = makePlayerSrc({ meta: { id: "tt0944947", type: "series", name: "GoT" } });
+  const broadcast = makePlayerSrc({
+    meta: { id: "live:1", type: "movie", name: "Live" },
+    officialBroadcast: {
+      provider: "youtube",
+      url: "https://youtube.com/watch?v=123",
+      title: "Live",
+    },
+  });
+  const sportsDocked = makePlayerSrc({
+    meta: { id: "sport:1", type: "movie", name: "Match" },
+    sportsDocked: true,
+  });
+
+  // Regular show swap in detached PiP keeps pipDocked and signals transition before remount.
+  const swapRes = applyOpenPlayerFrame(
+    [home, { kind: "player", src: showA }],
+    showB,
+    true,
+    pushFrame,
   );
-  assert.match(pipRs, /if !state\.window_pip_active\.swap\(false, Ordering::SeqCst\)/);
+  assert.equal(swapRes.shouldExitDetachedPip, false);
+  assert.equal(swapRes.shouldBeginTransition, true);
+  assert.equal(swapRes.nextStack.length, 2);
+  assert.equal(swapRes.nextStack[1].kind === "player" && swapRes.nextStack[1].src.pipDocked, true);
 
-  const libRs = readRepoFile("src-tauri/src/lib.rs");
-  assert.match(libRs, /pip::window_pip_active,/);
-  assert.match(libRs, /pip_window::pip_window_set_transition,/);
-  assert.match(libRs, /pip_window::pip_window_stop,/);
+  // Official broadcast and sportsDocked exit detached PiP instead of forcing pipDocked.
+  const bcRes = applyOpenPlayerFrame(
+    [home, { kind: "player", src: showA }],
+    broadcast,
+    true,
+    pushFrame,
+  );
+  assert.equal(bcRes.shouldExitDetachedPip, true);
+  assert.equal(bcRes.shouldBeginTransition, false);
+  assert.equal(bcRes.nextStack[1].kind === "player" && bcRes.nextStack[1].src.pipDocked, undefined);
 
-  const mpvRs = readRepoFile("src-tauri/src/mpv.rs");
-  assert.match(mpvRs, /fn embed_host_label\(app: &AppHandle\) -> &'static str/);
-  assert.match(mpvRs, /fit_windows_pip\(&app\)/);
+  const spRes = applyOpenPlayerFrame(
+    [home, { kind: "player", src: showA }],
+    sportsDocked,
+    true,
+    pushFrame,
+  );
+  assert.equal(spRes.shouldExitDetachedPip, true);
+  assert.equal(spRes.shouldBeginTransition, false);
+
+  // Opening a normal movie while sportsDocked is on the stack strips the stale docked player.
+  const fromSports = applyOpenPlayerFrame(
+    [home, { kind: "player", src: sportsDocked }],
+    showB,
+    false,
+    pushFrame,
+  );
+  assert.deepEqual(fromSports.nextStack, [home, { kind: "player", src: showB }]);
+
+  // replacePlayerSrc inherits pipDocked and signals transition when meta.id changes (unmatched local files).
+  const localEp1 = makePlayerSrc({
+    meta: { id: "local:1", type: "series", name: "Ep 1" },
+    pipDocked: true,
+  });
+  const localEp2 = makePlayerSrc({ meta: { id: "local:2", type: "series", name: "Ep 2" } });
+  const localSameId = makePlayerSrc({
+    meta: { id: "local:1", type: "series", name: "Ep 1 retry" },
+  });
+
+  const repDiff = applyReplacePlayerSrcFrame([home, { kind: "player", src: localEp1 }], localEp2);
+  assert.equal(repDiff.shouldBeginTransition, true);
+  assert.equal(repDiff.nextStack[1].kind === "player" && repDiff.nextStack[1].src.pipDocked, true);
+
+  const repSame = applyReplacePlayerSrcFrame(
+    [home, { kind: "player", src: localEp1 }],
+    localSameId,
+  );
+  assert.equal(repSame.shouldBeginTransition, false);
+  assert.equal(repSame.nextStack[1].kind === "player" && repSame.nextStack[1].src.pipDocked, true);
+
+  // preservePreviewMode and playerViewKey contracts.
+  assert.equal(preservePreviewMode(showA, showB).pipDocked, true);
+  assert.equal(
+    playerViewKey(makePlayerSrc({ meta: { id: "iptv:123", type: "movie", name: "CH" } })),
+    "player-live",
+  );
+  assert.equal(playerViewKey(showA), "player-tt0108778");
 });
 
-test("PlayPicker and App handle Resize PiP compact loader, manual fallback, and non-playback exit", () => {
-  const pickerSource = readRepoFile("src/views/play-picker.tsx");
-  assert.match(pickerSource, /pickerNeedsManualUi/);
-  assert.match(pickerSource, /exitResizePip\(\)/);
-  assert.match(pickerSource, /promoteBackgroundPicker\(\)/);
-  assert.match(pickerSource, /compactPip=\{activePipMode === "resize"\}/);
-
-  const appSource = readRepoFile("src/App.tsx");
-  assert.match(appSource, /pickerTop && !themeHasTopbar && pipMode !== "resize"/);
-  assert.match(appSource, /if \(!player && !picker && !backgroundPicker && pipMode === "resize"\)/);
+test("formatEpisodeTransitionLabel matches standard, imdb-mapped, and split-cour anime labels", () => {
+  assert.equal(
+    formatEpisodeTransitionLabel(
+      { id: "tt0108778" },
+      { season: 5, episode: 4, name: "The One" },
+      true,
+    ),
+    "S5 · E04 · The One",
+  );
+  assert.equal(
+    formatEpisodeTransitionLabel(
+      { id: "tt0108778" },
+      { season: 2, episode: 3, imdbSeason: 4, imdbEpisode: 12 },
+    ),
+    "S4 · E12",
+  );
+  assert.equal(formatEpisodeTransitionLabel({ id: "tt0108778" }, null), undefined);
 });

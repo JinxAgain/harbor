@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tokio::sync::Mutex;
 
 /// Distinct from pip.rs's `harbor-pip`, which is an HTML5 element that re-opens the
 /// URL. This one hosts the live mpv surface instead.
@@ -8,6 +9,7 @@ pub const PIP_LABEL: &str = "harbor-video-pip";
 #[derive(Default)]
 pub struct PipWindowState {
     pub active: AtomicBool,
+    pub transition: Mutex<()>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -23,8 +25,8 @@ mod win {
     use windows::core::BOOL;
     use windows::Win32::Foundation::{HWND, LPARAM, RECT};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumChildWindows, GetClassNameW, GetClientRect, GetWindowTextW, SetParent, SetWindowPos,
-        HWND_BOTTOM, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+        EnumChildWindows, GetClassNameW, GetClientRect, GetWindowTextW, IsWindowVisible, SetParent,
+        SetWindowPos, HWND_BOTTOM, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     };
 
     unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -63,12 +65,16 @@ mod win {
         }
     }
 
-    pub fn fill(children: &[isize], host: HWND) {
+    pub fn fill(children: &[isize], host: HWND, apply_passthrough: bool) {
         let (w, h) = client_size(host);
         for child in children {
+            let target = HWND(*child as *mut _);
+            if apply_passthrough {
+                crate::mpv::ensure_embedded_mpv_child_passthrough(target);
+            }
             unsafe {
                 let _ = SetWindowPos(
-                    HWND(*child as *mut _),
+                    target,
                     Some(HWND_BOTTOM),
                     0,
                     0,
@@ -82,27 +88,87 @@ mod win {
 
     /// Moves the surface to another host. mpv keeps decoding throughout, which is the
     /// whole point: a second instance would re-open the stream and seek.
-    pub fn reparent(children: &[isize], host: HWND) -> Result<(), String> {
+    /// When `force_hide` is false, each child's existing visibility is preserved so a
+    /// stopped retained mpv child stays hidden on exit.
+    pub fn reparent(
+        children: &[isize],
+        host: HWND,
+        force_hide: bool,
+        apply_passthrough: bool,
+    ) -> Result<(), String> {
+        let (w, h) = client_size(host);
         for child in children {
+            let target = HWND(*child as *mut _);
+            let was_visible = unsafe { IsWindowVisible(target).as_bool() };
             unsafe {
-                SetParent(HWND(*child as *mut _), Some(host))
-                    .map_err(|e| format!("SetParent: {e}"))?;
+                SetParent(target, Some(host)).map_err(|e| format!("SetParent: {e}"))?;
+            }
+            if apply_passthrough {
+                crate::mpv::ensure_embedded_mpv_child_passthrough(target);
+            }
+            let show_flag = if !force_hide && was_visible {
+                SWP_SHOWWINDOW
+            } else {
+                SWP_HIDEWINDOW
+            };
+            unsafe {
+                let _ = SetWindowPos(
+                    target,
+                    Some(HWND_BOTTOM),
+                    0,
+                    0,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | show_flag,
+                );
             }
         }
-        fill(children, host);
         Ok(())
     }
+}
+
+/// Reparents any mpv child windows left inside `harbor-video-pip` after detached PiP
+/// already exited (for example if mpv finished creating its HWND during exit).
+#[cfg(windows)]
+pub(crate) fn rescue_orphaned_windows_children(app: &AppHandle) -> bool {
+    use windows::Win32::Foundation::HWND;
+    if app
+        .try_state::<PipWindowState>()
+        .is_some_and(|s| s.active.load(Ordering::SeqCst))
+    {
+        return false;
+    }
+    let Some(pip) = app.get_webview_window(PIP_LABEL) else {
+        return false;
+    };
+    let Some(main) = app.get_webview_window("main") else {
+        return false;
+    };
+    let (Ok(pip_hwnd), Ok(main_hwnd)) = (pip.hwnd(), main.hwnd()) else {
+        return false;
+    };
+    let children = win::mpv_children(HWND(pip_hwnd.0 as *mut _));
+    if children.is_empty() {
+        return false;
+    }
+    let ok = win::reparent(&children, HWND(main_hwnd.0 as *mut _), false, false).is_ok();
+    if ok {
+        eprintln!(
+            "[harbor::pip_window] rescued {} orphaned mpv child window(s) back to main",
+            children.len()
+        );
+    }
+    ok
 }
 
 /// Moves the render target to `label`'s window without touching the mpv core, so the
 /// decoder, the buffers and the position all survive the move.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-async fn retarget_render(app: &AppHandle, label: &str) -> Result<(), String> {
-    let mpv_state = app.state::<crate::mpv::MpvState>();
-    let ctx_addr = mpv_state
-        .ctx_addr()
-        .await
-        .ok_or_else(|| "no running mpv session".to_string())?;
+async fn retarget_render_with_ctx(
+    app: &AppHandle,
+    label: &str,
+    ctx_addr: usize,
+) -> Result<(), String> {
     let window = app
         .get_webview_window(label)
         .ok_or_else(|| format!("{label} window missing"))?;
@@ -182,7 +248,29 @@ async fn ensure_pip_window(app: &AppHandle) -> Result<(), String> {
         #[cfg(windows)]
         let builder = builder.transparent(true);
         let builder = crate::browser_args::match_main(&app_clone, builder);
-        builder.build().map_err(|e| e.to_string())?;
+        let window = builder.build().map_err(|e| e.to_string())?;
+        let app_for_event = app_clone.clone();
+        window.on_window_event(move |event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
+                let app_h = app_for_event.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = exit_detached_pip_inner(&app_h, true).await;
+                });
+            }
+            tauri::WindowEvent::Destroyed => {
+                let state = app_for_event.state::<PipWindowState>();
+                if state.active.swap(false, Ordering::SeqCst) {
+                    let _ = app_for_event.emit_to("main", "pip://detached-stop", ());
+                    let _ = app_for_event.emit_to("main", "pip://detached-exited", ());
+                    let app_h = app_for_event.clone();
+                    tauri::async_runtime::spawn(async move {
+                        crate::mpv::stop_retained_for_pip_close(&app_h).await;
+                    });
+                }
+            }
+            _ => {}
+        });
         Ok(())
     })
     .await
@@ -218,6 +306,11 @@ pub async fn pip_window_enter(
     app: AppHandle,
     state: tauri::State<'_, PipWindowState>,
 ) -> Result<(), String> {
+    let _transition = state.transition.lock().await;
+    #[cfg(windows)]
+    let mpv_state = app.state::<crate::mpv::MpvState>();
+    #[cfg(windows)]
+    let _mpv_lifecycle = mpv_state.lock_lifecycle().await;
     if state.active.load(Ordering::SeqCst) {
         return Ok(());
     }
@@ -247,11 +340,22 @@ pub async fn pip_window_enter(
     {
         use windows::Win32::Foundation::HWND;
         let pip_hwnd = pip.hwnd().map_err(|e| format!("pip hwnd: {e}"))?;
-        win::reparent(&children, HWND(pip_hwnd.0 as *mut _))?;
+        if let Err(error) = win::reparent(&children, HWND(pip_hwnd.0 as *mut _), false, true) {
+            let _ = pip.hide();
+            return Err(error);
+        }
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        if let Err(error) = retarget_render(&app, PIP_LABEL).await {
+        let ctx_addr = app
+            .state::<crate::mpv::MpvState>()
+            .ctx_addr()
+            .await
+            .ok_or_else(|| {
+                let _ = pip.hide();
+                "no running mpv session".to_string()
+            })?;
+        if let Err(error) = retarget_render_with_ctx(&app, PIP_LABEL, ctx_addr).await {
             let _ = pip.hide();
             return Err(error);
         }
@@ -263,44 +367,80 @@ pub async fn pip_window_enter(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn pip_window_exit(
-    app: AppHandle,
-    state: tauri::State<'_, PipWindowState>,
-) -> Result<(), String> {
+async fn exit_detached_pip_inner(app: &AppHandle, stopping: bool) -> Result<(), String> {
+    let state = app.state::<PipWindowState>();
+    let _transition = state.transition.lock().await;
     if !state.active.swap(false, Ordering::SeqCst) {
         return Ok(());
     }
 
-    #[cfg(windows)]
+    // Always clear any Connecting overlay before hiding so reused windows never open stale.
+    let _ = app.emit_to(
+        PIP_LABEL,
+        "pip://detached-transition",
+        PipTransitionPayload {
+            active: false,
+            title: None,
+            subtitle: None,
+        },
+    );
+
     {
-        use windows::Win32::Foundation::HWND;
-        let main = app
-            .get_webview_window("main")
-            .ok_or_else(|| "main window missing".to_string())?;
-        let main_hwnd = main.hwnd().map_err(|e| format!("hwnd: {e}"))?;
-        if let Some(pip) = app.get_webview_window(PIP_LABEL) {
-            if let Ok(pip_hwnd) = pip.hwnd() {
-                let children = win::mpv_children(HWND(pip_hwnd.0 as *mut _));
-                win::reparent(&children, HWND(main_hwnd.0 as *mut _))?;
+        #[cfg(windows)]
+        let mpv_state = app.state::<crate::mpv::MpvState>();
+        #[cfg(windows)]
+        let _mpv_lifecycle = mpv_state.lock_lifecycle().await;
+
+        #[cfg(windows)]
+        {
+            use windows::Win32::Foundation::HWND;
+            if let (Some(main), Some(pip)) = (
+                app.get_webview_window("main"),
+                app.get_webview_window(PIP_LABEL),
+            ) {
+                if let (Ok(main_hwnd), Ok(pip_hwnd)) = (main.hwnd(), pip.hwnd()) {
+                    let children = win::mpv_children(HWND(pip_hwnd.0 as *mut _));
+                    if let Err(e) =
+                        win::reparent(&children, HWND(main_hwnd.0 as *mut _), stopping, false)
+                    {
+                        eprintln!("[harbor::pip_window] reparent on exit failed: {e}");
+                    }
+                }
             }
         }
-    }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        let has_mpv = app.state::<crate::mpv::MpvState>().ctx_addr().await.is_some();
-        if has_mpv {
-            retarget_render(&app, "main").await?;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            if let Some(ctx_addr) = app.state::<crate::mpv::MpvState>().ctx_addr().await {
+                if let Err(e) = retarget_render_with_ctx(app, "main", ctx_addr).await {
+                    eprintln!("[harbor::pip_window] retarget on exit failed: {e}");
+                }
+            }
+        }
+
+        if stopping {
+            crate::mpv::stop_retained_for_pip_close(app).await;
         }
     }
 
     if let Some(pip) = app.get_webview_window(PIP_LABEL) {
         let _ = pip.hide();
     }
-    let _ = app.emit_to("main", "pip://detached-exited", ());
-    // The player owns the video rect, so it re-asserts the geometry it wants.
-    let _ = app.emit_to("main", "harbor:mpv-refresh-geom", ());
+    if stopping {
+        let _ = app.emit_to("main", "pip://detached-stop", ());
+    } else {
+        let _ = app.emit_to("main", "pip://detached-exited", ());
+        // The player owns the video rect, so it re-asserts the geometry it wants.
+        let _ = app.emit_to("main", "harbor:mpv-refresh-geom", ());
+    }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn pip_window_exit(
+    app: AppHandle,
+    _state: tauri::State<'_, PipWindowState>,
+) -> Result<(), String> {
+    exit_detached_pip_inner(&app, false).await
 }
 
 /// Notifies the detached PiP window when a background next-episode transition starts or ends.
@@ -310,7 +450,8 @@ pub async fn pip_window_set_transition(
     state: tauri::State<'_, PipWindowState>,
     payload: PipTransitionPayload,
 ) -> Result<(), String> {
-    if state.active.load(Ordering::SeqCst) {
+    // Always allow clearing an overlay even if active already flipped to false.
+    if !payload.active || state.active.load(Ordering::SeqCst) {
         let _ = app.emit_to(PIP_LABEL, "pip://detached-transition", payload);
     }
     Ok(())
@@ -321,11 +462,9 @@ pub async fn pip_window_set_transition(
 #[tauri::command]
 pub async fn pip_window_stop(
     app: AppHandle,
-    state: tauri::State<'_, PipWindowState>,
+    _state: tauri::State<'_, PipWindowState>,
 ) -> Result<(), String> {
-    pip_window_exit(app.clone(), state).await?;
-    let _ = app.emit_to("main", "pip://detached-stop", ());
-    Ok(())
+    exit_detached_pip_inner(&app, true).await
 }
 
 /// Fits any embedded mpv child surfaces inside the detached PiP window on Windows.
@@ -346,7 +485,7 @@ pub(crate) fn fit_windows_pip(app: &AppHandle) {
             return;
         };
         let host = HWND(pip_hwnd.0 as *mut _);
-        win::fill(&win::mpv_children(host), host);
+        win::fill(&win::mpv_children(host), host, true);
     }
     #[cfg(not(windows))]
     {
@@ -356,8 +495,11 @@ pub(crate) fn fit_windows_pip(app: &AppHandle) {
 
 /// Restore floating playback to Harbor and reveal its existing main window.
 #[tauri::command]
-pub async fn pip_window_restore(app: AppHandle, state: tauri::State<'_, PipWindowState>) -> Result<(), String> {
-    pip_window_exit(app.clone(), state).await?;
+pub async fn pip_window_restore(
+    app: AppHandle,
+    _state: tauri::State<'_, PipWindowState>,
+) -> Result<(), String> {
+    exit_detached_pip_inner(&app, false).await?;
     if let Some(main) = app.get_webview_window("main") {
         main.show().map_err(|e| format!("show: {e}"))?;
         main.unminimize().map_err(|e| format!("unminimize: {e}"))?;
@@ -383,7 +525,7 @@ pub async fn pip_window_fit(
         };
         let pip_hwnd = pip.hwnd().map_err(|e| format!("pip hwnd: {e}"))?;
         let host = HWND(pip_hwnd.0 as *mut _);
-        win::fill(&win::mpv_children(host), host);
+        win::fill(&win::mpv_children(host), host, true);
     }
     #[cfg(not(windows))]
     {
@@ -396,4 +538,30 @@ pub async fn pip_window_fit(
 #[tauri::command]
 pub fn pip_window_active(state: tauri::State<'_, PipWindowState>) -> bool {
     state.active.load(Ordering::SeqCst)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PipTransitionPayload, PipWindowState};
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn pip_window_state_defaults_inactive_with_unlocked_transition() {
+        let state = PipWindowState::default();
+        assert!(!state.active.load(Ordering::SeqCst));
+        assert!(state.transition.try_lock().is_ok());
+    }
+
+    #[test]
+    fn pip_transition_payload_serializes_camel_case() {
+        let payload = PipTransitionPayload {
+            active: true,
+            title: Some("Friends".into()),
+            subtitle: Some("S5 · E14".into()),
+        };
+        let json = serde_json::to_value(payload).unwrap();
+        assert_eq!(json["active"], true);
+        assert_eq!(json["title"], "Friends");
+        assert_eq!(json["subtitle"], "S5 · E14");
+    }
 }

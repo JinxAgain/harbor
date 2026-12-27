@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   CONTROL_META,
@@ -8,10 +9,15 @@ import {
   ICON_REPLACEABLE_CONTROLS,
 } from "../src/lib/player-chrome.ts";
 import {
+  captureAutoSkipMask,
+  computeToggleAutoSkipPatch,
+  getHdrAutoSkipBridge,
   isAutoSkipEnabled,
   nextAutoSkipPatch,
+  publishHdrAutoSkipBridge,
   type AutoSkipSettingsSlice,
 } from "../src/lib/skip-intro/auto-skip-toggle.ts";
+import { PROFILE_DB_KEY, listProfiles } from "../src/lib/player-chrome-profiles.ts";
 import {
   moveControlOrder,
   moveControlSlot,
@@ -54,6 +60,65 @@ test("isAutoSkipEnabled and nextAutoSkipPatch handle all-off, all-on, and partia
   });
 });
 
+test("nextAutoSkipPatch preserves granular subset across off-to-on round trip", () => {
+  const introOnly = slice({ autoSkipIntro: true, autoSkipOutro: false, autoSkipRecap: false });
+  const saved = captureAutoSkipMask(introOnly);
+  assert.deepEqual(saved, {
+    autoSkipIntro: true,
+    autoSkipRecap: false,
+    autoSkipOutro: false,
+    autoSkipAd: false,
+  });
+  const turnedOff = nextAutoSkipPatch(introOnly);
+  assert.deepEqual(turnedOff, {
+    autoSkipIntro: false,
+    autoSkipRecap: false,
+    autoSkipOutro: false,
+  });
+  // Turning back on restores only intro, never silently enabling outro.
+  assert.deepEqual(nextAutoSkipPatch(slice(), saved), {
+    autoSkipIntro: true,
+    autoSkipRecap: false,
+    autoSkipOutro: false,
+  });
+  // A remembered mask that only had ad skip enabled falls back to all-on when adSkipEnabled is off.
+  assert.deepEqual(
+    nextAutoSkipPatch(slice({ adSkipEnabled: false }), {
+      autoSkipIntro: false,
+      autoSkipRecap: false,
+      autoSkipOutro: false,
+      autoSkipAd: true,
+    }),
+    {
+      autoSkipIntro: true,
+      autoSkipRecap: true,
+      autoSkipOutro: true,
+    },
+  );
+  // Safe localStorage round trip via computeToggleAutoSkipPatch.
+  const origStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  const store = new Map<string, string>();
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, v),
+    removeItem: (k: string) => store.delete(k),
+  };
+  try {
+    assert.deepEqual(computeToggleAutoSkipPatch(introOnly), {
+      autoSkipIntro: false,
+      autoSkipRecap: false,
+      autoSkipOutro: false,
+    });
+    assert.deepEqual(computeToggleAutoSkipPatch(slice()), {
+      autoSkipIntro: true,
+      autoSkipRecap: false,
+      autoSkipOutro: false,
+    });
+  } finally {
+    (globalThis as { localStorage?: unknown }).localStorage = origStorage;
+  }
+});
+
 test("nextAutoSkipPatch includes autoSkipAd when adSkipEnabled is on or clearing stale autoSkipAd", () => {
   const adEnabledOff = slice({ adSkipEnabled: true });
   assert.equal(isAutoSkipEnabled(adEnabledOff), false);
@@ -91,7 +156,24 @@ test("nextAutoSkipPatch includes autoSkipAd when adSkipEnabled is on or clearing
   });
 });
 
-test("auto-skip-toggle is registered and repositionable in player chrome configs", () => {
+test("HDR auto-skip bridge overrides active state and delegates toggle", () => {
+  let toggles = 0;
+  publishHdrAutoSkipBridge({
+    active: true,
+    toggle: () => {
+      toggles += 1;
+    },
+  });
+  const bridge = getHdrAutoSkipBridge();
+  assert.ok(bridge);
+  assert.equal(bridge.active, true);
+  bridge.toggle();
+  assert.equal(toggles, 1);
+  publishHdrAutoSkipBridge(null);
+  assert.equal(getHdrAutoSkipBridge(), null);
+});
+
+test("auto-skip-toggle is registered, repositionable, and migrated into legacy chrome profiles", () => {
   assert.deepEqual(CONTROL_META["auto-skip-toggle"], {
     label: "Auto-skip toggle",
     group: "actions",
@@ -120,4 +202,62 @@ test("auto-skip-toggle is registered and repositionable in player chrome configs
     const afterSlot = movedSlot.controls.find((c) => c.id === "auto-skip-toggle");
     assert.equal(afterSlot?.slot, "bottom-center", `${name} should move to previous slot`);
   }
+
+  // Legacy saved profile missing auto-skip-toggle gets it merged automatically,
+  // valid active/inactive custom icons survive, and invalid state keys are stripped.
+  const origStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  const store = new Map<string, string>();
+  const iconDataUrl = "data:image/png;base64,iVBORw0KGgo=";
+  store.set(
+    PROFILE_DB_KEY,
+    JSON.stringify({
+      profiles: [
+        {
+          id: "legacy",
+          name: "Legacy",
+          themeId: "default",
+          createdAt: 1,
+          modifiedAt: 1,
+          config: {
+            controls: DEFAULT_DEFAULT_CONFIG.controls.filter((c) => c.id !== "auto-skip-toggle"),
+            customIcons: {
+              "auto-skip-toggle:active": iconDataUrl,
+              "auto-skip-toggle:inactive": iconDataUrl,
+              "auto-skip-toggle:invalid": iconDataUrl,
+            },
+            panels: {},
+            options: { volumeStyle: "popover", timeFormat: "elapsed-total" },
+          },
+        },
+      ],
+      active: { default: "legacy" },
+    }),
+  );
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, v),
+    removeItem: (k: string) => store.delete(k),
+  };
+  try {
+    const profiles = listProfiles("default");
+    const legacy = profiles.find((p) => p.id === "legacy");
+    assert.ok(legacy);
+    assert.ok(legacy.config.controls.some((c) => c.id === "auto-skip-toggle"));
+    assert.equal(legacy.config.customIcons["auto-skip-toggle:active"], iconDataUrl);
+    assert.equal(legacy.config.customIcons["auto-skip-toggle:inactive"], iconDataUrl);
+    assert.equal(legacy.config.customIcons["auto-skip-toggle:invalid"], undefined);
+  } finally {
+    (globalThis as { localStorage?: unknown }).localStorage = origStorage;
+  }
+});
+
+test("SkipPillContainer gates ad auto-skip on adSkipEnabled", () => {
+  const source = readFileSync(
+    new URL("../src/views/player/skip-pill-container.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    source,
+    /realActiveSkip\.kind === "ad" && settings\.adSkipEnabled && settings\.autoSkipAd/,
+  );
 });

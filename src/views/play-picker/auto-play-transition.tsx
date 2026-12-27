@@ -4,8 +4,7 @@ import type { Meta } from "@/lib/cinemeta";
 import { consumeRecentStubEvent } from "@/lib/dead-streams";
 import { useActiveKid } from "@/lib/profiles";
 import { type PlayEpisode } from "@/lib/view";
-import { parseKitsuId } from "@/lib/providers/kitsu";
-import { splitFranchiseDisplaySeason } from "@/lib/streams/anime-identity-core";
+import { formatEpisodeTransitionLabel } from "@/lib/player/episode-transition-label";
 import { LogoOrText } from "./logo-or-text";
 import { useT } from "@/lib/i18n";
 
@@ -63,18 +62,7 @@ export function AutoPlayTransition({
         : attemptIdx && attemptIdx > 0
           ? t("Trying source {n}", { n: attemptIdx + 1 })
           : t("Connecting");
-  const partSeason =
-    episode != null
-      ? splitFranchiseDisplaySeason(
-          parseKitsuId(episode.kitsuStreamId ?? "") ?? parseKitsuId(meta.id),
-        )
-      : null;
-  const epLabel =
-    episode != null
-      ? partSeason != null
-        ? `S${partSeason} · E${String(episode.episode).padStart(2, "0")}`
-        : `S${episode.imdbSeason ?? episode.season} · E${String(episode.imdbEpisode ?? episode.episode).padStart(2, "0")}`
-      : null;
+  const epLabel = formatEpisodeTransitionLabel(meta, episode) ?? null;
   return (
     <main
       className={`harbor-connecting fixed inset-0 z-[120] overflow-hidden ${kid ? "bg-[#0c4a6e]" : "bg-black"}`}

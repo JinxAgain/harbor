@@ -623,113 +623,149 @@ test("getImageSubKind and isImageSubTrack classify DVD, PGS, DVB, and non-image 
 });
 
 test("applySubStyle calibrates bitmap subtitle sub-scale by codec kind, tracks switches, ignores stale assScale, and preserves mpvExtraOptions override", async () => {
-  resetSubStyleCache();
-  assert.equal(computeImageSubScale(32, "dvd"), 32 / 72);
-  assert.equal(computeImageSubScale(32, "pgs"), 32 / 52);
-  assert.equal(computeImageSubScale(32, "other"), 32 / 52);
-  assert.equal(computeImageSubScale(32, null), 32 / 52);
-  assert.equal(computeImageSubScale(16, "dvd"), 16 / 72);
-  assert.equal(computeImageSubScale(8, "dvd"), 0.2);
+  const origWindow = (globalThis as { window?: unknown }).window;
+  try {
+    resetSubStyleCache();
+    assert.equal(computeImageSubScale(32, "dvd"), 32 / 72);
+    assert.equal(computeImageSubScale(32, "pgs"), 32 / 52);
+    assert.equal(computeImageSubScale(32, "other"), 32 / 52);
+    assert.equal(computeImageSubScale(32, null), 32 / 52);
+    assert.equal(computeImageSubScale(16, "dvd"), 16 / 72);
+    assert.equal(computeImageSubScale(8, "dvd"), 0.2);
+    assert.equal(computeImageSubScale(500, "pgs"), 4);
+    assert.equal(computeImageSubScale(Number.NaN, "pgs"), 32 / 52);
+    assert.equal(computeImageSubScale(0, "dvd"), 32 / 72);
+    assert.equal(computeImageSubScale(-10, "pgs"), 32 / 52);
 
-  // 1. DVD baseline across sizes including lower clamp below 0.4
-  let props = captureMpvProps();
-  await applySubStyle(createMockSettings({ subFontSize: 32 }), {
-    assNativeActive: false,
-    imageNativeActive: true,
-    imageSubKind: "dvd",
-  });
-  assert.equal(props.get("sub-scale"), 32 / 72);
-
-  props = captureMpvProps();
-  await applySubStyle(createMockSettings({ subFontSize: 48 }), {
-    assNativeActive: false,
-    imageNativeActive: true,
-    imageSubKind: "dvd",
-  });
-  assert.equal(props.get("sub-scale"), 48 / 72);
-
-  props = captureMpvProps();
-  await applySubStyle(createMockSettings({ subFontSize: 16 }), {
-    assNativeActive: false,
-    imageNativeActive: true,
-    imageSubKind: "dvd",
-  });
-  assert.equal(props.get("sub-scale"), 16 / 72);
-
-  // 2. PGS baseline and omitted imageSubKind fallback
-  props = captureMpvProps();
-  await applySubStyle(createMockSettings({ subFontSize: 32 }), {
-    assNativeActive: false,
-    imageNativeActive: true,
-    imageSubKind: "pgs",
-  });
-  assert.equal(props.get("sub-scale"), 32 / 52);
-
-  props = captureMpvProps();
-  await applySubStyle(createMockSettings({ subFontSize: 48 }), {
-    assNativeActive: false,
-    imageNativeActive: true,
-    imageSubKind: "pgs",
-  });
-  assert.equal(props.get("sub-scale"), 48 / 52);
-
-  props = captureMpvProps();
-  await applySubStyle(createMockSettings({ subFontSize: 32 }), {
-    assNativeActive: false,
-    imageNativeActive: true,
-  });
-  assert.equal(props.get("sub-scale"), 32 / 52);
-
-  // 3. Stale assScale is ignored when imageNativeActive is true
-  props = captureMpvProps();
-  await applySubStyle(createMockSettings({ subFontSize: 32 }), {
-    assNativeActive: false,
-    imageNativeActive: true,
-    imageSubKind: "dvd",
-    assScale: 2.0,
-  });
-  assert.equal(props.get("sub-scale"), 32 / 72);
-
-  // 4. Switching tracks on the same sessionKey updates sub-scale cleanly (dvd -> pgs -> text)
-  resetSubStyleCache();
-  props = captureMpvProps();
-  const baseSettings = createMockSettings({ subFontSize: 32 });
-  await applySubStyle(baseSettings, {
-    assNativeActive: false,
-    imageNativeActive: true,
-    imageSubKind: "dvd",
-    sessionKey: "img-switch",
-  });
-  assert.equal(props.get("sub-scale"), 32 / 72);
-
-  await applySubStyle(baseSettings, {
-    assNativeActive: false,
-    imageNativeActive: true,
-    imageSubKind: "pgs",
-    sessionKey: "img-switch",
-  });
-  assert.equal(props.get("sub-scale"), 32 / 52);
-
-  await applySubStyle(baseSettings, {
-    assNativeActive: false,
-    imageNativeActive: false,
-    imageSubKind: null,
-    sessionKey: "img-switch",
-  });
-  assert.equal(props.get("sub-scale"), 1);
-
-  // 5. Explicit sub-scale in mpvExtraOptions still overrides calibrated image scale
-  props = captureMpvProps();
-  await applySubStyle(
-    createMockSettings({
-      subFontSize: 32,
-      mpvExtraOptions: "sub-scale=0.85",
-    }),
-    {
+    // 1. DVD baseline across sizes including lower clamp below 0.4 and secondary text compensation
+    let props = captureMpvProps();
+    await applySubStyle(createMockSettings({ subFontSize: 32 }), {
       assNativeActive: false,
       imageNativeActive: true,
       imageSubKind: "dvd",
-    },
-  );
-  assert.equal(props.get("sub-scale"), "0.85");
+    });
+    assert.equal(props.get("sub-scale"), 32 / 72);
+    assert.equal(props.get("sub-font-size"), 72);
+
+    props = captureMpvProps();
+    await applySubStyle(createMockSettings({ subFontSize: 48 }), {
+      assNativeActive: false,
+      imageNativeActive: true,
+      imageSubKind: "dvd",
+    });
+    assert.equal(props.get("sub-scale"), 48 / 72);
+    assert.equal(props.get("sub-font-size"), 72);
+
+    props = captureMpvProps();
+    await applySubStyle(createMockSettings({ subFontSize: 16 }), {
+      assNativeActive: false,
+      imageNativeActive: true,
+      imageSubKind: "dvd",
+    });
+    assert.equal(props.get("sub-scale"), 16 / 72);
+    assert.equal(props.get("sub-font-size"), 72);
+
+    // 2. PGS baseline, omitted imageSubKind fallback, and secondary text compensation
+    props = captureMpvProps();
+    await applySubStyle(createMockSettings({ subFontSize: 32 }), {
+      assNativeActive: false,
+      imageNativeActive: true,
+      imageSubKind: "pgs",
+    });
+    assert.equal(props.get("sub-scale"), 32 / 52);
+    assert.equal(props.get("sub-font-size"), 52);
+
+    props = captureMpvProps();
+    await applySubStyle(createMockSettings({ subFontSize: 48 }), {
+      assNativeActive: false,
+      imageNativeActive: true,
+      imageSubKind: "pgs",
+    });
+    assert.equal(props.get("sub-scale"), 48 / 52);
+    assert.equal(props.get("sub-font-size"), 52);
+
+    props = captureMpvProps();
+    await applySubStyle(createMockSettings({ subFontSize: 32 }), {
+      assNativeActive: false,
+      imageNativeActive: true,
+    });
+    assert.equal(props.get("sub-scale"), 32 / 52);
+    assert.equal(props.get("sub-font-size"), 52);
+
+    // 3. Stale assScale is ignored when imageNativeActive is true
+    props = captureMpvProps();
+    await applySubStyle(createMockSettings({ subFontSize: 32 }), {
+      assNativeActive: false,
+      imageNativeActive: true,
+      imageSubKind: "dvd",
+      assScale: 2.0,
+    });
+    assert.equal(props.get("sub-scale"), 32 / 72);
+    assert.equal(props.get("sub-font-size"), 72);
+
+    // 4. Switching tracks on the same sessionKey updates sub-scale and resets sub-font-size (dvd -> pgs -> text)
+    resetSubStyleCache();
+    props = captureMpvProps();
+    const baseSettings = createMockSettings({ subFontSize: 32 });
+    await applySubStyle(baseSettings, {
+      assNativeActive: false,
+      imageNativeActive: true,
+      imageSubKind: "dvd",
+      sessionKey: "img-switch",
+    });
+    assert.equal(props.get("sub-scale"), 32 / 72);
+    assert.equal(props.get("sub-font-size"), 72);
+
+    await applySubStyle(baseSettings, {
+      assNativeActive: false,
+      imageNativeActive: true,
+      imageSubKind: "pgs",
+      sessionKey: "img-switch",
+    });
+    assert.equal(props.get("sub-scale"), 32 / 52);
+    assert.equal(props.get("sub-font-size"), 52);
+
+    await applySubStyle(baseSettings, {
+      assNativeActive: false,
+      imageNativeActive: false,
+      imageSubKind: null,
+      sessionKey: "img-switch",
+    });
+    assert.equal(props.get("sub-scale"), 1);
+    assert.equal(props.get("sub-font-size"), 32);
+
+    // 5. Explicit sub-scale in mpvExtraOptions still overrides calibrated image scale without compensating sub-font-size
+    props = captureMpvProps();
+    await applySubStyle(
+      createMockSettings({
+        subFontSize: 32,
+        mpvExtraOptions: "sub-scale=0.85",
+      }),
+      {
+        assNativeActive: false,
+        imageNativeActive: true,
+        imageSubKind: "dvd",
+      },
+    );
+    assert.equal(props.get("sub-scale"), "0.85");
+    assert.equal(props.get("sub-font-size"), 32);
+
+    // 6. Explicit sub-font-size in mpvExtraOptions overrides automatic compensation
+    props = captureMpvProps();
+    await applySubStyle(
+      createMockSettings({
+        subFontSize: 32,
+        mpvExtraOptions: "sub-font-size=40",
+      }),
+      {
+        assNativeActive: false,
+        imageNativeActive: true,
+        imageSubKind: "pgs",
+      },
+    );
+    assert.equal(props.get("sub-scale"), 32 / 52);
+    assert.equal(props.get("sub-font-size"), "40");
+  } finally {
+    (globalThis as { window?: unknown }).window = origWindow;
+  }
 });

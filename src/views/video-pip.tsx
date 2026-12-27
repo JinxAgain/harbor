@@ -60,6 +60,7 @@ export function VideoPipApp() {
         const payload = event.payload;
         if (payload?.event === "file-loaded") {
           setTransition(null);
+          media.setError(false);
           void invoke("pip_window_fit").catch(() => {});
           void invoke<unknown>("mpv_get_property", { name: "media-title" }).then(value => { if (!cancelled && typeof value === "string") setTitle(value); }).catch(() => {});
         }
@@ -90,6 +91,8 @@ export function VideoPipApp() {
     let cancelled = false;
     let off: (() => void) | undefined;
     const refresh = () => {
+      setTransition(null);
+      media.setError(false);
       for (const name of ["media-title", "pause", "time-pos", "duration"]) {
         void invoke<unknown>("mpv_get_property", { name }).then(value => {
           if (cancelled) return;
@@ -113,6 +116,7 @@ export function VideoPipApp() {
         if (cancelled) return;
         const p = event.payload;
         if (p?.active) {
+          setMenu(false);
           setTransition({
             title: p.title ?? undefined,
             subtitle: p.subtitle ?? undefined,
@@ -156,6 +160,7 @@ export function VideoPipApp() {
   }, []);
 
   const restore = useCallback(() => {
+    setTransition(null);
     void leaveFullscreen().then(() => invoke("pip_window_restore")).catch(() => media.setError(true));
   }, [leaveFullscreen, media.setError]);
 
@@ -193,6 +198,12 @@ export function VideoPipApp() {
         return;
       }
       if ((event.target as HTMLElement)?.closest("input,select,button")) return;
+      if (event.key.toLowerCase() === "f") {
+        void toggleFullscreen();
+        wake();
+        return;
+      }
+      if (transition) return;
       if (event.key === " " || event.key === "k") {
         event.preventDefault();
         toggle();
@@ -207,14 +218,12 @@ export function VideoPipApp() {
         void media.property("volume", Math.max(0, Math.min(100, media.volume + (event.key === "ArrowUp" ? 5 : -5))));
       } else if (event.key.toLowerCase() === "m") {
         void media.property("mute", !media.muted);
-      } else if (event.key.toLowerCase() === "f") {
-        void toggleFullscreen();
       }
       wake();
     };
     window.addEventListener("keydown", keys);
     return () => window.removeEventListener("keydown", keys);
-  }, [toggle, restore, seek, position, duration, wake, menu, fullscreen, toggleFullscreen, media.volume, media.muted, media.property]);
+  }, [toggle, restore, seek, position, duration, wake, menu, fullscreen, toggleFullscreen, media.volume, media.muted, media.property, transition]);
 
   const pct = duration > 0 ? Math.min(100, (position / duration) * 100) : 0;
 
@@ -237,7 +246,7 @@ export function VideoPipApp() {
       <div className="vpip-drag" data-tauri-drag-region onDoubleClick={() => { void toggleFullscreen(); }} />
       <div className="vpip-chrome">
         <div className="vpip-top" data-tauri-drag-region>
-          <span className="vpip-title" data-tauri-drag-region>{title}</span>
+          <span className="vpip-title" data-tauri-drag-region>{transition ? "" : title}</span>
           <div className="vpip-top-actions">
             <button type="button" onClick={restore} aria-label={t("floatingPlayer.restoreVideo")}>
               <Maximize2 size={15} />
@@ -249,7 +258,7 @@ export function VideoPipApp() {
         </div>
         {media.error && <div className="vpip-error" role="alert">{t("floatingPlayer.playerError")}</div>}
         {menu && <VideoPipSettings media={media} close={() => setMenu(false)} seek={seek} />}
-        <div className="vpip-bottom">
+        {!transition && <div className="vpip-bottom">
           <button
             type="button"
             className="vpip-play"
@@ -291,7 +300,7 @@ export function VideoPipApp() {
           </span>
           <button className="vpip-transport" onClick={() => setMenu(value => !value)} aria-expanded={menu} aria-label={t("floatingPlayer.playbackSettings")}><Settings2 size={17}/></button>
           <button className="vpip-transport" onClick={() => { void toggleFullscreen(); }} aria-label={t(fullscreen ? "Exit fullscreen" : "Fullscreen")}><Maximize size={16}/></button>
-        </div>
+        </div>}
       </div>
       {!fullscreen && <div className="vpip-resize">{EDGES.map(edge => <div key={edge} data-edge={edge} onPointerDown={event => { if (event.button === 0) { event.preventDefault(); void getCurrentWindow().startResizeDragging(edge).catch(() => media.setError(true)); } }}/>)}</div>}
     </div>

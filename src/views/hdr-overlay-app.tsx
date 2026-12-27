@@ -14,6 +14,7 @@ import {
   HDR_STAGE_AUTOSYNC_STOP,
   HDR_STAGE_AUTOSYNC_SUSPEND,
   HDR_STAGE_SET_SUB_DELAY,
+  HDR_STAGE_TOGGLE_AUTO_SKIP,
   hdrOverlayEmitAction,
   onHdrStageProps,
   type HdrNavigationRequest,
@@ -22,6 +23,10 @@ import {
   type HdrStageSubDelayRequest,
 } from "@/lib/hdr-overlay";
 import { publishAutoSync } from "@/components/player/autosync/autosync-store";
+import {
+  publishHdrAutoSkipBridge,
+  type HdrAutoSkipBridge,
+} from "@/lib/skip-intro/auto-skip-toggle";
 import { SubSyncBar } from "@/components/player/sub-sync-bar";
 import { SpeedIndicator, type SpeedIndicatorState } from "@/components/player/speed-indicator";
 import { PlayerNavigationProvider, type PlayerNavigation, type PlayerSrc } from "@/lib/view";
@@ -49,6 +54,7 @@ export type HdrStagePayload = {
   screenLockControlsVisible: boolean;
   screenLockBinding: string;
   autoSync?: HdrStageAutoSyncState;
+  autoSkipEnabled?: boolean;
 };
 
 function emitDead() {
@@ -194,6 +200,22 @@ function HdrOverlayChrome() {
   }, [forwardedAutoSync]);
 
   useEffect(() => () => publishAutoSync(null), []);
+
+  const hasPayload = payload != null;
+  const autoSkipEnabled = payload?.autoSkipEnabled === true;
+  const forwardedAutoSkip = useMemo<HdrAutoSkipBridge | null>(() => {
+    if (!hasPayload) return null;
+    return {
+      active: autoSkipEnabled,
+      toggle: () => void hdrOverlayEmitAction(HDR_STAGE_TOGGLE_AUTO_SKIP, {}),
+    };
+  }, [hasPayload, autoSkipEnabled]);
+
+  useEffect(() => {
+    publishHdrAutoSkipBridge(forwardedAutoSkip);
+  }, [forwardedAutoSkip]);
+
+  useEffect(() => () => publishHdrAutoSkipBridge(null), []);
 
   const handleSubDelay = useCallback(
     (sec: number) => {

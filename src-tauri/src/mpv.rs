@@ -192,6 +192,11 @@ impl MpvState {
         let guard = self.inner.lock().await;
         guard.as_ref().map(|session| session.mpv.ctx.as_ptr() as usize)
     }
+
+    #[cfg(windows)]
+    pub(crate) async fn lock_lifecycle(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.lifecycle.lock().await
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -945,14 +950,16 @@ pub async fn mpv_start(
     #[cfg(windows)]
     let _lifecycle = state.lifecycle.lock().await;
     let want_embed = args.embed.unwrap_or(false);
+    let host_label = embed_host_label(&app);
     // Resolve the monitor this session's video lands on before anything reads HDR
-    // state. Embedded mpv is a child of "main"; a separate window goes to the
-    // chosen display, or "main"'s when the setting is Automatic or the monitor is
-    // gone. HDR must key off this monitor, not off "main", or a separate player on
-    // another display flips the wrong screen.
+    // state. Embedded mpv is a child of `host_label` ("main" or detached PiP); a
+    // separate window goes to the chosen display, or "main"'s when the setting is
+    // Automatic or the monitor is gone. HDR must key off this monitor, not off
+    // "main", or a player on another display flips the wrong screen.
     #[cfg(windows)]
     let target_monitor = if want_embed {
-        app.get_webview_window("main")
+        app.get_webview_window(host_label)
+            .or_else(|| app.get_webview_window("main"))
             .and_then(|w| w.hwnd().ok())
             .and_then(|h| crate::monitors::resolve_for_hwnd(h.0 as isize))
     } else {
@@ -1074,7 +1081,6 @@ pub async fn mpv_start(
         }
     }
 
-    let host_label = embed_host_label(&app);
     let embed_hwnd = if want_embed {
         get_window_hwnd_str(&app, host_label)
     } else {
@@ -2874,15 +2880,12 @@ fn read_external_sub_tracks(mpv: &Mpv) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
-fn sub_add_flag(select: Option<bool>, secondary: Option<bool>) -> &'static str {
-    let is_secondary = secondary == Some(true) && !select.unwrap_or(true);
+fn sub_add_flag(select: Option<bool>, _secondary: Option<bool>) -> &'static str {
     if select.unwrap_or(true) {
         "select"
-    } else if is_secondary {
+    } else {
         // "auto" loads in the background without selecting as primary sid.
         // Never use "cached" here: mpv's "cached" selects the track as primary sid.
-        "auto"
-    } else {
         "auto"
     }
 }
@@ -2892,12 +2895,13 @@ fn secondary_sub_add_sid_restore_target(
     sid_after: Option<&str>,
     added_id: Option<&str>,
 ) -> Option<String> {
-    if sid_after == sid_before {
+    if sid_after.is_none() || sid_after == sid_before {
         return None;
     }
-    // Only intervene if sub-add changed primary sid (e.g. sid was "auto" with no active track).
+    // Only intervene if sub-add hijacked primary sid onto the newly added track
+    // (or when added_id could not be determined while a prior sid existed).
     let hijacked = added_id.is_some() && sid_after == added_id;
-    if !hijacked && sid_before.is_none() {
+    if (added_id.is_some() && !hijacked) || (!hijacked && sid_before.is_none()) {
         return None;
     }
     match sid_before.map(str::trim) {
@@ -3523,6 +3527,24 @@ pub async fn mpv_restore_media_surface(
     }
 }
 
+/// Stops any active mpv playback and hides embedded child surfaces when detached PiP
+/// is closed directly (for example during a background picker transition when PlayerView
+/// is unmounted). Locks only `MpvState.inner` so callers may hold `lifecycle` safely.
+pub(crate) async fn stop_retained_for_pip_close(app: &AppHandle) {
+    let mpv_state = app.state::<MpvState>();
+    let mpv = {
+        let g = mpv_state.inner.lock().await;
+        g.as_ref().map(|session| session.mpv.clone())
+    };
+    if let Some(mpv) = mpv {
+        let _ = mpv.command("stop", &[]);
+    }
+    #[cfg(windows)]
+    {
+        let _ = set_embedded_mpv_children_visible(app, false);
+    }
+}
+
 fn embed_host_label(app: &AppHandle) -> &'static str {
     if app
         .try_state::<crate::pip_window::PipWindowState>()
@@ -3546,12 +3568,6 @@ fn get_window_hwnd_str(app: &AppHandle, label: &str) -> Option<String> {
 #[cfg(not(windows))]
 fn get_window_hwnd_str(app: &AppHandle, _label: &str) -> Option<String> {
     get_main_hwnd_str(app)
-}
-
-#[cfg(windows)]
-#[allow(dead_code)]
-fn get_main_hwnd_str(app: &AppHandle) -> Option<String> {
-    get_window_hwnd_str(app, "main")
 }
 
 #[cfg(target_os = "macos")]
@@ -3610,6 +3626,27 @@ unsafe extern "system" fn mpv_subclass_proc(
         return LRESULT(1);
     }
     DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+#[cfg(windows)]
+pub(crate) fn ensure_embedded_mpv_child_passthrough(target: windows::Win32::Foundation::HWND) {
+    use windows::Win32::UI::Shell::SetWindowSubclass;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, WS_EX_TRANSPARENT,
+    };
+    unsafe {
+        let cur_ex = GetWindowLongW(target, GWL_EXSTYLE);
+        let want_ex = cur_ex | WS_EX_TRANSPARENT.0 as i32;
+        if cur_ex != want_ex {
+            SetWindowLongW(target, GWL_EXSTYLE, want_ex);
+        }
+        let _ = SetWindowSubclass(
+            target,
+            Some(mpv_subclass_proc),
+            HARBOR_MPV_SUBCLASS_ID,
+            0,
+        );
+    }
 }
 
 #[cfg(windows)]
@@ -3684,7 +3721,7 @@ fn position_embedded_mpv_child(app: &AppHandle, css: MpvGeometry) -> Result<(), 
     use windows::Win32::Graphics::Gdi::{
         RedrawWindow, RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW,
     };
-    use windows::Win32::UI::Shell::{RemoveWindowSubclass, SetWindowSubclass};
+    use windows::Win32::UI::Shell::RemoveWindowSubclass;
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumChildWindows, GetClassNameW, GetWindowLongW, GetWindowTextW, SetWindowLongW,
         SetWindowPos, GWL_EXSTYLE, HWND_BOTTOM, HWND_TOP, SWP_HIDEWINDOW, SWP_NOACTIVATE,
@@ -3776,7 +3813,22 @@ fn position_embedded_mpv_child(app: &AppHandle, css: MpvGeometry) -> Result<(), 
         );
     }
 
-    let found = state.mpv_hwnds;
+    let mut found = state.mpv_hwnds;
+    if found.is_empty() && crate::pip_window::rescue_orphaned_windows_children(app) {
+        let mut retry_state = EnumState {
+            mpv_hwnds: Vec::new(),
+            all_classes: Vec::new(),
+        };
+        let retry_ptr = &mut retry_state as *mut EnumState;
+        unsafe {
+            let _ = EnumChildWindows(
+                Some(parent_hwnd),
+                Some(enum_proc),
+                LPARAM(retry_ptr as isize),
+            );
+        }
+        found = retry_state.mpv_hwnds;
+    }
     // A silent no-op here looks identical to a video that is playing but hidden, so say when
     // there was nothing to position at all.
     if found.is_empty() {
@@ -3812,28 +3864,19 @@ fn position_embedded_mpv_child(app: &AppHandle, css: MpvGeometry) -> Result<(), 
         let z = if hdr_stage { HWND_TOP } else { HWND_BOTTOM };
         unsafe {
             if first_position {
-                let cur_ex = GetWindowLongW(target, GWL_EXSTYLE);
-                let want_ex = if hdr_stage {
-                    cur_ex & !(WS_EX_TRANSPARENT.0 as i32)
-                } else {
-                    cur_ex | WS_EX_TRANSPARENT.0 as i32
-                };
-                if cur_ex != want_ex {
-                    SetWindowLongW(target, GWL_EXSTYLE, want_ex);
-                }
                 if hdr_stage {
+                    let cur_ex = GetWindowLongW(target, GWL_EXSTYLE);
+                    let want_ex = cur_ex & !(WS_EX_TRANSPARENT.0 as i32);
+                    if cur_ex != want_ex {
+                        SetWindowLongW(target, GWL_EXSTYLE, want_ex);
+                    }
                     let _ = RemoveWindowSubclass(
                         target,
                         Some(mpv_subclass_proc),
                         HARBOR_MPV_SUBCLASS_ID,
                     );
                 } else {
-                    let _ = SetWindowSubclass(
-                        target,
-                        Some(mpv_subclass_proc),
-                        HARBOR_MPV_SUBCLASS_ID,
-                        0,
-                    );
+                    ensure_embedded_mpv_child_passthrough(target);
                 }
                 let _ = SetWindowPos(
                     target,
@@ -4229,6 +4272,21 @@ mod sub_add_tests {
         assert_eq!(
             secondary_sub_add_sid_restore_target(Some("auto"), Some("38"), Some("38")),
             Some("no".to_string())
+        );
+        // Concurrent user switch to another track must not be clobbered.
+        assert_eq!(
+            secondary_sub_add_sid_restore_target(Some("37"), Some("12"), Some("38")),
+            None
+        );
+        // Property read failure must not clobber primary sid.
+        assert_eq!(
+            secondary_sub_add_sid_restore_target(Some("37"), None, Some("38")),
+            None
+        );
+        // Fallback when added_id could not be resolved while a prior sid existed.
+        assert_eq!(
+            secondary_sub_add_sid_restore_target(Some("37"), Some("38"), None),
+            Some("37".to_string())
         );
     }
 }

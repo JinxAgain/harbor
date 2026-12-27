@@ -417,7 +417,9 @@ export function RenderedStremioControl({
       return (
         <AutoSkipToggleStremioBtn
           customIcons={ctx.customIcons}
-          previewState={ctx.previewStates?.["auto-skip-toggle"]}
+          previewState={
+            ctx.previewStates?.["auto-skip-toggle"] ?? (ctx.editing ? "active" : undefined)
+          }
         />
       );
     case "rtx-hdr-toggle":

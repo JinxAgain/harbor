@@ -34,7 +34,8 @@ import { TabHotkeys } from "@/chrome/tab-hotkeys";
 import { startMaintenance, subscribeMemoryPressure } from "@/lib/maintenance";
 import { MiddleClickScroll } from "@/lib/use-middle-click-scroll";
 import { exitWindowFullscreenOnPlayerClose, toggleWindowFullscreen } from "@/lib/fullscreen-state";
-import { exitResizePip, usePipState } from "@/lib/player/pip-state";
+import { exitAnyPip, usePipState } from "@/lib/player/pip-state";
+import { playerViewKey } from "@/lib/player/docked-navigation";
 import { flushCloudSync } from "@/views/player/hooks/use-stremio-sync";
 import { startWriteQueueFlusher } from "@/lib/stremio-write-queue";
 import {
@@ -1377,8 +1378,8 @@ function Shell({ onReady }: { onReady?: () => void }) {
   const playerActive = !!player && !player.sportsDocked && !player.pipDocked;
   const pipMode = usePipState();
   useEffect(() => {
-    if (!player && !picker && !backgroundPicker && pipMode === "resize") {
-      void exitResizePip();
+    if (!player && !picker && !backgroundPicker && pipMode !== "none") {
+      void exitAnyPip();
     }
   }, [player, picker, backgroundPicker, pipMode]);
   useEffect(() => setNativeMemoryActive(playerActive), [playerActive]);
@@ -1538,6 +1539,9 @@ function Shell({ onReady }: { onReady?: () => void }) {
   const animeAwardAlive = useKeepAlive(animeAwardTop, animeAwardTop && !!animeAwardSource);
   const curatedListAlive = useKeepAlive(curatedListTop, curatedListTop && !!curatedListId);
   const pickerAlive = useKeepAlive(pickerTop, !!picker);
+  const activePicker = backgroundPicker ?? (pickerAlive ? picker : null);
+  const activePickerIsBackground = Boolean(backgroundPicker);
+  const activePickerVisible = !activePickerIsBackground && pickerTop;
   const moviesAlive = useIdleEvict(moviesTop);
   const kidsAlive = useIdleEvict(kidsTop);
   const showsAlive = useIdleEvict(showsTop);
@@ -1621,7 +1625,7 @@ function Shell({ onReady }: { onReady?: () => void }) {
         <MusicDock />
         <MusicSurprisePrompt />
         {!playerActive && <WindowResizeEdges />}
-        <HybridTitleBar suppressed={playerActive || immersive || chromeHidden} />
+        <HybridTitleBar suppressed={playerActive || immersive || chromeHidden || pipMode === "resize"} />
         <div
           className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${playerActive ? "invisible" : ""}`}
         >
@@ -2017,42 +2021,25 @@ function Shell({ onReady }: { onReady?: () => void }) {
               </Suspense>
             </div>
           )}
-          {pickerAlive && picker && (
-            <div {...layerProps(pickerTop)}>
+          {activePicker && (
+            <div {...layerProps(activePickerVisible)}>
               <Suspense fallback={null}>
                 <PlayPicker
-                  key={`picker-${picker.meta.id}-${picker.episode?.season ?? ""}-${picker.episode?.episode ?? ""}-${picker.attempt ?? 0}-${picker.intent ?? "play"}-${picker.seasonEpisodes?.length ?? 0}`}
-                  meta={picker.meta}
-                  episode={picker.episode}
-                  autoPlay={picker.intent === "download" ? false : picker.autoPlay}
-                  attempt={picker.attempt}
-                  intent={picker.intent}
-                  seasonEpisodes={picker.seasonEpisodes}
-                  resume={picker.resume}
-                  startPositionMs={picker.startPositionMs}
-                  startFromZero={picker.startFromZero}
+                  key={`picker-${activePicker.meta.id}-${activePicker.episode?.season ?? ""}-${activePicker.episode?.episode ?? ""}-${activePicker.attempt ?? 0}-${activePicker.intent ?? "play"}-${activePicker.seasonEpisodes?.length ?? 0}`}
+                  meta={activePicker.meta}
+                  episode={activePicker.episode}
+                  autoPlay={activePicker.intent === "download" ? false : activePicker.autoPlay}
+                  attempt={activePicker.attempt}
+                  intent={activePicker.intent}
+                  seasonEpisodes={activePicker.seasonEpisodes}
+                  resume={activePicker.resume}
+                  startPositionMs={activePicker.startPositionMs}
+                  startFromZero={activePicker.startFromZero}
                   playerActive={playerActive}
+                  pipBackground={activePickerIsBackground}
                 />
               </Suspense>
             </div>
-          )}
-          {backgroundPicker && (
-            <Suspense fallback={null}>
-              <PlayPicker
-                key={`bg-picker-${backgroundPicker.meta.id}-${backgroundPicker.episode?.season ?? ""}-${backgroundPicker.episode?.episode ?? ""}-${backgroundPicker.attempt ?? 0}-${backgroundPicker.intent ?? "play"}`}
-                meta={backgroundPicker.meta}
-                episode={backgroundPicker.episode}
-                autoPlay={backgroundPicker.autoPlay}
-                attempt={backgroundPicker.attempt}
-                intent={backgroundPicker.intent}
-                seasonEpisodes={backgroundPicker.seasonEpisodes}
-                resume={backgroundPicker.resume}
-                startPositionMs={backgroundPicker.startPositionMs}
-                startFromZero={backgroundPicker.startFromZero}
-                playerActive={playerActive}
-                pipBackground
-              />
-            </Suspense>
           )}
             {pickerTop && !themeHasTopbar && pipMode !== "resize" && (
             <div className="fixed end-3 top-3 z-[120]">
@@ -2066,6 +2053,7 @@ function Shell({ onReady }: { onReady?: () => void }) {
             />
           )}
           {!immersive &&
+            pipMode !== "resize" &&
             (themeHasTopbar || (settingsTop && layout !== "minui" && layout !== "custom")) && (
               <Topbar />
             )}
@@ -2090,10 +2078,7 @@ function Shell({ onReady }: { onReady?: () => void }) {
       <GameLibraryDock visible={gameDockVisible && !gamesTop}/>
       {player && (
         <Suspense fallback={null}>
-          <PlayerView
-            key={player.meta.id.startsWith("iptv:") ? "player-live" : `player-${player.meta.id}`}
-            src={player}
-          />
+          <PlayerView key={playerViewKey(player)} src={player} />
         </Suspense>
       )}
       {bigPicture && (
