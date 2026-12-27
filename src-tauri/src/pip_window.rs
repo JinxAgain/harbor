@@ -10,6 +10,7 @@ pub const PIP_LABEL: &str = "harbor-video-pip";
 pub struct PipWindowState {
     pub active: AtomicBool,
     pub transition: Mutex<()>,
+    pub last_bounds: std::sync::Mutex<Option<crate::pip_bounds::PipBounds>>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -250,7 +251,18 @@ async fn ensure_pip_window(app: &AppHandle) -> Result<(), String> {
         let builder = crate::browser_args::match_main(&app_clone, builder);
         let window = builder.build().map_err(|e| e.to_string())?;
         let app_for_event = app_clone.clone();
+        let win_for_event = window.clone();
         window.on_window_event(move |event| match event {
+            tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                let state = app_for_event.state::<PipWindowState>();
+                if state.active.load(Ordering::SeqCst) {
+                    if let Some(bounds) = crate::pip_bounds::capture_window_bounds(&win_for_event) {
+                        if let Ok(mut g) = state.last_bounds.lock() {
+                            *g = Some(bounds);
+                        }
+                    }
+                }
+            }
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 let app_h = app_for_event.clone();
@@ -261,6 +273,13 @@ async fn ensure_pip_window(app: &AppHandle) -> Result<(), String> {
             tauri::WindowEvent::Destroyed => {
                 let state = app_for_event.state::<PipWindowState>();
                 if state.active.swap(false, Ordering::SeqCst) {
+                    if let Some(bounds) = state.last_bounds.lock().ok().and_then(|g| *g) {
+                        crate::pip_bounds::save(
+                            &app_for_event,
+                            crate::pip_bounds::PipKind::Detached,
+                            bounds,
+                        );
+                    }
                     let _ = app_for_event.emit_to("main", "pip://detached-stop", ());
                     let _ = app_for_event.emit_to("main", "pip://detached-exited", ());
                     let app_h = app_for_event.clone();
@@ -280,12 +299,19 @@ async fn ensure_pip_window(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn place_bottom_right(pip: &tauri::WebviewWindow) -> Result<(), String> {
+fn place_bottom_right(app: &AppHandle, pip: &tauri::WebviewWindow) -> Result<(), String> {
     use tauri::{LogicalPosition, LogicalSize};
 
-    let scale = pip.scale_factor().unwrap_or(1.0);
+    let monitor = app
+        .get_webview_window("main")
+        .and_then(|main| main.current_monitor().ok().flatten())
+        .or_else(|| pip.current_monitor().ok().flatten());
+    let scale = monitor
+        .as_ref()
+        .map(|m| m.scale_factor())
+        .unwrap_or_else(|| pip.scale_factor().unwrap_or(1.0));
     let size = LogicalSize::new(480.0_f64, 270.0_f64);
-    let (mon_x, mon_y, mon_w, mon_h) = match pip.current_monitor().ok().flatten() {
+    let (mon_x, mon_y, mon_w, mon_h) = match monitor {
         Some(m) => {
             let p = m.position().to_logical::<f64>(scale);
             let s = m.size().to_logical::<f64>(scale);
@@ -299,6 +325,36 @@ fn place_bottom_right(pip: &tauri::WebviewWindow) -> Result<(), String> {
     pip.set_position(LogicalPosition::new(x, y))
         .map_err(|e| format!("set_position: {e}"))?;
     Ok(())
+}
+
+fn apply_pip_placement(
+    app: &AppHandle,
+    pip: &tauri::WebviewWindow,
+    state: &PipWindowState,
+) -> Result<(), String> {
+    let saved = state
+        .last_bounds
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .or_else(|| crate::pip_bounds::load(app, crate::pip_bounds::PipKind::Detached));
+    if let Some(saved) = saved {
+        let monitors = crate::pip_bounds::available_work_areas(pip);
+        let main = app.get_webview_window("main");
+        let fallback = crate::pip_bounds::fallback_work_area(main.as_ref(), pip);
+        if let Some((x, y, w, h)) =
+            crate::pip_bounds::resolve_bounds(&monitors, fallback, saved, 240.0, 135.0)
+        {
+            crate::pip_bounds::apply_physical_bounds(pip, x, y, w, h)?;
+            if let Ok(mut g) = state.last_bounds.lock() {
+                if g.is_none() {
+                    *g = Some(saved);
+                }
+            }
+            return Ok(());
+        }
+    }
+    place_bottom_right(app, pip)
 }
 
 #[tauri::command]
@@ -333,7 +389,7 @@ pub async fn pip_window_enter(
     let pip = app
         .get_webview_window(PIP_LABEL)
         .ok_or_else(|| "pip window missing".to_string())?;
-    place_bottom_right(&pip)?;
+    apply_pip_placement(&app, &pip, &state)?;
     pip.show().map_err(|e| format!("show: {e}"))?;
 
     #[cfg(windows)]
@@ -423,6 +479,17 @@ async fn exit_detached_pip_inner(app: &AppHandle, stopping: bool) -> Result<(), 
     }
 
     if let Some(pip) = app.get_webview_window(PIP_LABEL) {
+        let bounds = crate::pip_bounds::capture_window_bounds(&pip)
+            .or_else(|| state.last_bounds.lock().ok().and_then(|g| *g));
+        if let Some(bounds) = bounds {
+            if let Ok(mut g) = state.last_bounds.lock() {
+                *g = Some(bounds);
+            }
+            crate::pip_bounds::save(app, crate::pip_bounds::PipKind::Detached, bounds);
+        }
+        if pip.is_fullscreen().unwrap_or(false) {
+            let _ = pip.set_fullscreen(false);
+        }
         let _ = pip.hide();
     }
     if stopping {

@@ -51,6 +51,7 @@ pub struct PipExitState {
 pub struct PipState {
     session: Arc<StdMutex<Option<PipSession>>>,
     snapshot: Arc<Mutex<Option<WindowSnapshot>>>,
+    pip_bounds: Arc<StdMutex<Option<crate::pip_bounds::PipBounds>>>,
     transition: Arc<Mutex<()>>,
     window_pip_active: Arc<AtomicBool>,
 }
@@ -60,9 +61,46 @@ impl PipState {
         Self {
             session: Arc::new(StdMutex::new(None)),
             snapshot: Arc::new(Mutex::new(None)),
+            pip_bounds: Arc::new(StdMutex::new(None)),
             transition: Arc::new(Mutex::new(())),
             window_pip_active: Arc::new(AtomicBool::new(false)),
         }
+    }
+}
+
+pub fn record_resize_pip_bounds(app: &AppHandle) {
+    let Some(state) = app.try_state::<PipState>() else {
+        return;
+    };
+    if !state.window_pip_active.load(Ordering::SeqCst) {
+        return;
+    }
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if let Some(bounds) = crate::pip_bounds::capture_window_bounds(&window) {
+        if let Ok(mut g) = state.pip_bounds.lock() {
+            *g = Some(bounds);
+        }
+    }
+}
+
+pub fn persist_resize_pip_bounds(app: &AppHandle) {
+    let Some(state) = app.try_state::<PipState>() else {
+        return;
+    };
+    if !state.window_pip_active.load(Ordering::SeqCst) {
+        return;
+    }
+    let bounds = app
+        .get_webview_window("main")
+        .and_then(|w| crate::pip_bounds::capture_window_bounds(&w))
+        .or_else(|| state.pip_bounds.lock().ok().and_then(|g| *g));
+    if let Some(bounds) = bounds {
+        if let Ok(mut g) = state.pip_bounds.lock() {
+            *g = Some(bounds);
+        }
+        crate::pip_bounds::save(app, crate::pip_bounds::PipKind::Resize, bounds);
     }
 }
 
@@ -218,6 +256,18 @@ pub async fn window_pip_enter(app: AppHandle, state: State<'_, PipState>) -> Res
         let _ = main.unmaximize();
     }
 
+    let saved_pip_bounds = state
+        .pip_bounds
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .or_else(|| crate::pip_bounds::load(&app, crate::pip_bounds::PipKind::Resize));
+    let resolved_bounds = saved_pip_bounds.and_then(|saved| {
+        let monitors = crate::pip_bounds::available_work_areas(&main);
+        let fallback = crate::pip_bounds::fallback_work_area(Some(&main), &main);
+        crate::pip_bounds::resolve_bounds(&monitors, fallback, saved, 360.0, 240.0)
+    });
+
     let pip_w = 480.0_f64;
     let pip_h = 320.0_f64;
     let monitor = main.current_monitor().ok().flatten();
@@ -249,10 +299,14 @@ pub async fn window_pip_enter(app: AppHandle, state: State<'_, PipState>) -> Res
             .map_err(|e| format!("set_min_size: {}", e))?;
         main.set_always_on_top(true)
             .map_err(|e| format!("set_always_on_top: {}", e))?;
-        main.set_size(LogicalSize::new(pip_w, pip_h))
-            .map_err(|e| format!("set_size: {}", e))?;
-        main.set_position(LogicalPosition::new(target_x, target_y))
-            .map_err(|e| format!("set_position: {}", e))?;
+        if let Some((x, y, w, h)) = resolved_bounds {
+            crate::pip_bounds::apply_physical_bounds(&main, x, y, w, h)?;
+        } else {
+            main.set_size(LogicalSize::new(pip_w, pip_h))
+                .map_err(|e| format!("set_size: {}", e))?;
+            main.set_position(LogicalPosition::new(target_x, target_y))
+                .map_err(|e| format!("set_position: {}", e))?;
+        }
         Ok(())
     })();
     if let Err(err) = apply_result {
@@ -262,6 +316,11 @@ pub async fn window_pip_enter(app: AppHandle, state: State<'_, PipState>) -> Res
     }
 
     state.window_pip_active.store(true, Ordering::SeqCst);
+    if let Some(bounds) = crate::pip_bounds::capture_window_bounds(&main) {
+        if let Ok(mut g) = state.pip_bounds.lock() {
+            *g = Some(bounds);
+        }
+    }
     let _ = main.set_focus();
 
     #[cfg(target_os = "macos")]
@@ -302,6 +361,15 @@ pub async fn window_pip_exit(app: AppHandle, state: State<'_, PipState>) -> Resu
     let main = app
         .get_webview_window("main")
         .ok_or_else(|| "main window missing".to_string())?;
+
+    let current_pip_bounds = crate::pip_bounds::capture_window_bounds(&main)
+        .or_else(|| state.pip_bounds.lock().ok().and_then(|g| *g));
+    if let Some(bounds) = current_pip_bounds {
+        if let Ok(mut g) = state.pip_bounds.lock() {
+            *g = Some(bounds);
+        }
+        crate::pip_bounds::save(&app, crate::pip_bounds::PipKind::Resize, bounds);
+    }
 
     let saved = {
         let mut g = state.snapshot.lock().await;

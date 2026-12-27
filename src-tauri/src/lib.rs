@@ -105,6 +105,7 @@ mod multiview;
 mod music;
 #[cfg(desktop)]
 mod pip;
+mod pip_bounds;
 mod pip_window;
 #[cfg(target_os = "macos")]
 mod pip_mac;
@@ -788,7 +789,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin({
-            let builder = tauri_plugin_window_state::Builder::default().with_denylist(&["harbor-ytmusic-embed"]).with_state_flags(
+            let builder = tauri_plugin_window_state::Builder::default().with_denylist(&["harbor-ytmusic-embed", pip_window::PIP_LABEL]).with_state_flags(
                 tauri_plugin_window_state::StateFlags::SIZE
                     | tauri_plugin_window_state::StateFlags::POSITION
                     | tauri_plugin_window_state::StateFlags::MAXIMIZED,
@@ -975,7 +976,15 @@ pub fn run() {
                 _ => {}
             }
             match event {
+                tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                    if pip::window_pip_is_active(window.app_handle()) {
+                        pip::record_resize_pip_bounds(window.app_handle());
+                    }
+                }
                 tauri::WindowEvent::CloseRequested { api, .. } => {
+                    if pip::window_pip_is_active(window.app_handle()) {
+                        pip::persist_resize_pip_bounds(window.app_handle());
+                    }
                     if tray::close_to_tray() {
                         api.prevent_close();
                         let _ = window.hide();
@@ -1017,6 +1026,9 @@ pub fn run() {
                     );
                 }
                 tauri::WindowEvent::Destroyed => {
+                    if pip::window_pip_is_active(window.app_handle()) {
+                        pip::persist_resize_pip_bounds(window.app_handle());
+                    }
                     shutdown_services(window.app_handle());
                 }
                 _ => {}

@@ -23,6 +23,7 @@ export function SkipPillContainer({
   nextEpMask,
   visible,
   allowAutoSkip = true,
+  showUi = true,
   tenFoot = false,
   onSkip,
   onNextEpisode,
@@ -37,6 +38,8 @@ export function SkipPillContainer({
   nextEpMask?: SpoilerMask;
   visible: boolean;
   allowAutoSkip?: boolean;
+  /** Render the visual skip / up-next pill. Set false in PiP to keep background auto-skip active without overlays. */
+  showUi?: boolean;
   /** Swap the mouse pill for the D-pad one. All the timing logic is shared. */
   tenFoot?: boolean;
   onSkip: (sec: number) => void;
@@ -45,9 +48,15 @@ export function SkipPillContainer({
 }) {
   const { settings } = useSettings();
   const leadSec = nextEpisodeLead(settings.nextEpisodeLeadSec, durationSec);
-  const needsClock =
-    skipSegments.length > 0 ||
-    ((hasNextEpisode || hasNextEpDisplay) && durationSec > 0 && leadSec > 0);
+  const anyAutoSkip =
+    Boolean(settings.autoSkipIntro) ||
+    Boolean(settings.autoSkipRecap) ||
+    Boolean(settings.autoSkipOutro) ||
+    Boolean(settings.adSkipEnabled && settings.autoSkipAd);
+  const needsClock = showUi
+    ? skipSegments.length > 0 ||
+      ((hasNextEpisode || hasNextEpDisplay) && durationSec > 0 && leadSec > 0)
+    : allowAutoSkip && anyAutoSkip && skipSegments.length > 0;
   const positionSec = usePlaybackPositionGated(needsClock);
   const realActiveSkip = activeSegment(skipSegments, positionSec);
   const syntheticOutro = useMemo(() => {
@@ -112,7 +121,7 @@ export function SkipPillContainer({
     prevSkipKeyRef.current = null;
   }, [skipSegments]);
   const buttonKey =
-    realActiveSkip && settings.showSkipButton
+    showUi && realActiveSkip && settings.showSkipButton
       ? `${realActiveSkip.kind}:${Math.round(realActiveSkip.startSec)}:${Math.round(realActiveSkip.endSec)}`
       : null;
   useEffect(() => {
@@ -140,6 +149,8 @@ export function SkipPillContainer({
     buttonKey != null && (buttonKey === autoHiddenKey || dismissedKeys.has(buttonKey));
   const displaySkip = settings.showSkipButton && !skipHidden ? realActiveSkip : null;
   const activeSkip = displaySkip ?? syntheticOutro;
+
+  if (!showUi) return null;
 
   const shared = {
     segment: activeSkip,
