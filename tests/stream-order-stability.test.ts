@@ -5,6 +5,7 @@ import test from "node:test";
 import { parseStream } from "../src/lib/streams/parser/parser-stream.ts";
 import type { ScoredStream } from "../src/lib/streams/types.ts";
 import {
+  buildCachedKeySet,
   buildUniqueStreamKeys,
   stabilizeStreamOrder,
 } from "../src/views/play-picker/stream-order-stability.ts";
@@ -96,4 +97,57 @@ test("stabilizeStreamOrder inserts newly arrived addons without reordering exist
     stabilized.ordered.map((s) => s.url),
     [s111477.url, dreamV2.url, lchdV2.url, hdhub.url],
   );
+});
+
+test("stabilizeStreamOrder promotes uncached stream that upgrades to explicitly cached with same URL", () => {
+  const s4k = makeScored({
+    idSuffix: "4khash",
+    name: "[PikPak 🧲] StremList 2160p",
+    title: "Friends.S06E01.2160p.mkv",
+    score: 80,
+  });
+  const s1080Uncached = makeScored({
+    idSuffix: "1080hash",
+    name: "[PikPak 🧲] StremList 1080p",
+    title: "Friends.S06E01.1080p.mkv",
+    score: 60,
+  });
+  const s720 = makeScored({
+    idSuffix: "720hash",
+    name: "[PikPak 🧲] StremList 720p",
+    title: "Friends.S06E01.720p.mkv",
+    score: 40,
+  });
+
+  const initial = [s4k, s1080Uncached, s720];
+  const initialKeys = buildUniqueStreamKeys(initial);
+  const initialCached = buildCachedKeySet(initial, initialKeys);
+  assert.equal(initialCached.size, 0);
+
+  // Follow-up marks the 1080p stream as cached (same URL), sorting it ahead of 4K.
+  const s1080Cached = makeScored({
+    idSuffix: "1080hash",
+    name: "[PikPak ⚡] StremList 1080p",
+    title: "Friends.S06E01.1080p.mkv",
+    score: 60,
+  });
+  const s4kV2 = makeScored({
+    idSuffix: "4khash",
+    name: "[PikPak 🧲] StremList 2160p",
+    title: "Friends.S06E01.2160p.mkv",
+    score: 80,
+  });
+  const s720V2 = makeScored({
+    idSuffix: "720hash",
+    name: "[PikPak 🧲] StremList 720p",
+    title: "Friends.S06E01.720p.mkv",
+    score: 40,
+  });
+
+  const promoted = stabilizeStreamOrder(initialKeys, [s1080Cached, s4kV2, s720V2], initialCached);
+  assert.deepEqual(
+    promoted.ordered.map((s) => s.url),
+    [s1080Cached.url, s4kV2.url, s720V2.url],
+  );
+  assert.equal(buildCachedKeySet(promoted.ordered, promoted.keys).size, 1);
 });

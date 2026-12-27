@@ -11,7 +11,11 @@ import {
 import { useSettings } from "@/lib/settings";
 import type { AddonProgress } from "@/lib/streams/addons";
 import { pluginCacheTokens } from "@/lib/streams/plugins";
-import { runPipeline, type PipelineResult } from "@/lib/streams/pipeline";
+import {
+  refreshCachePendingAddons,
+  runPipeline,
+  type PipelineResult,
+} from "@/lib/streams/pipeline";
 import { buildEpisodePipelineInput } from "@/lib/streams/episode-pipeline-input";
 import type { PlayEpisode } from "@/lib/view";
 import {
@@ -68,8 +72,9 @@ export function usePipelineResult({
         debridSlugs: debrids.map((d) => d.slug),
         scraperKeys: pluginCacheTokens(),
         filterMode: filterDisabled ? "off" : strictMode ? "strict" : "balanced",
+        streamIds: streamIds ?? [],
       }),
-    [addons, debrids, filterDisabled, strictMode],
+    [addons, debrids, filterDisabled, strictMode, streamIds],
   );
 
   useEffect(() => {
@@ -105,19 +110,20 @@ export function usePipelineResult({
       settledAddonIds: [],
     });
     setPipelineStartedAt(performance.now());
+    const pipelineInput = buildEpisodePipelineInput({
+      meta,
+      episode,
+      imdbId,
+      streamIds,
+      addons,
+      debrids,
+      settings,
+      strictMode,
+      filterDisabled,
+      animeTitles,
+    });
     runPipeline(
-      buildEpisodePipelineInput({
-        meta,
-        episode,
-        imdbId,
-        streamIds,
-        addons,
-        debrids,
-        settings,
-        strictMode,
-        filterDisabled,
-        animeTitles,
-      }),
+      pipelineInput,
       ac.signal,
       (partial) => {
         if (ac.signal.aborted) return;
@@ -140,7 +146,26 @@ export function usePipelineResult({
         setLoading(false);
         setPipelineDone(true);
         setAutoSettleReady(true);
-        setPickerCache(meta, episode, r, configHash);
+        const hasPendingCache = (r.cachePendingAddonUrls?.length ?? 0) > 0;
+        setPickerCache(meta, episode, r, configHash, !hasPendingCache);
+        if (hasPendingCache) {
+          void refreshCachePendingAddons(pipelineInput, r, ac.signal)
+            .then((updated) => {
+              if (ac.signal.aborted) return;
+              if (updated) {
+                stampAddonOrder(updated.picker.all, updated.raw.addon);
+                setResult(updated);
+                setPickerCache(meta, episode, updated, configHash, true);
+              } else {
+                setPickerCache(meta, episode, r, configHash, true);
+              }
+            })
+            .catch(() => {
+              if (!ac.signal.aborted) {
+                setPickerCache(meta, episode, r, configHash, true);
+              }
+            });
+        }
       })
       .catch((e) => {
         if (ac.signal.aborted) return;

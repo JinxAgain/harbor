@@ -3,6 +3,7 @@ import { dlog } from "@/lib/debug";
 import type { DebridStore } from "@/lib/debrid/types";
 import {
   fetchAddonStreams,
+  WAIT_CACHE_HEADER,
   type AddonFailure,
   type AddonProgress,
   type StreamRequest,
@@ -121,7 +122,130 @@ export type PipelineResult = {
   raw: { addon: Stream[]; library: Stream[] };
   debridErrors?: DebridError[];
   addonErrors?: AddonFailure[];
+  cachePendingAddonUrls?: string[];
 };
+
+const CACHE_PENDING_FOLLOWUP_TIMEOUT_MS = 12_000;
+
+async function finalizeMergedStreams(params: {
+  merged: Stream[];
+  addonStreams: Stream[];
+  library: Stream[];
+  input: PipelineInput;
+  applyDebridFlags: (parsed: ParsedStream[]) => void;
+  debridErrors: DebridError[];
+  addonErrors: AddonFailure[];
+  cachePendingAddonUrls?: string[];
+}): Promise<PipelineResult> {
+  const {
+    merged,
+    addonStreams,
+    library,
+    input,
+    applyDebridFlags,
+    debridErrors,
+    addonErrors,
+    cachePendingAddonUrls,
+  } = params;
+  const priorityActive = input.addonRanks != null;
+  const preParsed = merged.map(parseStream);
+  const verifiedCacheByHash = new Map<string, ParsedStream["cacheVerified"]>();
+  const markCacheVerified = (stream: ParsedStream, slug: DebridStore["slug"]) => {
+    if (!stream.infoHash) return;
+    const hash = stream.infoHash.toLowerCase();
+    stream.cacheVerified[slug] = true;
+    const byProvider = verifiedCacheByHash.get(hash) ?? {};
+    byProvider[slug] = true;
+    verifiedCacheByHash.set(hash, byProvider);
+  };
+  const restoreCacheVerification = (picker: RankedPicker) => {
+    for (const stream of picker.all) {
+      if (!stream.infoHash) continue;
+      const verified = verifiedCacheByHash.get(stream.infoHash.toLowerCase());
+      if (verified) stream.cacheVerified = { ...verified };
+    }
+  };
+
+  if (input.isAnime) {
+    await enhanceAnimeStreams(preParsed);
+  }
+
+  const { kept: parsed, extraRejected: animeRejected } = applyAnimeEpisodeFilter(preParsed, input);
+  if (animeRejected.length > 0) {
+    dlog(
+      `[pipeline] anime episode filter: dropped ${animeRejected.length} stream(s) not matching ep ${input.animeAbsoluteEpisode}`,
+    );
+  }
+
+  applyDebridFlags(parsed);
+  for (const stream of parsed) {
+    for (const provider of input.debrids) {
+      if (stream.cacheVerified[provider.slug]) markCacheVerified(stream, provider.slug);
+    }
+  }
+
+  const core = await runCorePipeline(parsed, input.trust ?? {}, input.score);
+  if (core) {
+    if (core.rejected.length > 0) {
+      const byReason = new Map<string, number>();
+      for (const r of core.rejected) {
+        const k = r.reason.split(":")[0];
+        byReason.set(k, (byReason.get(k) ?? 0) + 1);
+      }
+      const summary = [...byReason.entries()].map(([k, n]) => `${k}=${n}`).join(", ");
+      dlog(
+        `[pipeline] (core) trust kept ${core.picker.all.length}/${parsed.length} · rejected: ${summary}`,
+      );
+    }
+    const fin = finalizeWithRescue(core.picker, core.rejected, input.trust ?? {}, input.score);
+    restoreCacheVerification(fin.picker);
+    return {
+      picker: applyStreamPriority(fin.picker, priorityActive, input.score.activeDebrids),
+      rejected: [...fin.rejected, ...animeRejected],
+      raw: { addon: addonStreams, library },
+      debridErrors: debridErrors.length > 0 ? debridErrors : undefined,
+      addonErrors: addonErrors.length > 0 ? addonErrors : undefined,
+      cachePendingAddonUrls:
+        cachePendingAddonUrls && cachePendingAddonUrls.length > 0
+          ? cachePendingAddonUrls
+          : undefined,
+    };
+  }
+  const { keep, rejected } = applyTrust(parsed, input.trust ?? {});
+  if (rejected.length > 0) {
+    const byReason = new Map<string, number>();
+    for (const r of rejected) {
+      const k = r.reason.split(":")[0];
+      byReason.set(k, (byReason.get(k) ?? 0) + 1);
+    }
+    const summary = [...byReason.entries()].map(([k, n]) => `${k}=${n}`).join(", ");
+    dlog(`[pipeline] trust kept ${keep.length}/${parsed.length} · rejected: ${summary}`);
+    for (const r of rejected.slice(0, 6)) {
+      dlog(
+        `[pipeline]   reject ${r.reason} :: ${r.stream.parsedTitle ?? r.stream.title ?? r.stream.name ?? "?"}`,
+      );
+    }
+  }
+  const corpus = computeCorpusStats(keep, input.score);
+  const scored = keep.map((s) => scoreStream(s, input.score, corpus));
+  const picker = rankAndPick(
+    scored,
+    input.score.activeDebrids,
+    PREFER_AAC,
+    input.score.respectAddonOrder === true,
+  );
+  const fin = finalizeWithRescue(picker, rejected, input.trust ?? {}, input.score);
+  restoreCacheVerification(fin.picker);
+  return {
+    picker: applyStreamPriority(fin.picker, priorityActive, input.score.activeDebrids),
+    rejected: [...fin.rejected, ...animeRejected],
+    raw: { addon: addonStreams, library },
+    debridErrors: debridErrors.length > 0 ? debridErrors : undefined,
+    addonErrors: addonErrors.length > 0 ? addonErrors : undefined,
+    cachePendingAddonUrls:
+      cachePendingAddonUrls && cachePendingAddonUrls.length > 0 ? cachePendingAddonUrls : undefined,
+  };
+}
 
 // One debrid cacheCheck can fan out into many provider calls, so re-checking on
 // every addon batch would hammer the APIs; a short floor keeps it to the first
@@ -139,6 +263,7 @@ export async function runPipeline(
   let latestAddonStreams: Stream[] = [];
   const debridErrors: DebridError[] = [];
   let addonErrors: AddonFailure[] = [];
+  const pendingCacheUrls = new Set<string>();
   const priorityActive = input.addonRanks != null;
 
   // Debrid verification runs alongside the addon fetch instead of after it, so
@@ -342,6 +467,11 @@ export async function runPipeline(
           input.addonTimeoutMs,
           input.addonRanks,
           input.forcedAddonBases,
+          {
+            onCachePending: (addonUrl) => {
+              if (!signal.aborted) pendingCacheUrls.add(addonUrl);
+            },
+          },
         ),
   ]);
   // An older asynchronous parse must never replace the completed picker. Finish
@@ -354,97 +484,99 @@ export async function runPipeline(
   await cacheCheckInFlight;
   await runCacheCheck(merged);
 
-  const preParsed = merged.map(parseStream);
-  const verifiedCacheByHash = new Map<string, ParsedStream["cacheVerified"]>();
-  const markCacheVerified = (stream: ParsedStream, slug: DebridStore["slug"]) => {
-    if (!stream.infoHash) return;
-    const hash = stream.infoHash.toLowerCase();
-    stream.cacheVerified[slug] = true;
-    const byProvider = verifiedCacheByHash.get(hash) ?? {};
-    byProvider[slug] = true;
-    verifiedCacheByHash.set(hash, byProvider);
-  };
-  const restoreCacheVerification = (picker: RankedPicker) => {
-    for (const stream of picker.all) {
-      if (!stream.infoHash) continue;
-      const verified = verifiedCacheByHash.get(stream.infoHash.toLowerCase());
-      if (verified) stream.cacheVerified = { ...verified };
-    }
-  };
+  return finalizeMergedStreams({
+    merged,
+    addonStreams,
+    library,
+    input,
+    applyDebridFlags,
+    debridErrors,
+    addonErrors,
+    cachePendingAddonUrls: pendingCacheUrls.size > 0 ? [...pendingCacheUrls] : undefined,
+  });
+}
 
-  if (input.isAnime) {
-    await enhanceAnimeStreams(preParsed);
-  }
+/**
+ * Re-queries only addons that signaled `X-StremList-Cache-Pending: 1` with
+ * `X-Harbor-Wait-Cache: 1` so newly verified cloud-cached items appear without
+ * re-running unrelated addons or blocking the initial picker render.
+ */
+export async function refreshCachePendingAddons(
+  input: PipelineInput,
+  prior: PipelineResult,
+  signal: AbortSignal,
+): Promise<PipelineResult | null> {
+  const pendingSet = new Set(prior.cachePendingAddonUrls ?? []);
+  if (pendingSet.size === 0 || signal.aborted) return null;
+  const pendingAddons = input.addons.filter((a) => pendingSet.has(a.transportUrl));
+  if (pendingAddons.length === 0) return null;
 
-  const { kept: parsed, extraRejected: animeRejected } = applyAnimeEpisodeFilter(preParsed, input);
-  if (animeRejected.length > 0) {
-    dlog(
-      `[pipeline] anime episode filter: dropped ${animeRejected.length} stream(s) not matching ep ${input.animeAbsoluteEpisode}`,
-    );
-  }
-
-  applyDebridFlags(parsed);
-  for (const stream of parsed) {
-    for (const provider of input.debrids) {
-      if (stream.cacheVerified[provider.slug]) markCacheVerified(stream, provider.slug);
-    }
-  }
-
-  const core = await runCorePipeline(parsed, input.trust ?? {}, input.score);
-  if (core) {
-    if (core.rejected.length > 0) {
-      const byReason = new Map<string, number>();
-      for (const r of core.rejected) {
-        const k = r.reason.split(":")[0];
-        byReason.set(k, (byReason.get(k) ?? 0) + 1);
-      }
-      const summary = [...byReason.entries()].map(([k, n]) => `${k}=${n}`).join(", ");
-      dlog(
-        `[pipeline] (core) trust kept ${core.picker.all.length}/${parsed.length} · rejected: ${summary}`,
-      );
-    }
-    const fin = finalizeWithRescue(core.picker, core.rejected, input.trust ?? {}, input.score);
-    restoreCacheVerification(fin.picker);
-    return {
-      picker: applyStreamPriority(fin.picker, priorityActive, input.score.activeDebrids),
-      rejected: [...fin.rejected, ...animeRejected],
-      raw: { addon: addonStreams, library },
-      debridErrors: debridErrors.length > 0 ? debridErrors : undefined,
-      addonErrors: addonErrors.length > 0 ? addonErrors : undefined,
-    };
-  }
-  const { keep, rejected } = applyTrust(parsed, input.trust ?? {});
-  if (rejected.length > 0) {
-    const byReason = new Map<string, number>();
-    for (const r of rejected) {
-      const k = r.reason.split(":")[0];
-      byReason.set(k, (byReason.get(k) ?? 0) + 1);
-    }
-    const summary = [...byReason.entries()].map(([k, n]) => `${k}=${n}`).join(", ");
-    dlog(`[pipeline] trust kept ${keep.length}/${parsed.length} · rejected: ${summary}`);
-    for (const r of rejected.slice(0, 6)) {
-      dlog(
-        `[pipeline]   reject ${r.reason} :: ${r.stream.parsedTitle ?? r.stream.title ?? r.stream.name ?? "?"}`,
-      );
-    }
-  }
-  const corpus = computeCorpusStats(keep, input.score);
-  const scored = keep.map((s) => scoreStream(s, input.score, corpus));
-  const picker = rankAndPick(
-    scored,
-    input.score.activeDebrids,
-    PREFER_AAC,
-    input.score.respectAddonOrder === true,
+  const extraHeadersByAddonUrl = new Map<string, Record<string, string>>(
+    pendingAddons.map((a) => [a.transportUrl, { [WAIT_CACHE_HEADER]: "1" }]),
   );
-  const fin = finalizeWithRescue(picker, rejected, input.trust ?? {}, input.score);
-  restoreCacheVerification(fin.picker);
-  return {
-    picker: applyStreamPriority(fin.picker, priorityActive, input.score.activeDebrids),
-    rejected: [...fin.rejected, ...animeRejected],
-    raw: { addon: addonStreams, library },
-    debridErrors: debridErrors.length > 0 ? debridErrors : undefined,
-    addonErrors: addonErrors.length > 0 ? addonErrors : undefined,
+  const refreshedStreams = await fetchAddonStreams(
+    pendingAddons,
+    input.request,
+    signal,
+    undefined,
+    undefined,
+    CACHE_PENDING_FOLLOWUP_TIMEOUT_MS,
+    input.addonRanks,
+    input.forcedAddonBases,
+    { extraHeadersByAddonUrl },
+  );
+  if (signal.aborted || refreshedStreams.length === 0) return null;
+
+  const keptFromOtherAddons = prior.raw.addon.filter(
+    (s) => !s.addonUrl || !pendingSet.has(s.addonUrl),
+  );
+  const nextAddonStreams = [...keptFromOtherAddons, ...refreshedStreams];
+  const merged = mergeAndDedupe(prior.raw.library, nextAddonStreams);
+
+  const cachedBySlug = new Map<string, Record<string, true>>();
+  if (input.debrids.length > 0) {
+    const hashes = [
+      ...new Set(
+        merged.map((s) => s.infoHash?.toLowerCase()).filter((h): h is string => Boolean(h)),
+      ),
+    ];
+    if (hashes.length > 0) {
+      await Promise.allSettled(
+        input.debrids.map(async (d) => {
+          const r = await d.cacheCheck(hashes, signal);
+          if (signal.aborted || !r.ok) return;
+          const map: Record<string, true> = {};
+          for (const h of hashes) if (r.data[h]) map[h] = true;
+          cachedBySlug.set(d.slug, map);
+        }),
+      );
+    }
+  }
+  if (signal.aborted) return null;
+
+  const applyDebridFlags = (parsed: ParsedStream[]): void => {
+    if (input.debrids.length === 0) return;
+    for (const p of parsed) {
+      if (!p.infoHash) continue;
+      const h = p.infoHash.toLowerCase();
+      for (const d of input.debrids) {
+        if (cachedBySlug.get(d.slug)?.[h] === true) {
+          p.cached[d.slug] = true;
+          p.cacheVerified[d.slug] = true;
+        }
+      }
+    }
   };
+
+  return finalizeMergedStreams({
+    merged,
+    addonStreams: nextAddonStreams,
+    library: prior.raw.library,
+    input,
+    applyDebridFlags,
+    debridErrors: prior.debridErrors ?? [],
+    addonErrors: prior.addonErrors ?? [],
+  });
 }
 
 async function runCorePipeline(

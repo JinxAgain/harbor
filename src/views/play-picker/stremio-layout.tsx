@@ -6,7 +6,11 @@ import type { ScoredStream } from "@/lib/streams/types";
 import { StremioRow } from "./stremio-row";
 import { FACET_DIMS, facetOptions, matchesFacets, type FacetState } from "./stream-facets";
 import { addonInstanceKey, buildAddonOptions } from "./picker-utils";
-import { buildUniqueStreamKeys, stabilizeStreamOrder } from "./stream-order-stability";
+import {
+  buildCachedKeySet,
+  buildUniqueStreamKeys,
+  stabilizeStreamOrder,
+} from "./stream-order-stability";
 import { useSettings } from "@/lib/settings";
 import { useT } from "@/lib/i18n";
 import type { CustomStreamFilter } from "@/lib/streams/custom-filters";
@@ -163,6 +167,9 @@ export function StremioLayout({
   const focusInsideRef = useRef(false);
   const interactingRef = useRef(false);
   const orderKeysRef = useRef<string[]>(buildUniqueStreamKeys(computedStreams));
+  const cachedKeysRef = useRef<Set<string>>(
+    buildCachedKeySet(computedStreams, orderKeysRef.current),
+  );
   const lastResetSigRef = useRef(resetSignature);
   const displayedStreamsRef = useRef(displayedStreams);
   displayedStreamsRef.current = displayedStreams;
@@ -175,13 +182,16 @@ export function StremioLayout({
 
   const commitStreams = useCallback((incoming: ScoredStream[], resetOrder: boolean) => {
     if (resetOrder || orderKeysRef.current.length === 0 || incoming.length === 0) {
-      orderKeysRef.current = buildUniqueStreamKeys(incoming);
+      const nextKeys = buildUniqueStreamKeys(incoming);
+      orderKeysRef.current = nextKeys;
+      cachedKeysRef.current = buildCachedKeySet(incoming, nextKeys);
       setDisplayedStreams(incoming);
       setDeferredStreams(null);
       return;
     }
-    const next = stabilizeStreamOrder(orderKeysRef.current, incoming);
+    const next = stabilizeStreamOrder(orderKeysRef.current, incoming, cachedKeysRef.current);
     orderKeysRef.current = next.keys;
+    cachedKeysRef.current = buildCachedKeySet(next.ordered, next.keys);
     setDisplayedStreams(next.ordered);
     setDeferredStreams(null);
   }, []);
@@ -197,7 +207,14 @@ export function StremioLayout({
       const curKeys = orderKeysRef.current;
       const nextKeys = buildUniqueStreamKeys(computedStreams);
       const curSet = new Set(curKeys);
-      const changed = curKeys.length !== nextKeys.length || nextKeys.some((k) => !curSet.has(k));
+      const curCached = cachedKeysRef.current;
+      const nextCached = buildCachedKeySet(computedStreams, nextKeys);
+      const cacheStatusChanged =
+        curCached.size !== nextCached.size || [...nextCached].some((k) => !curCached.has(k));
+      const changed =
+        cacheStatusChanged ||
+        curKeys.length !== nextKeys.length ||
+        nextKeys.some((k) => !curSet.has(k));
       setDeferredStreams(changed ? computedStreams : null);
       return;
     }

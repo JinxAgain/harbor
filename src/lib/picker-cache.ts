@@ -112,6 +112,10 @@ export function getPickerCache(
   const key = entryKey(meta, episode);
   const e = cache.get(key);
   if (!e) return null;
+  if (Date.now() - e.fetchedAt > STALE_MS) {
+    cache.delete(key);
+    return null;
+  }
   if (e.configHash !== configHash) {
     cache.delete(key);
     return null;
@@ -155,10 +159,14 @@ export function buildPickerConfigHash(parts: {
   debridSlugs: string[];
   scraperKeys: string[];
   filterMode: string;
+  streamIds?: string[];
 }): string {
   const tokens = [
     TRUST_LOGIC_VERSION,
     `filter:${parts.filterMode}`,
+    ...(parts.streamIds && parts.streamIds.length > 0
+      ? [`streamIds:${parts.streamIds.slice().sort().join(",")}`]
+      : []),
     ...parts.addonTransportUrls.slice().sort(),
     ...parts.debridSlugs.slice().sort(),
     ...parts.scraperKeys.slice().sort(),

@@ -1,3 +1,4 @@
+import { isExplicitlyCached } from "@/lib/streams/cached";
 import type { ScoredStream } from "@/lib/streams/types";
 import { streamIdentity } from "./picker-utils";
 
@@ -12,14 +13,31 @@ export function buildUniqueStreamKeys(streams: ScoredStream[]): string[] {
   });
 }
 
+/** Tracks which identity keys are currently explicitly cached. */
+export function buildCachedKeySet(
+  streams: ScoredStream[],
+  keys: string[] = buildUniqueStreamKeys(streams),
+): Set<string> {
+  const cached = new Set<string>();
+  for (let i = 0; i < streams.length; i += 1) {
+    if (isExplicitlyCached(streams[i])) {
+      cached.add(keys[i]);
+    }
+  }
+  return cached;
+}
+
 /**
  * Preserves the relative ordering of already-displayed streams across
  * incremental addon batches or backend handoffs while refreshing their
  * objects and placing newly discovered streams in their incoming slots.
+ * Streams that upgrade from uncached to explicitly cached are allowed to
+ * promote into their new incoming slot instead of staying pinned down.
  */
 export function stabilizeStreamOrder(
   prevKeys: string[],
   incoming: ScoredStream[],
+  prevCachedKeys?: ReadonlySet<string>,
 ): { ordered: ScoredStream[]; keys: string[] } {
   const incomingKeys = buildUniqueStreamKeys(incoming);
   if (prevKeys.length === 0 || incoming.length === 0) {
@@ -36,6 +54,10 @@ export function stabilizeStreamOrder(
   for (const key of prevKeys) {
     const fresh = incomingByKey.get(key);
     if (!fresh || existingKeys.has(key)) continue;
+    // Let uncached -> explicitly cached upgrades jump to their ranked top slot.
+    if (prevCachedKeys && !prevCachedKeys.has(key) && isExplicitlyCached(fresh)) {
+      continue;
+    }
     existingKeys.add(key);
     existingOrdered.push(fresh);
   }

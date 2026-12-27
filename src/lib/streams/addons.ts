@@ -57,6 +57,9 @@ export type AddonFailure = {
   code: AddonFailureCode;
 };
 
+export const CACHE_PENDING_HEADER = "x-stremlist-cache-pending";
+export const WAIT_CACHE_HEADER = "x-harbor-wait-cache";
+
 export type AddonProgress = {
   settled: number;
   total: number;
@@ -65,6 +68,13 @@ export type AddonProgress = {
   /** Addons that answered with nothing because the request failed, so the picker
    *  can say why instead of silently showing 0 streams. */
   failures?: AddonFailure[];
+  /** Transport URLs of addons that returned a fast fallback while cache checking continues. */
+  cachePendingAddonUrls?: string[];
+};
+
+export type FetchAddonStreamsOptions = {
+  extraHeadersByAddonUrl?: ReadonlyMap<string, Record<string, string>>;
+  onCachePending?: (addonUrl: string) => void;
 };
 
 /** The plugin whose catalogue a request came from, when it names one.
@@ -118,6 +128,7 @@ export async function fetchAddonStreams(
   timeoutMs = TIMEOUT_MS_SLOW,
   ranks?: AddonRankFn | null,
   forced?: Array<{ base: string; id: string }>,
+  options?: FetchAddonStreamsOptions,
 ): Promise<Stream[]> {
   const forcedBases = new Map((forced ?? []).map((f) => [f.base, f.id]));
   // A request that names a plugin is that plugin's to answer, the way CloudStream asks only the
@@ -174,6 +185,7 @@ export async function fetchAddonStreams(
       forcedId != null
         ? [forcedId]
         : pickIds(addon, req.type, req.ids, req.animeIdUnverified === true);
+    const extraHeaders = options?.extraHeadersByAddonUrl?.get(addon.transportUrl);
     if (ids.length > 0) {
       for (const id of ids) {
         // Local lists only persist movie/series, which can drop the type an addon's
@@ -188,8 +200,9 @@ export async function fetchAddonStreams(
         namedTasks.push({
           addonId: addon.manifest.id,
           name,
-          p: fetchOne(addon, req.type, id, signal, timeoutMs, altTypes).then((r) => {
+          p: fetchOne(addon, req.type, id, signal, timeoutMs, altTypes, extraHeaders).then((r) => {
             if (r.failure) noteFailure(addon.manifest.id, name, r.failure);
+            if (r.cachePending) noteCachePending(addon.transportUrl);
             return r.streams.map((s, idx) => ({
               ...s,
               addonPriority: priority,
@@ -212,15 +225,18 @@ export async function fetchAddonStreams(
     namedTasks.push({
       addonId: addon.manifest.id,
       name: `${addon.manifest.name}[${idScheme(id)}]`,
-      p: fetchOne(addon, types[0], id, signal, timeoutMs, types.slice(1)).then((r) => {
-        if (r.failure)
-          noteFailure(addon.manifest.id, `${addon.manifest.name}[${idScheme(id)}]`, r.failure);
-        return r.streams.map((s, idx) => ({
-          ...s,
-          addonPriority: priority,
-          addonReturnIdx: idx,
-        }));
-      }),
+      p: fetchOne(addon, types[0], id, signal, timeoutMs, types.slice(1), extraHeaders).then(
+        (r) => {
+          if (r.failure)
+            noteFailure(addon.manifest.id, `${addon.manifest.name}[${idScheme(id)}]`, r.failure);
+          if (r.cachePending) noteCachePending(addon.transportUrl);
+          return r.streams.map((s, idx) => ({
+            ...s,
+            addonPriority: priority,
+            addonReturnIdx: idx,
+          }));
+        },
+      ),
     });
   }
   if (skipped.length > 0) console.info(`[addons] skipped: ${skipped.join(", ")}`);
@@ -236,9 +252,15 @@ export async function fetchAddonStreams(
   const queriedAddonIds = [...pendingByAddon.keys()];
   const settledAddonIds = new Set<string>();
   const failures: AddonFailure[] = [];
+  const cachePendingAddonUrls = new Set<string>();
   const noteFailure = (addonId: string, name: string, code: AddonFailureCode): void => {
     if (failures.some((f) => f.id === addonId)) return;
     failures.push({ id: addonId, name, code });
+  };
+  const noteCachePending = (addonUrl: string): void => {
+    if (!addonUrl || cachePendingAddonUrls.has(addonUrl)) return;
+    cachePendingAddonUrls.add(addonUrl);
+    options?.onCachePending?.(addonUrl);
   };
   let settled = 0;
   const reportProgress = () =>
@@ -248,6 +270,8 @@ export async function fetchAddonStreams(
       queriedAddonIds,
       settledAddonIds: [...settledAddonIds],
       failures: failures.length > 0 ? [...failures] : undefined,
+      cachePendingAddonUrls:
+        cachePendingAddonUrls.size > 0 ? [...cachePendingAddonUrls] : undefined,
     });
   reportProgress();
   const accumulated: Stream[] = [];
@@ -405,7 +429,8 @@ async function fetchOne(
   signal: AbortSignal,
   timeoutMs: number,
   altTypes: string[] = [],
-): Promise<{ streams: Stream[]; failure?: AddonFailureCode }> {
+  extraHeaders?: Record<string, string>,
+): Promise<{ streams: Stream[]; failure?: AddonFailureCode; cachePending?: boolean }> {
   const base = addon.transportUrl.replace(/\/manifest\.json$/, "");
   const limit = timeoutFor(addon, timeoutMs);
   // A self-hosted addon lives on loopback/LAN, which the guarded bridge fetch
@@ -416,7 +441,7 @@ async function fetchOne(
 
   const queryOnce = async (
     t: string,
-  ): Promise<{ streams?: Stream[]; failure?: AddonFailureCode }> => {
+  ): Promise<{ streams?: Stream[]; failure?: AddonFailureCode; cachePending?: boolean }> => {
     const url = `${base}/stream/${t}/${id}.json`;
     const ac = new AbortController();
     let timedOut = false;
@@ -433,6 +458,7 @@ async function fetchOne(
           Accept: "application/json, text/plain, */*",
           "User-Agent":
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+          ...extraHeaders,
         },
         signal: ac.signal,
       });
@@ -440,6 +466,7 @@ async function fetchOne(
         dwarn(`[addons] ${addon.manifest.name} returned ${res.status} for ${t}/${id}`);
         return { failure: "http" };
       }
+      const cachePending = res.headers.get(CACHE_PENDING_HEADER) === "1";
       const json = (await res.json()) as { streams?: RawStream[] };
       const list = json.streams ?? [];
       const ranked = isAddonRanked(addon);
@@ -463,7 +490,7 @@ async function fetchOne(
         }
         return mapped;
       });
-      return { streams };
+      return { streams, cachePending };
     } catch (e) {
       if (timedOut) {
         dwarn(`[addons] ${addon.manifest.name} timed out after ${limit}ms — dropped`);
@@ -485,15 +512,21 @@ async function fetchOne(
 
   const primary = await queryOnce(type);
   if (!primary.streams) return { streams: [], failure: primary.failure };
-  if (primary.streams.length > 0 || altTypes.length === 0) return { streams: primary.streams };
+  if (primary.streams.length > 0 || altTypes.length === 0) {
+    return { streams: primary.streams, cachePending: primary.cachePending };
+  }
   const settled = await Promise.allSettled(altTypes.map((t) => queryOnce(t)));
   let failure: AddonFailureCode | undefined;
+  let cachePending = Boolean(primary.cachePending);
   for (const r of settled) {
     if (r.status !== "fulfilled") continue;
-    if (r.value.streams && r.value.streams.length > 0) return { streams: r.value.streams };
+    cachePending ||= Boolean(r.value.cachePending);
+    if (r.value.streams && r.value.streams.length > 0) {
+      return { streams: r.value.streams, cachePending: r.value.cachePending || cachePending };
+    }
     failure ??= r.value.failure;
   }
-  return { streams: [], failure };
+  return { streams: [], failure, cachePending };
 }
 
 function failureCodeFor(e: unknown): AddonFailureCode {
