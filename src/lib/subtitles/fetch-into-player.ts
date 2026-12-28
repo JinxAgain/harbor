@@ -77,7 +77,7 @@ export type SubFetchParams = {
   durationSec?: number;
   deep?: boolean;
   autoSelect?: boolean;
-  shouldAutoSelect?: () => boolean;
+  shouldAutoSelect?: (candidateLang?: string) => boolean;
   providers?: {
     opensubtitles?: boolean;
     wyzie?: boolean;
@@ -384,7 +384,11 @@ export async function fetchSubtitlesIntoPlayer(
     );
     for (const result of preparedResults) attemptedUrls.add(result.candidate.url);
     const shouldAutoSelectCandidate =
-      p.autoSelect !== false && (p.shouldAutoSelect ? p.shouldAutoSelect() : true);
+      p.autoSelect !== false &&
+      (!p.shouldAutoSelect ||
+        preparedResults.some(
+          (result) => result.status === "prepared" && p.shouldAutoSelect!(result.candidate.lang),
+        ));
     const preflights = shouldAutoSelectCandidate
       ? await preflightPreparedCandidates(
           preparedResults,
@@ -444,7 +448,10 @@ export async function fetchSubtitlesIntoPlayer(
       const item = itemByCandidate.get(candidate);
       if (item) selectionRank.set(item, rank);
     });
-    const preferred = choosePreparedCandidate(preflights, {
+    const eligibleForAutoSelect = preflights.filter(
+      (item) => p.autoSelect !== false && (p.shouldAutoSelect?.(item.candidate.lang) ?? true),
+    );
+    const preferred = choosePreparedCandidate(eligibleForAutoSelect, {
       rankOf: (item) => selectionRank.get(item) ?? Number.MAX_SAFE_INTEGER,
     });
     const loadOrder = orderPreparedCandidates(preflights, {
@@ -453,9 +460,10 @@ export async function fetchSubtitlesIntoPlayer(
     const keep = new Set<PreparedSubtitlePreflight<SubResult>>();
     for (const item of loadOrder) {
       if (!p.isActive()) break;
+      const selectionLeaseValid = p.shouldAutoSelect?.(item.candidate.lang) ?? true;
       const autoSelectionEligible = preparedCandidateAutoSelectionEligible(item, {
         autoSelect: p.autoSelect !== false && selected == null,
-        selectionLeaseValid: p.shouldAutoSelect?.() ?? true,
+        selectionLeaseValid,
       });
       const shouldSelect = selected == null && preferred != null && autoSelectionEligible;
       registerPreparedSubtitle(item.prepared);

@@ -53,3 +53,17 @@ test("an episode contained in a subtitle pack remains compatible", () => {
   assert.notEqual(pack.confidence, "incompatible");
   assert.match(pack.reasons.join(" "), /S1E2 matches/);
 });
+
+test("standalone CAM release token is incompatible with WEB-DL without false positives", () => {
+  const webdl = parseRelease(
+    "The.Hunger.Games.Sunrise.on.the.Reaping.2026.1080p.AMZN.WEB-DL.DDP5.1.H.264",
+  );
+  const camSub =
+    "The Hunger Games Sunrise On The Reaping 2026 1080p CAM x264-CinemaCity mkv-1795519908";
+  assert.equal(parseRelease(camSub).source, "cam");
+  assert.equal(releaseAffinity(webdl, camSub).confidence, "incompatible");
+  assert.equal(parseRelease("Movie.2026.CAM.x264").source, "cam");
+  assert.equal(parseRelease("Movie.2026.[CAM]").source, "cam");
+  assert.equal(parseRelease("Cam (2018) 1080p").source, null);
+  assert.equal(parseRelease("Cam (2018) 1080p WEB-DL").source, "webdl");
+});

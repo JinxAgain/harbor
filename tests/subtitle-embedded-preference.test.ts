@@ -73,7 +73,23 @@ test("a better language match keeps external candidates selectable", () => {
 test("no eligible embedded track leaves external selection open", () => {
   assert.equal(desiredSubtitleIsEmbedded([], ["en"], true), false);
   assert.equal(
-    desiredSubtitleIsEmbedded([{ id: "1", lang: "en", external: false, forced: true }], ["en"], true),
+    desiredSubtitleIsEmbedded(
+      [{ id: "1", lang: "en", external: false, forced: true }],
+      ["en"],
+      true,
+    ),
     false,
   );
+});
+
+test("higher-priority external candidate language beats lower-priority embedded track", () => {
+  const embeddedEn = { id: "1", lang: "en", external: false };
+  const embeddedZh = { id: "2", lang: "zh", external: false };
+  const order = ["Chinese", "English", "German"];
+
+  assert.equal(desiredSubtitleIsEmbedded([embeddedEn], order, true, "zh"), false);
+  assert.equal(desiredSubtitleIsEmbedded([embeddedEn], order, true, "en"), true);
+  assert.equal(desiredSubtitleIsEmbedded([embeddedEn], order, true, "de"), true);
+  assert.equal(desiredSubtitleIsEmbedded([embeddedZh, embeddedEn], order, true, "zh"), true);
+  assert.equal(desiredSubtitleIsEmbedded([embeddedZh, embeddedEn], order, true, "en"), true);
 });

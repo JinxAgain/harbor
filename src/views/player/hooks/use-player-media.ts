@@ -193,6 +193,7 @@ export function usePlayerMedia(params: {
     syncedTarget: asSyncedTarget,
     referenceKind: asReferenceKind,
     secondaryFailed: asSecondaryFailed,
+    noFitReason: asNoFitReason,
     run: asRun,
     cancel: asCancel,
     stop: asStop,
@@ -219,6 +220,7 @@ export function usePlayerMedia(params: {
       syncedTarget: asSyncedTarget,
       referenceKind: asReferenceKind,
       secondaryFailed: asSecondaryFailed,
+      noFitReason: asNoFitReason,
       run: asRun,
       cancel: asCancel,
       stop: asStop,
@@ -241,6 +243,7 @@ export function usePlayerMedia(params: {
     asSyncedTarget,
     asReferenceKind,
     asSecondaryFailed,
+    asNoFitReason,
     asRun,
     asCancel,
     asStop,
@@ -266,6 +269,7 @@ export function usePlayerMedia(params: {
       syncedTarget: asSyncedTarget,
       referenceKind: asReferenceKind,
       secondaryFailed: asSecondaryFailed,
+      noFitReason: asNoFitReason,
     }),
     [
       asStatus,
@@ -281,6 +285,7 @@ export function usePlayerMedia(params: {
       asSyncedTarget,
       asReferenceKind,
       asSecondaryFailed,
+      asNoFitReason,
     ],
   );
 
@@ -316,17 +321,23 @@ export function usePlayerMedia(params: {
     (settings.playerHdrOpaqueWindow ||
       (settings.playerMpvEmbed && settings.playerHdrStage !== "off"));
   const selectedSubTrack = snap.subtitleTracks.find((t) => t.selected) ?? null;
+  const secondarySubTrack = snap.subtitleTracks.find((t) => t.secondary) ?? null;
   const subAssOverridden =
     settings.subAssOverride === "force" || settings.subAssOverride === "strip";
   const selectedAssSub = isAssTrack(selectedSubTrack);
   const selectedImageSubKind = getImageSubKind(selectedSubTrack);
   const selectedImageSub = selectedImageSubKind !== null;
+  const secondaryImageSubKind = getImageSubKind(secondarySubTrack);
+  const secondaryImageSub = secondaryImageSubKind !== null;
   const subAssNative =
     subEmbed && selectedAssSub && (!subAssOverridden || !selectedSubTrack?.external);
   const subNativeRender =
     hdrNativeSurface || subAssNative || mpvNativeWindow || (subEmbed && selectedImageSub);
   const assNativeActive = selectedAssSub && (subNativeRender || !subEmbed);
-  const imageNativeActive = selectedImageSub && (subNativeRender || !subEmbed);
+  const imageNativeActive =
+    (selectedImageSub && (subNativeRender || !subEmbed)) ||
+    (secondaryImageSub && !assNativeActive && (hdrNativeSurface || subEmbed || mpvNativeWindow));
+  const activeImageSubKind = selectedImageSubKind ?? secondaryImageSubKind;
   const assNormalizeScale = useAssNormalize({
     enabled:
       engine === "mpv" &&
@@ -359,7 +370,7 @@ export function usePlayerMedia(params: {
     settings,
     assNativeActive,
     imageNativeActive,
-    imageSubKind: imageNativeActive ? selectedImageSubKind : null,
+    imageSubKind: imageNativeActive ? activeImageSubKind : null,
     bridgeReady,
     mediaReady: mpvMediaReadyForStyle,
     sourceGamma: snap.hdrGamma,
@@ -389,13 +400,17 @@ export function usePlayerMedia(params: {
     if (!bridgeReady) return;
     bridgeRef.current?.setSubHideSdh?.(hideSdh);
   }, [engine, bridgeReady, bridgeKey, hideSdh]);
+  const secondaryNativeRender =
+    (hdrNativeSurface || ((subEmbed || mpvNativeWindow) && secondaryImageSub)) && !captionsPopout;
   useSecondarySub({
     bridgeRef,
     snap,
     sourceUrl: src.url,
     lang: settings.secondarySubLang,
+    allowBitmap: engine === "mpv",
+    preferEmbedded: settings.preferEmbeddedSubs,
     nativeReady: engine === "mpv" && bridgeReady && mpvMediaReadyForStyle,
-    nativeRender: hdrNativeSurface && !captionsPopout,
+    nativeRender: secondaryNativeRender,
     bridgeKey,
     placement: settings.subSecondaryPlacement,
     marginY: settings.subMarginY,

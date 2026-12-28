@@ -21,6 +21,7 @@ import { groupByLang, variantTitle } from "@/components/player/subtitle-menu/uti
 import { hasImportedSubTitle, markImportedSub, useImportedSubs } from "@/lib/player/imported-subs";
 import { isDesktopTauri } from "@/lib/platform";
 import { setSecondarySub } from "@/lib/player/secondary-sub";
+import { canBeSecondarySub } from "@/lib/player/sub-format";
 import { useSettings } from "@/lib/settings";
 import { filterTracksByPreferredLanguage } from "@/lib/subtitles/language";
 import { subtitleTrackLanguageLabel } from "@/lib/subtitles/track-label";
@@ -317,12 +318,18 @@ export function BpPlayerSubtitles(props: BpPlayerSubtitlesProps) {
                     seed={on}
                     onPress={() => onSelect(track.id)}
                     side={
-                      <Chip
-                        label={t("2nd")}
-                        icon={<Languages size={19} strokeWidth={2.2} />}
-                        on={track.id === secondary?.id}
-                        onPress={() => pickSecondary(track.id === secondary?.id ? null : track.id)}
-                      />
+                      canBeSecondarySub(track, {
+                        allowBitmap: (props.engine ?? "html5") === "mpv",
+                      }) && !on ? (
+                        <Chip
+                          label={t("2nd")}
+                          icon={<Languages size={19} strokeWidth={2.2} />}
+                          on={track.id === secondary?.id}
+                          onPress={() =>
+                            pickSecondary(track.id === secondary?.id ? null : track.id)
+                          }
+                        />
+                      ) : undefined
                     }
                   />
                 );

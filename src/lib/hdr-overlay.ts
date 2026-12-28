@@ -54,6 +54,7 @@ export type HdrStageAutoSyncState = {
   syncedTarget?: "primary" | "secondary" | "both" | null;
   referenceKind?: "embedded" | "primary" | null;
   secondaryFailed?: boolean;
+  noFitReason?: "incompatible" | null;
 };
 
 export type HdrStageAutoSyncActionRequest = {

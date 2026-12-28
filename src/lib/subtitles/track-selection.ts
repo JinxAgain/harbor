@@ -102,14 +102,23 @@ export function pickDesiredSubtitleTrack<T extends SelectableSubtitleTrack>(
 
 /**
  * True when the track preferences land on an embedded track. Autoloaded external
- * candidates must then not replace it automatically, even when they measure better.
+ * candidates of the same or lower language priority must then not replace it
+ * automatically, even when they measure better. A strictly higher-priority
+ * candidate language still wins.
  */
 export function desiredSubtitleIsEmbedded<T extends SelectableSubtitleTrack>(
   tracks: readonly T[],
   preferredLanguages: string[],
   preferEmbedded: boolean,
+  candidateLang?: string | null,
 ): boolean {
   if (!preferEmbedded) return false;
   const desired = pickDesiredSubtitleTrack([...tracks], preferredLanguages, preferEmbedded);
-  return desired != null && desired.external !== true;
+  if (desired == null || desired.external === true) return false;
+  if (candidateLang != null && candidateLang.trim() !== "") {
+    const candidateScore = langScore(candidateLang, preferredLanguages);
+    const desiredScore = langScore(desired.lang ?? "", preferredLanguages);
+    if (candidateScore > desiredScore) return false;
+  }
+  return true;
 }

@@ -322,7 +322,7 @@ export function useTrackAutoload(params: {
         revision: subtitleSelectionStateRef.current.revision,
         selectedId: subtitleSelectionStateRef.current.selectedId,
       };
-      const shouldAutoSelectForStage = (lateHash: boolean) => {
+      const shouldAutoSelectForStage = (lateHash: boolean, candidateLang?: string) => {
         if (bridgeRef.current?.canAutoSelectSubtitle?.() === false) return false;
         const autoSyncStatus = getAutoSyncHandle()?.status;
         if (autoSyncStatus === "analyzing" || autoSyncStatus === "reverting") return false;
@@ -343,24 +343,32 @@ export function useTrackAutoload(params: {
           currentSelectedId: currentSelected,
           currentSelectionIsAutomatic,
         });
+        const prefs = readPlayerPrefs(src.meta.id);
+        const selectionLangs = prefs?.subLang
+          ? [prefs.subLang, ...langs.filter((lang) => lang !== prefs.subLang)]
+          : langs;
+        const strictlyBetterLang =
+          candidateLang != null &&
+          candidateLang.trim() !== "" &&
+          currentTrack != null &&
+          langScore(candidateLang, selectionLangs) >
+            langScore(currentTrack.lang ?? "", selectionLangs);
         const stageAllowsSelection =
           !lateHash ||
+          (currentSelectionIsAutomatic && strictlyBetterLang) ||
           subtitleAutoloadLateSelectionAllowed({
             currentSelectedId: currentSelected,
             currentSelectionIsAutomatic,
             autoUpgradeEnabled: settings.subtitleAutoUpgrade,
           });
-        const prefs = readPlayerPrefs(src.meta.id);
-        const selectionLangs = prefs?.subLang
-          ? [prefs.subLang, ...langs.filter((lang) => lang !== prefs.subLang)]
-          : langs;
         // The embedded-source preference must gate downloaded candidates too, or a
-        // prepared external track would replace the embedded track Harbor selected
-        // from the same preferences moments earlier.
+        // prepared external track of the same or lower language priority would replace
+        // the embedded track Harbor selected from the same preferences moments earlier.
         const keepEmbedded = desiredSubtitleIsEmbedded(
           snapRef.current.subtitleTracks,
           selectionLangs,
           settings.preferEmbeddedSubs,
+          candidateLang,
         );
         return (
           isActive() &&
@@ -377,8 +385,10 @@ export function useTrackAutoload(params: {
           selectionLeaseValid
         );
       };
-      const shouldAutoSelect = () => shouldAutoSelectForStage(false);
-      const shouldAutoSelectLateHash = () => shouldAutoSelectForStage(true);
+      const shouldAutoSelect = (candidateLang?: string) =>
+        shouldAutoSelectForStage(false, candidateLang);
+      const shouldAutoSelectLateHash = (candidateLang?: string) =>
+        shouldAutoSelectForStage(true, candidateLang);
       refetchRef.current = async () => {
         const bridge = bridgeRef.current;
         if (!bridge || !isActive()) return 0;
@@ -896,11 +906,9 @@ export function useTrackAutoload(params: {
       const current = snap.subtitleTracks.find((t) => t.selected) ?? null;
       const userPicked =
         current != null && autoSubIdRef.current != null && current.id !== autoSubIdRef.current;
-      const lockedToAuto =
-        current != null && autoSubIdRef.current != null && !settings.subtitleAutoUpgrade;
       const autoSyncStatus = getAutoSyncHandle()?.status;
       const autoSyncBusy = autoSyncStatus === "analyzing" || autoSyncStatus === "reverting";
-      if (current?.autoSynced !== true && !autoSyncBusy && !userPicked && !lockedToAuto) {
+      if (current?.autoSynced !== true && !autoSyncBusy && !userPicked) {
         const nativeAudio =
           settings.forcedSubsWhenNativeAudio &&
           effAudio != null &&
@@ -916,7 +924,16 @@ export function useTrackAutoload(params: {
               subLangs,
               settings.preferEmbeddedSubs,
             );
-        if (want) {
+        const strictlyBetterLanguage =
+          want != null &&
+          current != null &&
+          langScore(want.lang ?? "", subLangs) > langScore(current.lang ?? "", subLangs);
+        const lockedToAuto =
+          current != null &&
+          autoSubIdRef.current != null &&
+          !settings.subtitleAutoUpgrade &&
+          !strictlyBetterLanguage;
+        if (!lockedToAuto && want) {
           if (want.id !== current?.id) bridgeRef.current?.setSubtitleTrack(want.id, "automatic");
           autoSubIdRef.current = want.id;
         }

@@ -427,7 +427,7 @@ export function MenuBody(props: SubtitleMenuProps & { onClose: () => void }) {
                           onSelect(t.id);
                         }}
                         onPickSecondary={
-                          canBeSecondarySub(t)
+                          canBeSecondarySub(t, { allowBitmap: props.engine === "mpv" })
                             ? () => pickSecondary(t.id === secondaryTrack?.id ? null : t.id)
                             : undefined
                         }

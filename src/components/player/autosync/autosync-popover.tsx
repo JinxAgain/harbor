@@ -161,7 +161,9 @@ export function AutosyncPopover({
                   ? handle.errorMessage
                     ? tr(handle.errorMessage)
                     : tr("Auto-sync failed")
-                  : tr("Could not auto-sync subtitles")}
+                  : handle.noFitReason === "incompatible"
+                    ? tr("Could not auto-sync subtitles — release timing doesn't match this video")
+                    : tr("Could not auto-sync subtitles")}
             </span>
             {!tenFoot && handle.status === "error" && (
               <button

@@ -1214,6 +1214,11 @@ const uiFallback: Record<string, string> = {
   "Subtitles synced ({shift}) · 2nd could not sync":
     "Subtitles synced ({shift}) · 2nd could not sync",
   "Subtitles synced · 2nd could not sync": "Subtitles synced · 2nd could not sync",
+  "Subtitles synced ({shift}) · 2nd release mismatch":
+    "Subtitles synced ({shift}) · 2nd release mismatch",
+  "Subtitles synced · 2nd release mismatch": "Subtitles synced · 2nd release mismatch",
+  "Could not auto-sync subtitles — release timing doesn't match this video":
+    "Could not auto-sync subtitles — release timing doesn't match this video",
   "Letterboxd requires opening friends' reviews in your browser.":
     "Letterboxd requires opening friends' reviews in your browser.",
   "View friends' reviews on Letterboxd": "View friends' reviews on Letterboxd",

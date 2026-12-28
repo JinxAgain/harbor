@@ -9,6 +9,7 @@ import { hasSensitiveRequestHeaders } from "../src/lib/fetch-fallback-policy.ts"
 import { takePreparedSubtitle } from "../src/lib/subtitles/prepared-registry.ts";
 import {
   collectSameLanguageCandidates,
+  formatAutoSyncSyncedLabel,
   formatSyncShift,
   resolveAutoSyncScope,
   trackAutoSyncKey,
@@ -1088,7 +1089,7 @@ test("inline-cue fallback, popover noticeSeq, reverting state, manual commit ori
           adoptSecondarySubTrackId: () => {},
           getSecondarySubSelectionOrigin: () => "automatic",
         },
-        "@/lib/player/sub-format": { canBeSecondarySub: () => true },
+        "@/lib/player/sub-format": { canBeSecondarySub: () => true, isImageSubTrack: () => false },
         "@/lib/player/subtitle-fps": subtitleFps,
         "@/lib/platform": { isDesktopTauri: () => true },
         "@/lib/debug": { dwarn: () => {} },
@@ -1578,7 +1579,7 @@ test("dual-slot useAutoSync: Live Sync save re-aligns secondary with tolerance 0
           },
           getSecondarySubSelectionOrigin: () => (currentChoice === "auto" ? "automatic" : "manual"),
         },
-        "@/lib/player/sub-format": { canBeSecondarySub: () => true },
+        "@/lib/player/sub-format": { canBeSecondarySub: () => true, isImageSubTrack: () => false },
         "@/lib/player/subtitle-fps": subtitleFps,
         "@/lib/platform": { isDesktopTauri: () => true },
         "@/lib/debug": { dwarn: () => {} },
@@ -1694,4 +1695,40 @@ test("dual-slot useAutoSync: Live Sync save re-aligns secondary with tolerance 0
   } finally {
     (globalThis as { window?: unknown }).window = origWindow;
   }
+});
+
+test("noFitReason incompatible propagates through dual summary and label formatting", () => {
+  const summary = summarizeDualAutoSyncNotice({
+    primary: {
+      status: "synced",
+      offsetMs: 500,
+      scale: 1,
+      withinTolerance: false,
+      canRevert: true,
+      errorMessage: null,
+      errorAction: "run",
+      referenceKind: "embedded",
+      noFitReason: null,
+    },
+    secondary: {
+      status: "no-fit",
+      offsetMs: null,
+      scale: null,
+      withinTolerance: false,
+      canRevert: false,
+      errorMessage: null,
+      errorAction: "run",
+      referenceKind: null,
+      noFitReason: "incompatible",
+    },
+    batchSlots: new Set(["primary", "secondary"]),
+  });
+  assert.equal(summary.status, "synced");
+  assert.equal(summary.secondaryFailed, true);
+  assert.equal(summary.noFitReason, "incompatible");
+
+  const label = formatAutoSyncSyncedLabel(summary, (k, p) =>
+    p ? k.replace("{shift}", String(p.shift)) : k,
+  );
+  assert.equal(label, "Subtitles synced (+500ms) · 2nd release mismatch");
 });

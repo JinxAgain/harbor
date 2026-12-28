@@ -6,7 +6,7 @@ import {
   adoptSecondarySubTrackId,
   getSecondarySubSelectionOrigin,
 } from "@/lib/player/secondary-sub";
-import { canBeSecondarySub } from "@/lib/player/sub-format";
+import { isImageSubTrack } from "@/lib/player/sub-format";
 import {
   buildSubtitleTimingMediaKey,
   isAutoSyncScopeCurrent,
@@ -68,6 +68,7 @@ export type AutoSyncHandle = {
   syncedTarget?: "primary" | "secondary" | "both" | null;
   referenceKind?: AutoSyncReferenceKind | null;
   secondaryFailed?: boolean;
+  noFitReason?: "incompatible" | null;
   run: () => void;
   cancel?: () => void;
   stop: () => void;
@@ -115,6 +116,7 @@ const EMPTY_SLOT_SNAPSHOT: SlotAutoSyncSnapshot = {
   errorMessage: null,
   errorAction: "run",
   referenceKind: null,
+  noFitReason: null,
 };
 
 function createSlotRuntime(): SlotRuntime {
@@ -640,7 +642,7 @@ export function useAutoSync(params: {
                         curPrimary?.url,
                         curPrimary?.externalFilename,
                       ],
-                      filterTrack: canBeSecondarySub,
+                      filterTrack: (track) => !isImageSubTrack(track),
                     }
                   : {}),
               },
@@ -674,6 +676,7 @@ export function useAutoSync(params: {
           errorMessage: null,
           errorAction: "run",
           withinTolerance: false,
+          noFitReason: null,
         },
         { bumpNotice: manual },
       );
@@ -702,6 +705,17 @@ export function useAutoSync(params: {
           if (!isCurrent()) return;
 
           const resRefKind: AutoSyncReferenceKind | null = res.referenceKind ?? null;
+          console.info("[auto-sync] alignment result", {
+            role,
+            outcome: res.outcome,
+            referenceKind: resRefKind,
+            matchedCues: res.matchedCueCount,
+            totalCues: res.totalCueCount,
+            medianOffsetMs: res.medianOffsetMs,
+            scale: res.scale,
+            candidates: candidates.length,
+            trackConfidence: curTrack.matchConfidence ?? null,
+          });
 
           switch (res.outcome) {
             case "cancelled":
@@ -722,6 +736,7 @@ export function useAutoSync(params: {
                   scale: slot.applied.changed ? slot.applied.scale : null,
                   withinTolerance: false,
                   referenceKind: null,
+                  noFitReason: null,
                 },
                 { settle: true },
               );
@@ -737,6 +752,7 @@ export function useAutoSync(params: {
                   errorAction: "run",
                   errorMessage: "Could not reach video stream for subtitle alignment.",
                   referenceKind: null,
+                  noFitReason: null,
                 },
                 { settle: true, bumpNotice: manual },
               );
@@ -822,6 +838,7 @@ export function useAutoSync(params: {
                         withinTolerance: true,
                         canRevert: false,
                         referenceKind: resRefKind,
+                        noFitReason: null,
                       },
                       { settle: true },
                     );
@@ -854,6 +871,7 @@ export function useAutoSync(params: {
                   scale: res.scale,
                   withinTolerance: true,
                   referenceKind: resRefKind,
+                  noFitReason: null,
                 },
                 { settle: true },
               );
@@ -868,6 +886,7 @@ export function useAutoSync(params: {
                   scale: slot.applied.changed ? slot.applied.scale : null,
                   withinTolerance: false,
                   referenceKind: null,
+                  noFitReason: curTrack.matchConfidence === "incompatible" ? "incompatible" : null,
                 },
                 { settle: true },
               );
@@ -881,6 +900,8 @@ export function useAutoSync(params: {
                   scale: slot.applied.changed ? slot.applied.scale : null,
                   withinTolerance: false,
                   referenceKind: null,
+                  noFitReason:
+                    manual && curTrack.matchConfidence === "incompatible" ? "incompatible" : null,
                 },
                 { settle: true, bumpNotice: manual },
               );
@@ -1142,6 +1163,7 @@ export function useAutoSync(params: {
                       errorAction: "run",
                       errorMessage: null,
                       referenceKind: effectiveRefKind,
+                      noFitReason: null,
                     },
                     { settle: true },
                   );
@@ -1737,6 +1759,7 @@ export function useAutoSync(params: {
     syncedTarget: summary.syncedTarget,
     referenceKind: summary.referenceKind,
     secondaryFailed: summary.secondaryFailed,
+    noFitReason: summary.noFitReason,
     run,
     cancel,
     stop,

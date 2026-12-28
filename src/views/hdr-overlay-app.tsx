@@ -152,6 +152,7 @@ function HdrOverlayChrome() {
   const asSyncedTarget = autoSyncState?.syncedTarget ?? null;
   const asReferenceKind = autoSyncState?.referenceKind ?? null;
   const asSecondaryFailed = autoSyncState?.secondaryFailed ?? false;
+  const asNoFitReason = autoSyncState?.noFitReason ?? null;
 
   const forwardedAutoSync = useMemo<AutoSyncHandle | null>(() => {
     if (!hasAutoSync) return null;
@@ -170,6 +171,7 @@ function HdrOverlayChrome() {
       syncedTarget: asSyncedTarget,
       referenceKind: asReferenceKind,
       secondaryFailed: asSecondaryFailed,
+      noFitReason: asNoFitReason,
       run: () => void hdrOverlayEmitAction(HDR_STAGE_AUTOSYNC_RUN, actionPayload()),
       stop: () => void hdrOverlayEmitAction(HDR_STAGE_AUTOSYNC_STOP, actionPayload()),
       revert: () => void hdrOverlayEmitAction(HDR_STAGE_AUTOSYNC_REVERT, actionPayload()),

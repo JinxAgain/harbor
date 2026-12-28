@@ -122,8 +122,10 @@ const SOURCE_PATTERNS: Array<[SourceClass, RegExp]> = [
   ["webdl", /\b(web-?dl|webdl|web|amzn|dsnp|hmax|atvp|nflx|pcok|itunes)\b/i],
   ["hdtv", /\b(hdtv|pdtv|dsr)\b/i],
   ["dvd", /\b(dvd-?rip|dvd-?r|dvd5|dvd9)\b/i],
-  ["cam", /\b(hd-?cam|hd-?ts|telesync|telecine|screener|\bcamrip\b)\b/i],
+  ["cam", /\b(hd-?cam|hd-?ts|telesync|telecine|screener|dvdscr|cam-?rip)\b/i],
 ];
+
+const CAM_STANDALONE_RE = /(?<=[\s._([-])CAM(?=[\s._)\]-]|$)/;
 
 const EDITIONS: Array<[string, RegExp]> = [
   ["extended", /\bextended\b/i],
@@ -178,6 +180,7 @@ export function detectGroup(text: string | null | undefined): string | null {
 export function detectSource(text: string | null | undefined): SourceClass | null {
   if (!text) return null;
   for (const [cls, rx] of SOURCE_PATTERNS) if (rx.test(text)) return cls;
+  if (CAM_STANDALONE_RE.test(text)) return "cam";
   return null;
 }
 

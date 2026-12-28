@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
 import * as formats from "../src/lib/player/sub-format.ts";
-import { pickBestTrack } from "../src/lib/subtitles/language.ts";
+import { langScore, pickBestTrack } from "../src/lib/subtitles/language.ts";
+import { subtitleConfidenceRank } from "../src/lib/subtitles/release-match.ts";
 
 function load(relativePath, dependencies) {
   const source = readFileSync(new URL(relativePath, import.meta.url), "utf8");
@@ -145,7 +146,8 @@ function hookHarness() {
     },
     "@/lib/player/secondary-sub": { resetSecondarySub() {}, useSecondarySubChoice: () => "auto" },
     "@/lib/player/sub-format": formats,
-    "@/lib/subtitles/language": { pickBestTrack },
+    "@/lib/subtitles/language": { langScore, pickBestTrack },
+    "@/lib/subtitles/release-match": { subtitleConfidenceRank },
     "@/lib/player/sub-style": {
       applySecondarySubNative: async (...args) => {
         calls.push(args);

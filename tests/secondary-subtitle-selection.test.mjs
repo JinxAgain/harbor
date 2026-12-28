@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
 import * as formats from "../src/lib/player/sub-format.ts";
-import { pickBestTrack } from "../src/lib/subtitles/language.ts";
+import { langScore, pickBestTrack } from "../src/lib/subtitles/language.ts";
+import { subtitleConfidenceRank } from "../src/lib/subtitles/release-match.ts";
 
 const source = readFileSync(
   new URL("../src/views/player/hooks/use-secondary-sub.ts", import.meta.url),
@@ -21,7 +22,8 @@ function select(choice, tracks, lang = "en", extra = {}) {
     "@/lib/player/secondary-sub": { resetSecondarySub() {}, useSecondarySubChoice: () => choice },
     "@/lib/player/sub-format": formats,
     "@/lib/player/sub-style": { applySecondarySubNative: async () => {} },
-    "@/lib/subtitles/language": { pickBestTrack },
+    "@/lib/subtitles/language": { langScore, pickBestTrack },
+    "@/lib/subtitles/release-match": { subtitleConfidenceRank },
   };
   const module = { exports: {} };
   new Function("require", "module", "exports", compiled)(
@@ -133,4 +135,40 @@ test("autoSyncTransitioning suppresses secondary track changes while replacement
     select("auto", [primary, track("text", "subrip")], "en", { autoSyncTransitioning: true }),
     [],
   );
+});
+
+test("allowBitmap lets mpv fall back to DVD_SUBTITLE when no text track exists, while still preferring text", () => {
+  const dvd = track("dvd-de", "dvd_subtitle", { lang: "de" });
+  const extText = track("ext-de", "subrip", { lang: "de", external: true });
+  assert.equal(formats.canBeSecondarySub(dvd), false);
+  assert.equal(formats.canBeSecondarySub(dvd, { allowBitmap: false }), false);
+  assert.equal(formats.canBeSecondarySub(dvd, { allowBitmap: true }), true);
+  assert.deepEqual(select("auto", [primary, dvd], "de", { allowBitmap: false }), []);
+  assert.deepEqual(select("auto", [primary, dvd], "de", { allowBitmap: true }), ["dvd-de"]);
+  assert.deepEqual(
+    select("auto", [primary, dvd, extText], "de", { allowBitmap: true, preferEmbedded: true }),
+    ["ext-de"],
+  );
+  assert.deepEqual(select("dvd-de", [primary, dvd], "de", { allowBitmap: true }), ["dvd-de"]);
+});
+
+test("secondary auto-pick prefers compatible text over incompatible CAM and falls back only when alone", () => {
+  const cam = track("cam-de", "subrip", {
+    lang: "de",
+    external: true,
+    matchConfidence: "incompatible",
+    matchScore: -30,
+  });
+  const webdl = track("webdl-de", "subrip", {
+    lang: "de",
+    external: true,
+    matchConfidence: "medium",
+    matchScore: 20,
+  });
+  const embeddedText = track("emb-de", "subrip", { lang: "de", external: false });
+  assert.deepEqual(select("auto", [primary, cam, webdl], "de"), ["webdl-de"]);
+  assert.deepEqual(select("auto", [primary, cam], "de"), ["cam-de"]);
+  assert.deepEqual(select("auto", [primary, webdl, embeddedText], "de", { preferEmbedded: true }), [
+    "emb-de",
+  ]);
 });

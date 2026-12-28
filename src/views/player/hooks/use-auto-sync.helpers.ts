@@ -622,6 +622,7 @@ export type SlotAutoSyncSnapshot = {
   errorMessage: string | null;
   errorAction: "run" | "revert";
   referenceKind: AutoSyncReferenceKind | null;
+  noFitReason?: "incompatible" | null;
 };
 
 export type DualAutoSyncSummary = {
@@ -636,6 +637,7 @@ export type DualAutoSyncSummary = {
   syncedTarget: "primary" | "secondary" | "both" | null;
   referenceKind: AutoSyncReferenceKind | null;
   secondaryFailed: boolean;
+  noFitReason: "incompatible" | null;
 };
 
 export function summarizeDualAutoSyncNotice(params: {
@@ -659,6 +661,7 @@ export function summarizeDualAutoSyncNotice(params: {
       syncedTarget: null,
       referenceKind: null,
       secondaryFailed: false,
+      noFitReason: null,
     };
   }
 
@@ -675,6 +678,7 @@ export function summarizeDualAutoSyncNotice(params: {
       syncedTarget: null,
       referenceKind: null,
       secondaryFailed: false,
+      noFitReason: null,
     };
   }
 
@@ -695,6 +699,7 @@ export function summarizeDualAutoSyncNotice(params: {
         syncedTarget: "both",
         referenceKind: secondary.referenceKind ?? primary.referenceKind ?? "embedded",
         secondaryFailed: false,
+        noFitReason: null,
       };
     }
     if (primary.status === "synced") {
@@ -714,6 +719,7 @@ export function summarizeDualAutoSyncNotice(params: {
         syncedTarget: "primary",
         referenceKind: primary.referenceKind ?? "embedded",
         secondaryFailed: secFailed,
+        noFitReason: secFailed ? (secondary.noFitReason ?? null) : null,
       };
     }
     if (secondary.status === "synced") {
@@ -729,6 +735,7 @@ export function summarizeDualAutoSyncNotice(params: {
         syncedTarget: "secondary",
         referenceKind: secondary.referenceKind ?? "embedded",
         secondaryFailed: false,
+        noFitReason: null,
       };
     }
     if (
@@ -751,6 +758,7 @@ export function summarizeDualAutoSyncNotice(params: {
         syncedTarget: null,
         referenceKind: secondary.referenceKind ?? primary.referenceKind ?? null,
         secondaryFailed: false,
+        noFitReason: null,
       };
     }
     if (primary.status === "error" || secondary.status === "error") {
@@ -767,6 +775,7 @@ export function summarizeDualAutoSyncNotice(params: {
         syncedTarget: null,
         referenceKind: null,
         secondaryFailed: secondary.status === "error",
+        noFitReason: null,
       };
     }
     if (primary.status === "no-fit" || secondary.status === "no-fit") {
@@ -782,6 +791,7 @@ export function summarizeDualAutoSyncNotice(params: {
         syncedTarget: null,
         referenceKind: null,
         secondaryFailed: secondary.status === "no-fit",
+        noFitReason: primary.noFitReason ?? secondary.noFitReason ?? null,
       };
     }
     if (primary.status === "no-embedded" || secondary.status === "no-embedded") {
@@ -797,6 +807,7 @@ export function summarizeDualAutoSyncNotice(params: {
         syncedTarget: null,
         referenceKind: null,
         secondaryFailed: false,
+        noFitReason: null,
       };
     }
   }
@@ -814,6 +825,7 @@ export function summarizeDualAutoSyncNotice(params: {
       syncedTarget: secondary.status === "synced" ? "secondary" : null,
       referenceKind: secondary.referenceKind,
       secondaryFailed: secondary.status === "no-fit" || secondary.status === "error",
+      noFitReason: secondary.noFitReason ?? null,
     };
   }
 
@@ -830,6 +842,7 @@ export function summarizeDualAutoSyncNotice(params: {
       syncedTarget: primary.status === "synced" ? "primary" : null,
       referenceKind: primary.referenceKind,
       secondaryFailed: false,
+      noFitReason: primary.noFitReason ?? null,
     };
   }
 
@@ -847,6 +860,7 @@ export function summarizeDualAutoSyncNotice(params: {
       syncedTarget: "both",
       referenceKind: secondary.referenceKind ?? primary.referenceKind ?? "embedded",
       secondaryFailed: false,
+      noFitReason: null,
     };
   }
   if (primary.status === "synced") {
@@ -862,6 +876,7 @@ export function summarizeDualAutoSyncNotice(params: {
       syncedTarget: "primary",
       referenceKind: primary.referenceKind ?? "embedded",
       secondaryFailed: false,
+      noFitReason: null,
     };
   }
   if (secondary.status === "synced") {
@@ -877,6 +892,7 @@ export function summarizeDualAutoSyncNotice(params: {
       syncedTarget: "secondary",
       referenceKind: secondary.referenceKind ?? "embedded",
       secondaryFailed: false,
+      noFitReason: null,
     };
   }
 
@@ -892,5 +908,6 @@ export function summarizeDualAutoSyncNotice(params: {
     syncedTarget: null,
     referenceKind: null,
     secondaryFailed: false,
+    noFitReason: null,
   };
 }

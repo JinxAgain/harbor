@@ -357,3 +357,57 @@ test("automatic discovery progressively exposes 12 tracks and finishes at 15", a
   assert.equal(result.added, 15);
   assert.equal(new Set(calls).size, 15);
 });
+
+test("per-candidate shouldAutoSelect selects higher-priority Chinese while keeping English blocked", async () => {
+  const zh: SubResult = {
+    id: "zh-1",
+    url: "https://subs.test/zh.srt",
+    lang: "zh",
+    source: "addon",
+    format: "srt",
+    title: "Chinese release",
+    providerMatch: { confidence: "high", score: 0.8 },
+  };
+  const en: SubResult = {
+    id: "en-1",
+    url: "https://subs.test/en.srt",
+    lang: "en",
+    source: "opensubtitles",
+    format: "srt",
+    title: "English release",
+    providerMatch: { confidence: "exact", score: 1 },
+  };
+  const calls: Array<{ url: string; select: boolean }> = [];
+  const result = await fetchSubtitlesIntoPlayer(
+    {
+      bridge: {
+        addSubtitle: async (_url, _lang, _title, select, metadata) => {
+          calls.push({ url: metadata?.originalUrl ?? "", select: select === true });
+          return true;
+        },
+      } as never,
+      src: {
+        url: "https://media.test/movie.mkv",
+        meta: { id: "tt999", type: "movie", name: "Movie" },
+      } as never,
+      settings: { subProvidersEnabled: { addons: true } } as never,
+      addons: [],
+      langs: ["Chinese", "English", "German"],
+      searchImdbId: "tt999",
+      candidateIds: ["tt999"],
+      durationSec: 120,
+      isActive: () => true,
+      shouldAutoSelect: (candidateLang) => candidateLang === "zh",
+    },
+    {
+      search: async () => [en, zh],
+      prepare: async (input: SubtitlePreparationInput) => prepared(input.url),
+    },
+  );
+
+  assert.equal(result.selected?.url, zh.url);
+  assert.deepEqual(calls, [
+    { url: zh.url, select: true },
+    { url: en.url, select: false },
+  ]);
+});

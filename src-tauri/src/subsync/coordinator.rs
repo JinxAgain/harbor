@@ -326,24 +326,32 @@ pub async fn subsync_prefetch_embedded(
     media_headers: Option<HashMap<String, String>>,
 ) -> Result<PrefetchEmbeddedResponse, String> {
     let hdrs = media_headers.unwrap_or_default();
-    match load_embedded_timeline(&media_url, &hdrs).await {
-        ContainerLoadOutcome::Ready(tl) => Ok(PrefetchEmbeddedResponse {
+    let res = match load_embedded_timeline(&media_url, &hdrs).await {
+        ContainerLoadOutcome::Ready(tl) => PrefetchEmbeddedResponse {
             status: PrefetchStatus::Ready,
             track_count: tl.tracks.len(),
-        }),
-        ContainerLoadOutcome::NoSubtitleTracks => Ok(PrefetchEmbeddedResponse {
+        },
+        ContainerLoadOutcome::NoSubtitleTracks => PrefetchEmbeddedResponse {
             status: PrefetchStatus::NoSubtitleTracks,
             track_count: 0,
-        }),
-        ContainerLoadOutcome::NoUsableReference => Ok(PrefetchEmbeddedResponse {
+        },
+        ContainerLoadOutcome::NoUsableReference => PrefetchEmbeddedResponse {
             status: PrefetchStatus::NoUsableReference,
             track_count: 0,
-        }),
-        ContainerLoadOutcome::Unavailable => Ok(PrefetchEmbeddedResponse {
+        },
+        ContainerLoadOutcome::Unavailable => PrefetchEmbeddedResponse {
             status: PrefetchStatus::Unavailable,
             track_count: 0,
-        }),
-    }
+        },
+    };
+    crate::app_log::info(
+        "subsync",
+        format!(
+            "prefetch embedded: status={:?} tracks={}",
+            res.status, res.track_count
+        ),
+    );
+    Ok(res)
 }
 
 #[tauri::command]
@@ -521,6 +529,8 @@ pub async fn subsync_align_subtitles(
         return Ok(AlignSubtitlesResponse::empty(outcome));
     }
 
+    let ref_count = primary_refs.len() + forced_refs.len();
+    let candidate_count = request.candidates.len();
     let primary_refs = Arc::new(primary_refs);
     let forced_refs = Arc::new(forced_refs);
     let ref_activity_cache = Arc::new(ref_activity_cache);
@@ -531,28 +541,31 @@ pub async fn subsync_align_subtitles(
         None => Vec::new(),
     };
 
-    match request.scope {
+    let result = match request.scope {
         AutoSyncCandidateScope::SelectedOnly => {
             if selected_only_list.is_empty() {
-                return Ok(AlignSubtitlesResponse::empty(AlignOutcome::Inconclusive));
+                Ok(AlignSubtitlesResponse::empty(AlignOutcome::Inconclusive))
+            } else {
+                let eval = evaluate_pool_blocking(
+                    selected_only_list,
+                    Some(request.selected_track.url.clone()),
+                    primary_refs,
+                    forced_refs,
+                    ref_activity_cache,
+                    aggressive,
+                    cancel.flag(),
+                )
+                .await?;
+                if cancel.is_cancelled() {
+                    Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled))
+                } else {
+                    finalize_pool_response(&request, eval, &request.selected_track.url, reference_kind, &cancel).await
+                }
             }
-            let eval = evaluate_pool_blocking(
-                selected_only_list,
-                Some(request.selected_track.url.clone()),
-                primary_refs,
-                forced_refs,
-                ref_activity_cache,
-                aggressive,
-                cancel.flag(),
-            )
-            .await?;
-            if cancel.is_cancelled() {
-                return Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled));
-            }
-            finalize_pool_response(&request, eval, &request.selected_track.url, reference_kind, &cancel).await
         }
         AutoSyncCandidateScope::SelectedThenSearch => {
             let mut selected_confirmed_no_fit = false;
+            let mut early_return = None;
             if !selected_only_list.is_empty() {
                 let first_eval = evaluate_pool_blocking(
                     selected_only_list,
@@ -565,57 +578,65 @@ pub async fn subsync_align_subtitles(
                 )
                 .await?;
                 if cancel.is_cancelled() {
-                    return Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled));
+                    early_return = Some(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled));
+                } else if first_eval.winner.is_some() {
+                    early_return = Some(
+                        finalize_pool_response(
+                            &request,
+                            first_eval,
+                            &request.selected_track.url,
+                            reference_kind,
+                            &cancel,
+                        )
+                        .await?,
+                    );
+                } else {
+                    selected_confirmed_no_fit = first_eval.confirmed_no_fit;
+                    if request.candidates.is_empty() {
+                        let outcome = if selected_confirmed_no_fit {
+                            AlignOutcome::NoFit
+                        } else {
+                            AlignOutcome::Inconclusive
+                        };
+                        early_return = Some(AlignSubtitlesResponse::empty(outcome));
+                    }
                 }
-                if first_eval.winner.is_some() {
-                    return finalize_pool_response(
-                        &request,
-                        first_eval,
-                        &request.selected_track.url,
-                        reference_kind,
-                        &cancel,
-                    )
-                    .await;
-                }
-                selected_confirmed_no_fit = first_eval.confirmed_no_fit;
-                if request.candidates.is_empty() {
+            }
+            if let Some(resp) = early_return {
+                Ok(resp)
+            } else {
+                // Selected track did not align cleanly (or failed to load) -> search same-language alternatives.
+                let loaded_alts = load_candidates_parallel(&request.candidates, 0, &cancel, false).await;
+                if cancel.is_cancelled() {
+                    Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled))
+                } else if loaded_alts.is_empty() {
                     let outcome = if selected_confirmed_no_fit {
                         AlignOutcome::NoFit
                     } else {
                         AlignOutcome::Inconclusive
                     };
-                    return Ok(AlignSubtitlesResponse::empty(outcome));
+                    Ok(AlignSubtitlesResponse::empty(outcome))
+                } else {
+                    let alt_eval = evaluate_pool_blocking(
+                        loaded_alts,
+                        None,
+                        primary_refs,
+                        forced_refs,
+                        ref_activity_cache,
+                        aggressive,
+                        cancel.flag(),
+                    )
+                    .await?;
+                    if cancel.is_cancelled() {
+                        Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled))
+                    } else {
+                        finalize_pool_response(&request, alt_eval, &request.selected_track.url, reference_kind, &cancel).await
+                    }
                 }
             }
-            // Selected track did not align cleanly (or failed to load) -> search same-language alternatives.
-            let loaded_alts = load_candidates_parallel(&request.candidates, 0, &cancel, false).await;
-            if cancel.is_cancelled() {
-                return Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled));
-            }
-            if loaded_alts.is_empty() {
-                let outcome = if selected_confirmed_no_fit {
-                    AlignOutcome::NoFit
-                } else {
-                    AlignOutcome::Inconclusive
-                };
-                return Ok(AlignSubtitlesResponse::empty(outcome));
-            }
-            let alt_eval = evaluate_pool_blocking(
-                loaded_alts,
-                None,
-                primary_refs,
-                forced_refs,
-                ref_activity_cache,
-                aggressive,
-                cancel.flag(),
-            )
-            .await?;
-            if cancel.is_cancelled() {
-                return Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled));
-            }
-            finalize_pool_response(&request, alt_eval, &request.selected_track.url, reference_kind, &cancel).await
         }
         AutoSyncCandidateScope::StartupSearch => {
+            let mut early_return = None;
             let selected_eval = if !selected_only_list.is_empty() {
                 let ev = evaluate_pool_blocking(
                     selected_only_list.clone(),
@@ -628,9 +649,9 @@ pub async fn subsync_align_subtitles(
                 )
                 .await?;
                 if cancel.is_cancelled() {
-                    return Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled));
-                }
-                if let Some(ref w) = ev.winner {
+                    early_return = Some(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled));
+                    None
+                } else if let Some(ref w) = ev.winner {
                     let fast_accept = is_exceptional_match(&w.reference, &w.timeline)
                         || (!aggressive
                             && (is_strong_checkpoint(&w.reference, &w.timeline, false)
@@ -640,84 +661,117 @@ pub async fn subsync_align_subtitles(
                                     w.loaded.cues.len(),
                                 )));
                     if fast_accept {
-                        return finalize_pool_response(
-                            &request,
-                            ev,
-                            &request.selected_track.url,
-                            reference_kind,
-                            &cancel,
-                        )
-                        .await;
+                        early_return = Some(
+                            finalize_pool_response(
+                                &request,
+                                ev,
+                                &request.selected_track.url,
+                                reference_kind,
+                                &cancel,
+                            )
+                            .await?,
+                        );
+                        None
+                    } else {
+                        Some(ev)
                     }
+                } else {
+                    Some(ev)
                 }
-                Some(ev)
             } else {
                 None
             };
 
-            let loaded_alts = load_candidates_parallel(&request.candidates, 1, &cancel, false).await;
-            if cancel.is_cancelled() {
-                return Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled));
-            }
-            let selected_url_ref = &request.selected_track.url;
-            let filtered_alts: Vec<_> = if selected_only_list.is_empty() {
-                loaded_alts
+            if let Some(resp) = early_return {
+                Ok(resp)
             } else {
-                loaded_alts
-                    .into_iter()
-                    .filter(|(_, c, _)| c.url != *selected_url_ref)
-                    .collect()
-            };
-
-            let alt_eval = if !filtered_alts.is_empty() {
-                let ev = evaluate_pool_blocking(
-                    filtered_alts,
-                    None,
-                    primary_refs,
-                    forced_refs,
-                    ref_activity_cache,
-                    aggressive,
-                    cancel.flag(),
-                )
-                .await?;
+                let loaded_alts = load_candidates_parallel(&request.candidates, 1, &cancel, false).await;
                 if cancel.is_cancelled() {
-                    return Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled));
-                }
-                Some(ev)
-            } else {
-                None
-            };
+                    Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled))
+                } else {
+                    let selected_url_ref = &request.selected_track.url;
+                    let filtered_alts: Vec<_> = if selected_only_list.is_empty() {
+                        loaded_alts
+                    } else {
+                        loaded_alts
+                            .into_iter()
+                            .filter(|(_, c, _)| c.url != *selected_url_ref)
+                            .collect()
+                    };
 
-            let merged_eval = match (selected_eval, alt_eval) {
-                (None, None) => return Ok(AlignSubtitlesResponse::empty(AlignOutcome::Inconclusive)),
-                (Some(sel), None) => sel,
-                (None, Some(alt)) => alt,
-                (Some(sel), Some(alt)) => match (sel.winner, alt.winner) {
-                    (Some(sw), Some(aw)) => {
-                        let pick_selected =
-                            !is_better_match(&aw.reference, &aw.timeline, &sw.reference, &sw.timeline, false);
-                        PoolEvalResult {
-                            winner: Some(if pick_selected { sw } else { aw }),
-                            confirmed_no_fit: false,
+                    let alt_eval = if !filtered_alts.is_empty() {
+                        let ev = evaluate_pool_blocking(
+                            filtered_alts,
+                            None,
+                            primary_refs,
+                            forced_refs,
+                            ref_activity_cache,
+                            aggressive,
+                            cancel.flag(),
+                        )
+                        .await?;
+                        if cancel.is_cancelled() {
+                            return Ok(AlignSubtitlesResponse::empty(AlignOutcome::Cancelled));
+                        }
+                        Some(ev)
+                    } else {
+                        None
+                    };
+
+                    let merged_eval = match (selected_eval, alt_eval) {
+                        (None, None) => None,
+                        (Some(sel), None) => Some(sel),
+                        (None, Some(alt)) => Some(alt),
+                        (Some(sel), Some(alt)) => match (sel.winner, alt.winner) {
+                            (Some(sw), Some(aw)) => {
+                                let pick_selected =
+                                    !is_better_match(&aw.reference, &aw.timeline, &sw.reference, &sw.timeline, false);
+                                Some(PoolEvalResult {
+                                    winner: Some(if pick_selected { sw } else { aw }),
+                                    confirmed_no_fit: false,
+                                })
+                            }
+                            (Some(sw), None) => Some(PoolEvalResult {
+                                winner: Some(sw),
+                                confirmed_no_fit: false,
+                            }),
+                            (None, Some(aw)) => Some(PoolEvalResult {
+                                winner: Some(aw),
+                                confirmed_no_fit: false,
+                            }),
+                            (None, None) => Some(PoolEvalResult {
+                                winner: None,
+                                confirmed_no_fit: sel.confirmed_no_fit && alt.confirmed_no_fit,
+                            }),
+                        },
+                    };
+                    match merged_eval {
+                        None => Ok(AlignSubtitlesResponse::empty(AlignOutcome::Inconclusive)),
+                        Some(eval) => {
+                            finalize_pool_response(&request, eval, &request.selected_track.url, reference_kind, &cancel).await
                         }
                     }
-                    (Some(sw), None) => PoolEvalResult {
-                        winner: Some(sw),
-                        confirmed_no_fit: false,
-                    },
-                    (None, Some(aw)) => PoolEvalResult {
-                        winner: Some(aw),
-                        confirmed_no_fit: false,
-                    },
-                    (None, None) => PoolEvalResult {
-                        winner: None,
-                        confirmed_no_fit: sel.confirmed_no_fit && alt.confirmed_no_fit,
-                    },
-                },
-            };
-            finalize_pool_response(&request, merged_eval, &request.selected_track.url, reference_kind, &cancel).await
+                }
+            }
         }
+    };
+    if let Ok(ref resp) = result {
+        crate::app_log::info(
+            "subsync",
+            format!(
+                "align: outcome={:?} ref_kind={:?} refs={} candidates={} matched={}/{} offset_ms={} scale={:.6}",
+                resp.outcome,
+                resp.reference_kind,
+                ref_count,
+                candidate_count,
+                resp.matched_cue_count,
+                resp.total_cue_count,
+                resp.median_offset_ms,
+                resp.scale,
+            ),
+        );
     }
+    result
 }
 
 #[derive(Clone)]

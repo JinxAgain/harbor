@@ -246,6 +246,7 @@ export function formatAutoSyncSyncedLabel(
     syncedTarget?: "primary" | "secondary" | "both" | null;
     referenceKind?: AutoSyncReferenceKind | null;
     secondaryFailed?: boolean;
+    noFitReason?: "incompatible" | null;
   },
   tr: (key: string, params?: Record<string, string | number>) => string,
 ): string {
@@ -280,6 +281,11 @@ export function formatAutoSyncSyncedLabel(
       : tr("2nd subtitle synced");
   }
   if (state.syncedTarget === "primary" && state.secondaryFailed) {
+    if (state.noFitReason === "incompatible") {
+      return shiftLabel && shiftLabel !== "0s"
+        ? tr("Subtitles synced ({shift}) · 2nd release mismatch", { shift: shiftLabel })
+        : tr("Subtitles synced · 2nd release mismatch");
+    }
     return shiftLabel && shiftLabel !== "0s"
       ? tr("Subtitles synced ({shift}) · 2nd could not sync", { shift: shiftLabel })
       : tr("Subtitles synced · 2nd could not sync");

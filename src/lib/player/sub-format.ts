@@ -18,11 +18,15 @@ export function isAssTrack(track: TrackInfo | null | undefined): boolean {
   return /\.(?:ass|ssa)(?:$|[?#\s])/i.test(source);
 }
 
-/** The second subtitle is drawn from mpv's `secondary-sub-text`, which only ever
- *  carries text. An image track put in that slot decodes to nothing, so it would
- *  read as a silently broken second subtitle. */
-export function canBeSecondarySub(track: TrackInfo | null | undefined): boolean {
-  return !!track && !isImageSubTrack(track);
+/** On HTML5 (or when native bitmap rendering is unavailable), the second subtitle
+ *  relies on text cues only. On mpv, bitmap tracks (DVD/PGS/DVB) can render natively
+ *  via `secondary-sub-visibility`. */
+export function canBeSecondarySub(
+  track: TrackInfo | null | undefined,
+  options?: { allowBitmap?: boolean },
+): boolean {
+  if (!track) return false;
+  return options?.allowBitmap === true || !isImageSubTrack(track);
 }
 
 export type ImageSubKind = "dvd" | "pgs" | "other";
