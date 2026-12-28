@@ -660,6 +660,10 @@ export function parseStoredSettings(raw: string | null): Settings {
           ? parsed.pickerAddonFilter
           : DEFAULT.pickerAddonFilter,
       pickerFacets: sanitizePickerFacets(parsed.pickerFacets),
+      pickerCachedOnly:
+        typeof parsed.pickerCachedOnly === "boolean"
+          ? parsed.pickerCachedOnly
+          : DEFAULT.pickerCachedOnly,
       hotkeys: sanitizeHotkeys(parsed.hotkeys),
       fullscreenMode: "fullscreen",
     };

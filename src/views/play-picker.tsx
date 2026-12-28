@@ -8,6 +8,7 @@ import {
   PackageX,
   RefreshCw,
   X,
+  Zap,
 } from "lucide-react";
 import { useT } from "@/lib/i18n";
 import { resolveAddonLogo } from "@/components/addon-logo";
@@ -24,7 +25,7 @@ import { useTogether } from "@/lib/together/provider";
 import { buildMatchScores, matchBadge, MATCH_CLOSE } from "@/lib/together/source-match";
 import { HostSourceBanner } from "@/components/host-source-banner";
 import { HoverTooltip } from "@/components/hover-tooltip";
-import { StreamModeToggle } from "@/components/stream-mode-toggle";
+import { StreamModeToggle, type StreamMode } from "@/components/stream-mode-toggle";
 import { filterStreamsByMode } from "@/lib/streams/mode";
 import { consumeRecentStubEvent, isStreamDead } from "@/lib/dead-streams";
 import { episodeSpanContains } from "@/lib/episode-span";
@@ -51,7 +52,7 @@ import { BackdropLayer } from "./play-picker/backdrop-layer";
 import { CinematicLoader } from "./play-picker/cinematic-loader";
 import { DebridDownModal } from "./play-picker/debrid-down-modal";
 import { P2pConfirmModal } from "./play-picker/p2p-confirm-modal";
-import { CachedFilterPill, LanguageFilterPill } from "./play-picker/filter-pills";
+import { LanguageFilterPill } from "./play-picker/filter-pills";
 import { PickerEmptyLadder } from "./play-picker/picker-empty-ladder";
 import { NoSourcesConfiguredModal } from "./play-picker/no-sources-modal";
 import {
@@ -303,7 +304,26 @@ export function PlayPicker({
   const [langFilter, setLangFilter] = useState(
     settings.requirePreferredLanguage === true && baseLangs.length > 0,
   );
-  const [cachedOnly, setCachedOnly] = useState(false);
+  const cachedOnly = settings.pickerCachedOnly && settings.streamMode !== "p2p";
+  const handleStreamModeChange = useCallback(
+    (mode: StreamMode) => {
+      if (mode === "p2p" && settings.pickerCachedOnly) {
+        update({ streamMode: mode, pickerCachedOnly: false });
+      } else {
+        update({ streamMode: mode });
+      }
+    },
+    [settings.pickerCachedOnly, update],
+  );
+  const handleToggleCachedOnly = useCallback(() => {
+    if (cachedOnly) {
+      update({ pickerCachedOnly: false });
+    } else if (settings.streamMode === "p2p") {
+      update({ streamMode: "addons", pickerCachedOnly: true });
+    } else {
+      update({ pickerCachedOnly: true });
+    }
+  }, [cachedOnly, settings.streamMode, update]);
 
   const { inviteKey, canInvite, inviteSentRef, hostSourceForMedia, expectHostSource } =
     useRoomInvite({
@@ -364,18 +384,25 @@ export function PlayPicker({
       const langFiltered = all.filter((s) => streamMatchesLangs(s, preferredLangs));
       if (langFiltered.length > 0) all = langFiltered;
     }
-    if (cachedOnly && debrids.length > 0) {
+    let cachedEmpty = false;
+    if (cachedOnly) {
+      const beforeCount = all.length;
       const cached = all.filter(isCached);
-      if (cached.length > 0) all = cached;
+      if (cached.length > 0) {
+        all = cached;
+      } else if (beforeCount > 0) {
+        all = [];
+        cachedEmpty = true;
+      }
     }
     let allRaw = all;
     let fellBack = false;
-    if (activeStreamFilter && !hostMatch) {
+    if (activeStreamFilter && !hostMatch && !cachedEmpty) {
       const matched = all.filter((s) => matchesCustomFilter(s, activeStreamFilter));
       if (matched.length > 0) all = matched;
       else fellBack = true;
     }
-    if (all.length === 0 && candidatePool.length > 0) {
+    if (all.length === 0 && candidatePool.length > 0 && !cachedEmpty) {
       all = candidatePool;
       allRaw = candidatePool;
       fellBack = true;
@@ -394,13 +421,12 @@ export function PlayPicker({
       (s): s is ScoredStream => s != null && all.includes(s),
     );
     const primary = primaryCandidates[0] ?? null;
-    return { primary, byTier, all, allRaw, fellBack };
+    return { primary, byTier, all, allRaw, fellBack, cachedEmpty };
   }, [
     result,
     langFilter,
     preferredLangs,
     cachedOnly,
-    debrids.length,
     isCached,
     hostMatch,
     activeStreamFilter,
@@ -454,10 +480,14 @@ export function PlayPicker({
     return result.picker.all.filter((s) => !streamMatchesLangs(s, preferredLangs)).length;
   }, [result, preferredLangs]);
 
-  const uncachedHiddenCount = useMemo(() => {
-    if (!result || debrids.length === 0) return 0;
-    return result.picker.all.filter((s) => !isCached(s)).length;
-  }, [result, debrids.length, isCached]);
+  const cachedCount = useMemo(() => {
+    if (!result) return 0;
+    const pool =
+      settings.streamMode === "p2p"
+        ? result.picker.all
+        : filterStreamsByMode(result.picker.all, settings.streamMode);
+    return pool.filter(isCached).length;
+  }, [result, settings.streamMode, isCached]);
 
   const populatedTiers = useMemo(
     () => TIER_ORDER.filter((t) => filteredPicker?.byTier[t]),
@@ -1248,7 +1278,8 @@ export function PlayPicker({
             onOpenSettings={() => openSettings("streaming")}
           />
         ) : (
-          !isSeasonDownload && (
+          !isSeasonDownload &&
+          !filteredPicker?.cachedEmpty && (
             <PickerEmptyLadder
               meta={meta}
               result={result}
@@ -1284,11 +1315,56 @@ export function PlayPicker({
         )}
 
         {!isDownload && result && result.picker.all.length > 0 && (
-          <div className="flex justify-end">
-            <StreamModeToggle
-              mode={settings.streamMode}
-              onChange={(mode) => update({ streamMode: mode })}
-            />
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <StreamModeToggle mode={settings.streamMode} onChange={handleStreamModeChange} />
+            <button
+              type="button"
+              onClick={handleToggleCachedOnly}
+              aria-pressed={cachedOnly}
+              title={t("Show cached sources only")}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-semibold transition-colors ${
+                cachedOnly
+                  ? "border-accent bg-accent text-canvas"
+                  : "border-edge-soft bg-surface/70 text-ink-muted hover:border-edge hover:text-ink"
+              }`}
+            >
+              <Zap size={12} fill={cachedOnly ? "currentColor" : "none"} strokeWidth={2.2} />
+              <span>{t("Cached")}</span>
+              {cachedCount > 0 && (
+                <span
+                  className={`text-[11px] tabular-nums ${
+                    cachedOnly ? "text-canvas/80" : "text-ink-subtle"
+                  }`}
+                >
+                  {cachedCount}
+                </span>
+              )}
+            </button>
+          </div>
+        )}
+
+        {!isDownload && filteredPicker?.cachedEmpty && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex flex-col items-center gap-3 rounded-2xl border border-edge-soft/70 bg-elevated/60 px-6 py-10 text-center"
+          >
+            <span className="flex h-11 w-11 items-center justify-center rounded-full bg-canvas/70 text-ink-muted ring-1 ring-edge-soft">
+              <Zap size={18} strokeWidth={2} aria-hidden />
+            </span>
+            <div className="flex max-w-md flex-col gap-1">
+              <h2 className="text-[17px] font-semibold text-ink">{t("No cached sources found")}</h2>
+              <p className="text-[13.5px] leading-relaxed text-ink-muted">
+                {t("Try showing all sources to see uncached debrid or P2P streams.")}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => update({ pickerCachedOnly: false })}
+              className="mt-1 inline-flex h-9 items-center gap-1.5 rounded-full bg-accent px-5 text-[13px] font-semibold text-canvas transition-transform hover:scale-[1.02] active:scale-[0.98] motion-reduce:transition-none motion-reduce:hover:scale-100"
+            >
+              {t("Show all sources")}
+            </button>
           </div>
         )}
 
@@ -1348,13 +1424,6 @@ export function PlayPicker({
                 debrids={debrids}
                 langFilterSlot={
                   <div className="ml-auto flex items-center gap-2">
-                    {uncachedHiddenCount > 0 && (
-                      <CachedFilterPill
-                        on={cachedOnly}
-                        hiddenCount={uncachedHiddenCount}
-                        onToggle={() => setCachedOnly((v) => !v)}
-                      />
-                    )}
                     {preferredLangs.length > 0 && langHiddenCount > 0 && (
                       <LanguageFilterPill
                         languages={preferredLangs}

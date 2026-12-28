@@ -76,6 +76,7 @@ export type Meta = {
     thumbnail?: string;
     /** Episode length in minutes, when the source states one. */
     runtime?: number;
+    rating?: string | number;
     streams?: Array<Record<string, unknown>>;
   }>;
 };

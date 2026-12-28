@@ -532,6 +532,7 @@ export const DEFAULT: Settings = {
   pickerSortDir: "desc",
   pickerAddonFilter: "all",
   pickerFacets: {},
+  pickerCachedOnly: false,
   streamPriority: [],
   fullStreamDescription: true,
   pickerShowFilename: false,

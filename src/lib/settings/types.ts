@@ -650,6 +650,7 @@ export type Settings = {
   pickerSortDir: PickerSortDir;
   pickerAddonFilter: string;
   pickerFacets: Record<string, string>;
+  pickerCachedOnly: boolean;
   streamPriority: StreamPriorityEntry[];
   fullStreamDescription: boolean;
   pickerShowFilename: boolean;

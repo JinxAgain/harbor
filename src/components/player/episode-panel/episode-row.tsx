@@ -1,6 +1,7 @@
-import { useState } from "react";
-import { Check, ChevronDown, Hourglass, RotateCcw } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Check, ChevronDown, Film, Hourglass, RotateCcw } from "lucide-react";
 import { Play } from "@/components/icons/play-filled";
+import { isUpcomingAirDate } from "@/lib/episodes/reconcile-cinemeta";
 import { SPOILER_TEXT_CLASS, SPOILER_THUMB_CLASS, type SpoilerMask } from "@/lib/spoilers";
 import type { PlayEpisode } from "@/lib/view";
 import { parseKitsuId } from "@/lib/providers/kitsu";
@@ -25,6 +26,8 @@ export function EpisodeRow({
   spoiler,
   imdbRating,
   metaId,
+  fallbackStills,
+  showFallbackArt,
 }: {
   episode: PlayEpisode;
   expanded: boolean;
@@ -35,6 +38,8 @@ export function EpisodeRow({
   spoiler?: SpoilerMask;
   imdbRating?: number;
   metaId?: string;
+  fallbackStills?: string[];
+  showFallbackArt?: string;
 }) {
   const t = useT();
   const { settings } = useSettings();
@@ -49,8 +54,27 @@ export function EpisodeRow({
     partSeason != null
       ? `S${partSeason} · E${String(episode.episode).padStart(2, "0")}`
       : `S${episode.imdbSeason ?? episode.season} · E${String(episode.imdbEpisode ?? episode.episode).padStart(2, "0")}`;
-  const hasStill = !!episode.still;
-  const [imgFailed, setImgFailed] = useState(false);
+  const upcoming = isUpcomingAirDate(episode.airDate);
+  const stills = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const u of [
+      episode.still,
+      ...(fallbackStills ?? []),
+      upcoming ? undefined : showFallbackArt,
+    ]) {
+      if (!u || seen.has(u)) continue;
+      seen.add(u);
+      out.push(u);
+    }
+    return out;
+  }, [episode.still, fallbackStills, upcoming, showFallbackArt]);
+  const stillsKey = stills.join("|");
+  const [imgIdx, setImgIdx] = useState(0);
+  useEffect(() => {
+    setImgIdx(0);
+  }, [stillsKey]);
+  const activeStill = stills[imgIdx];
   return (
     <div
       className={`group overflow-hidden rounded-2xl bg-elevated/60 ring-1 ${
@@ -59,23 +83,27 @@ export function EpisodeRow({
     >
       <div className="flex gap-4 p-3">
         <div className="relative aspect-video h-[88px] shrink-0 overflow-hidden rounded-xl bg-canvas/60 ring-1 ring-edge-soft/60">
-          {hasStill && !imgFailed && (
+          {activeStill && (
             <div
               className={`h-full w-full overflow-hidden ${spoiler?.thumb ? SPOILER_THUMB_CLASS : ""}`}
             >
               <img
-                src={episode.still}
+                src={activeStill}
                 alt=""
                 loading="lazy"
                 decoding="async"
-                onError={() => setImgFailed(true)}
+                onError={() => setImgIdx((i) => i + 1)}
                 className="h-full w-full object-cover"
               />
             </div>
           )}
-          {(!hasStill || imgFailed) && (
+          {!activeStill && (
             <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-elevated/50 to-canvas/70">
-              <Hourglass size={18} strokeWidth={1.8} className="text-ink-subtle/45" />
+              {upcoming ? (
+                <Hourglass size={18} strokeWidth={1.8} className="text-ink-subtle/45" />
+              ) : (
+                <Film size={18} strokeWidth={1.8} className="text-ink-subtle/45" />
+              )}
             </div>
           )}
           <div className="absolute inset-0 bg-gradient-to-t from-black/45 to-transparent" />
@@ -83,7 +111,7 @@ export function EpisodeRow({
             {epLabel}
           </span>
           {settings.showEpisodeRating && ratingVal != null && (
-            <span className="absolute bottom-1.5 end-1.5 flex items-center gap-1 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+            <span className="pointer-events-none absolute bottom-1.5 end-1.5 z-[5] flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-0.5 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] backdrop-blur-sm">
               <EpisodeRatingBadge value={ratingVal} isImdb={imdbVal != null} />
             </span>
           )}

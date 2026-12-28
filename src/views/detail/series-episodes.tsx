@@ -15,6 +15,10 @@ import {
 import { useHiddenEpisodes } from "@/lib/hidden-episodes";
 import { useLocalAwareSeriesPlay } from "@/lib/local-library/use-series-play";
 import type { Meta } from "@/lib/cinemeta";
+import {
+  reconcileSeasonCounts,
+  reconcileSeasonEpisodesWithCinemeta,
+} from "@/lib/episodes/reconcile-cinemeta";
 import { getEpisodeProgress, resumeDefaultSeason } from "@/lib/episode-progress";
 import { scrollToDataEp } from "@/lib/episode-scroll";
 import { tmdbSeasonEpisodes, type Episode, type Season } from "@/lib/providers/tmdb";
@@ -174,12 +178,21 @@ export function SeriesEpisodes({
     setActive(def);
   }, [meta.id, seasons, combinedWatched, resumeSeason]);
 
+  const reconciledSeasons = useMemo(
+    () => reconcileSeasonCounts(seasons, cinemetaVideos),
+    [seasons, cinemetaVideos],
+  );
+  const reconciledEpisodes = useMemo(
+    () => reconcileSeasonEpisodesWithCinemeta(episodes, cinemetaVideos, active),
+    [episodes, cinemetaVideos, active],
+  );
+
   const {
     episodes: enrichedBase,
     imdbRatings,
     preferredVideos,
   } = useEpisodeEnrich({
-    episodes,
+    episodes: reconciledEpisodes,
     active,
     imdbId,
     tvdbKey: settings.tvdbKey,
@@ -248,7 +261,7 @@ export function SeriesEpisodes({
     arc,
     ordering,
     orderSeasonEff,
-    seasons,
+    seasons: reconciledSeasons,
     active,
     lastEpisodeAir,
     metaId: meta.id,
@@ -356,7 +369,7 @@ export function SeriesEpisodes({
   );
   const orderedLoading = arcActive && arc.loading;
 
-  const activeSeason = seasons.find((s) => s.seasonNumber === active);
+  const activeSeason = reconciledSeasons.find((s) => s.seasonNumber === active);
 
   useEffect(() => {
     if (scrolledRef.current) return;
@@ -455,7 +468,7 @@ export function SeriesEpisodes({
         </h3>
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 xl:gap-2.5">
           <EpisodeDownloadsMenu meta={meta} episodes={downloadEpisodes} />
-          <RandomEpisodeButton meta={meta} seasons={seasons} />
+          <RandomEpisodeButton meta={meta} seasons={reconciledSeasons} />
           <EpisodeLayoutToggle
             value={settings.episodeLayout}
             onChange={(v) => update({ episodeLayout: v })}

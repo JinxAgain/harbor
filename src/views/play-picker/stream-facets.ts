@@ -1,5 +1,5 @@
 import type { ScoredStream } from "@/lib/streams/types";
-import { isP2pStream } from "@/lib/streams/cached";
+import { isCached as coreIsCached, isP2pStream } from "@/lib/streams/cached";
 import { qualityTier, sourceGroup } from "./quality-filter";
 
 export type FacetDim = {
@@ -33,8 +33,8 @@ function audioBucket(s: ScoredStream): string | null {
   }
 }
 
-function isCached(s: ScoredStream): boolean {
-  return Object.values(s.cached ?? {}).some(Boolean);
+function isStreamCached(s: ScoredStream): boolean {
+  return coreIsCached(s, []);
 }
 
 export const FACET_DIMS: FacetDim[] = [
@@ -71,7 +71,7 @@ export const FACET_DIMS: FacetDim[] = [
   {
     key: "cached",
     label: "Availability",
-    valueOf: (s) => (isP2pStream(s) ? "P2P" : isCached(s) ? "Cached" : "Debrid"),
+    valueOf: (s) => (isP2pStream(s) ? "P2P" : isStreamCached(s) ? "Cached" : "Debrid"),
     order: ["Cached", "Debrid", "P2P"],
   },
 ];
@@ -87,7 +87,9 @@ export function facetOptions(streams: ScoredStream[], dim: FacetDim): FacetOptio
     if (v == null) continue;
     counts.set(v, (counts.get(v) ?? 0) + 1);
   }
-  return dim.order.filter((k) => counts.has(k)).map((k) => ({ key: k, count: counts.get(k) as number }));
+  return dim.order
+    .filter((k) => counts.has(k))
+    .map((k) => ({ key: k, count: counts.get(k) as number }));
 }
 
 export function matchesFacets(s: ScoredStream, active: FacetState, except?: string): boolean {

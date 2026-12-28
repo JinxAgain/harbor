@@ -10,6 +10,7 @@ import {
   tmdbEpisodeNames,
   tmdbSeasonEpisodes,
 } from "./providers/tmdb";
+import { parseCinemetaRating } from "./episodes/reconcile-cinemeta";
 import { tmdbLanguageIso } from "./providers/tmdb/tmdb-client";
 import { tmdbStillUrl } from "./providers/tmdb/tmdb-image-rungs";
 import { pickLocalizedText } from "./localized-text";
@@ -433,6 +434,7 @@ async function loadCinemetaEpisodes(id: string, tmdbKey?: string): Promise<PlayE
     description?: string;
     released?: string;
     firstAired?: string;
+    rating?: string | number;
   }>;
   const eps: PlayEpisode[] = [];
   for (const v of raw) {
@@ -441,6 +443,7 @@ async function loadCinemetaEpisodes(id: string, tmdbKey?: string): Promise<PlayE
       typeof v.episode === "number" ? v.episode : typeof v.number === "number" ? v.number : null;
     if (season == null || episode == null) continue;
     if (season < 1) continue;
+    const rating = parseCinemetaRating(v.rating);
     eps.push({
       season,
       episode,
@@ -448,6 +451,7 @@ async function loadCinemetaEpisodes(id: string, tmdbKey?: string): Promise<PlayE
       still: v.thumbnail,
       overview: v.overview || v.description,
       airDate: v.released || v.firstAired,
+      ...(rating != null ? { rating } : {}),
     });
   }
   eps.sort((a, b) => a.season - b.season || a.episode - b.episode);

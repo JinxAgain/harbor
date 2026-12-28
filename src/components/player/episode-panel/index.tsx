@@ -83,11 +83,8 @@ export function EpisodePanel({
   const { openPicker, replacePlayerSrc } = usePlayerNavigation();
   const queue = useQueue();
   const debrids = useDebridClients();
-  const { seasons, season, setSeason, episodes, loading, imdbRatings } = useSeasonBrowser(
-    meta,
-    currentEpisode,
-    open,
-  );
+  const { seasons, season, setSeason, episodes, loading, imdbRatings, fallbackStillsByKey } =
+    useSeasonBrowser(meta, currentEpisode, open);
   const nextSeason = seasons.find((n) => n > season);
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -402,6 +399,10 @@ export function EpisodePanel({
                       <div className="flex flex-col gap-3">
                         {episodes.map((ep) => {
                           const key = `${ep.season}:${ep.episode}`;
+                          const epImdbRating =
+                            imdbRatings.get(
+                              `${ep.imdbSeason ?? ep.season}:${ep.imdbEpisode ?? ep.episode}`,
+                            ) ?? imdbRatings.get(key);
                           const isCurrent = !!currentEpisode && sameEpisode(ep, currentEpisode);
                           const isNextUp = !!nextEp && sameEpisode(ep, nextEp);
                           return (
@@ -409,7 +410,9 @@ export function EpisodePanel({
                               key={key}
                               episode={ep}
                               metaId={meta.id}
-                              imdbRating={imdbRatings.get(`${ep.season}:${ep.episode}`)}
+                              imdbRating={epImdbRating}
+                              fallbackStills={fallbackStillsByKey.get(key)}
+                              showFallbackArt={meta.background || meta.poster}
                               expanded={expandedEp === key}
                               onToggle={() => setExpandedEp((cur) => (cur === key ? null : key))}
                               onPlay={() => {

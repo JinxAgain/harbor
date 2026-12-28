@@ -46,3 +46,21 @@ test("source-mode controls describe transport instead of calling every source an
   assert.match(switcher, /t\("Direct\/debrid"\)/);
   assert.match(bigPicture, /t\("Direct\/debrid only"\)/);
 });
+
+test("cached filter toggle sits beside source mode before either layout branch", () => {
+  const picker = readFileSync(at("src/views/play-picker.tsx"), "utf8");
+  const layoutBranchAt = picker.indexOf('(settings.pickerLayout === "stremio"');
+  const cachedBtnAt = picker.indexOf("onClick={handleToggleCachedOnly}");
+
+  assert.ok(cachedBtnAt >= 0, "shared cached toggle button is missing");
+  assert.ok(layoutBranchAt >= 0, "picker layout branch is missing");
+  assert.ok(cachedBtnAt < layoutBranchAt, "cached toggle must render before either layout branch");
+  assert.match(picker, /settings\.pickerCachedOnly/);
+  assert.doesNotMatch(picker, /<CachedFilterPill/);
+});
+
+test("stream facets classify cached streams using shared cached logic", () => {
+  const facets = readFileSync(at("src/views/play-picker/stream-facets.ts"), "utf8");
+  assert.match(facets, /isCached as coreIsCached/);
+  assert.match(facets, /coreIsCached\(s,\s*\[\]\)/);
+});

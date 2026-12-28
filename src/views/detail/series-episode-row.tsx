@@ -51,13 +51,14 @@ export function EpisodeRow({
   const candidates = useMemo(() => {
     const seen = new Set<string>();
     const out: string[] = [];
-    for (const u of [tmdbStill, cinemetaThumbnail]) {
+    const fallbackArt = isUpcomingEpisode(ep) ? undefined : meta.background || meta.poster;
+    for (const u of [tmdbStill, cinemetaThumbnail, fallbackArt]) {
       if (!u || seen.has(u)) continue;
       seen.add(u);
       out.push(u);
     }
     return out;
-  }, [tmdbStill, cinemetaThumbnail]);
+  }, [tmdbStill, cinemetaThumbnail, ep, meta.background, meta.poster]);
   const [imgIdx, setImgIdx] = useState(0);
   useEffect(() => {
     setImgIdx(0);
@@ -65,7 +66,9 @@ export function EpisodeRow({
   const still = candidates[imgIdx];
   const watchedAgo = progress.startedAt > 0 ? formatRelativeWatched(progress.startedAt) : "";
   const resolvedImdbId = useMemo(() => {
-    const v = cinemetaVideos?.find((x) => x.season === ep.seasonNumber && x.episode === ep.episodeNumber);
+    const v = cinemetaVideos?.find(
+      (x) => x.season === ep.seasonNumber && (x.episode ?? x.number) === ep.episodeNumber,
+    );
     return v?.id ?? undefined;
   }, [cinemetaVideos, ep.seasonNumber, ep.episodeNumber]);
   const playEpisode = {
@@ -92,7 +95,10 @@ export function EpisodeRow({
           playEpisodeLocalAware({
             meta,
             episode: playEpisode,
-            opts: { autoPlay: settings.instantPlay || settings.seasonSourceLock, resume: !progress.watched && progress.ratio > 0.01 },
+            opts: {
+              autoPlay: settings.instantPlay || settings.seasonSourceLock,
+              resume: !progress.watched && progress.ratio > 0.01,
+            },
             imdbId: seriesImdbId,
             videos: cinemetaVideos,
           })
