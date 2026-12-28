@@ -194,31 +194,28 @@ async function settle() {
   for (let i = 0; i < 8; i++) await Promise.resolve();
 }
 
-test("1. manual source failure probes stream and enters archive_restoring countdown with redirected host", async () => {
+test("1. manual source failure fast-path probes stream and enters archive_restoring countdown without blind reload", async () => {
   const h = probeHarness();
-  // First decode error reloads same URL; second triggers triggerAutoRetry -> reportSourceError.
+  // First decode error triggers fast-path probe before blind sameUrlRetried reload.
   h.fail();
-  assert.equal(h.bridge.loads.length, 1);
-  h.cycle();
-  let res = h.render();
-  assert.equal(res.sourceError?.status, 0);
-  assert.equal(res.sourceError?.probing, true);
+  assert.equal(h.bridge.loads.length, 0);
   assert.equal(h.streamProbes.length, 1);
   assert.equal(h.streamProbes[0].args[0], "http://127.0.0.1:7000/play/abc123");
 
   h.streamProbes[0].job.resolve({
-    status: 206,
+    status: 503,
     host: "dl-a10b-0862.mypikpak.net",
     viaHost: "127.0.0.1:7000",
     reason: "archive_restoring",
-    retryAfterSec: null,
+    retryAfterSec: 15,
     detail: "Archive · Restoring",
   });
   await settle();
-  res = h.render();
+  const res = h.render();
 
+  assert.equal(h.bridge.loads.length, 0, "must skip wasted same-URL reload for archive_restoring");
   assert.equal(res.sourceError?.reason, "archive_restoring");
-  assert.equal(res.sourceError?.status, 206);
+  assert.equal(res.sourceError?.status, 503);
   assert.equal(res.sourceError?.host, "dl-a10b-0862.mypikpak.net");
   assert.equal(res.sourceError?.viaHost, "127.0.0.1:7000");
   assert.equal(res.sourceError?.probing, false);
@@ -226,10 +223,51 @@ test("1. manual source failure probes stream and enters archive_restoring countd
   assert.equal(res.sourceError?.autoRetryAttempt, 0);
 });
 
+test("1b. non-archive fast-path probe falls through to same-URL reload", async () => {
+  const h = probeHarness();
+  h.fail();
+  assert.equal(h.bridge.loads.length, 0);
+  assert.equal(h.streamProbes.length, 1);
+
+  h.streamProbes[0].job.resolve({
+    status: 206,
+    host: "cdn.example.com",
+    viaHost: "127.0.0.1:7000",
+    reason: "truncated",
+    retryAfterSec: null,
+    detail: null,
+  });
+  await settle();
+  h.render();
+
+  assert.equal(h.bridge.loads.length, 1, "non-archive failure must still retry same URL once");
+});
+
+test("1c. archive_needs_activation surfaces immediately with no auto-retry countdown", async () => {
+  const h = probeHarness();
+  h.fail();
+  assert.equal(h.streamProbes.length, 1);
+
+  h.streamProbes[0].job.resolve({
+    status: 503,
+    host: "dl-a10b-0862.mypikpak.net",
+    viaHost: "127.0.0.1:7000",
+    reason: "archive_needs_activation",
+    retryAfterSec: null,
+    detail: "Add a secondary PikPak mount in OpenList.",
+  });
+  await settle();
+  const res = h.render();
+
+  assert.equal(h.bridge.loads.length, 0);
+  assert.equal(res.sourceError?.reason, "archive_needs_activation");
+  assert.equal(res.sourceError?.autoRetryInSec, null);
+  assert.equal(res.sourceError?.detail, "Add a secondary PikPak mount in OpenList.");
+});
+
 test("2. archive_restoring countdown polls in background and auto-reloads when file becomes ready", async () => {
   const h = probeHarness();
   h.fail();
-  h.cycle();
   h.streamProbes[0].job.resolve({
     status: 206,
     host: "dl-a10b-0862.mypikpak.net",
@@ -262,14 +300,13 @@ test("2. archive_restoring countdown polls in background and auto-reloads when f
   res = h.render();
 
   assert.equal(res.sourceError, null);
-  assert.equal(h.bridge.loads.length, 2);
-  assert.equal(h.bridge.loads[1].url, "http://127.0.0.1:7000/play/abc123");
+  assert.equal(h.bridge.loads.length, 1);
+  assert.equal(h.bridge.loads[0].url, "http://127.0.0.1:7000/play/abc123");
 });
 
-test("3. archive_restoring stops auto-polling after ARCHIVE_MAX_AUTO_RETRIES attempts", async () => {
+test("3. archive_restoring stops auto-polling after ARCHIVE_MAX_AUTO_RETRIES (20) attempts", async () => {
   const h = probeHarness();
   h.fail();
-  h.cycle();
   h.streamProbes[0].job.resolve({
     status: 206,
     host: "dl-a10b-0862.mypikpak.net",
@@ -281,7 +318,7 @@ test("3. archive_restoring stops auto-polling after ARCHIVE_MAX_AUTO_RETRIES att
   await settle();
   let res = h.render();
 
-  for (let attempt = 1; attempt <= 12; attempt++) {
+  for (let attempt = 1; attempt <= 20; attempt++) {
     for (let sec = res.sourceError.autoRetryInSec; sec > 0; sec--) {
       h.firePendingTimers(1000);
       res = h.render();
@@ -301,20 +338,22 @@ test("3. archive_restoring stops auto-polling after ARCHIVE_MAX_AUTO_RETRIES att
   }
 
   assert.equal(res.sourceError?.autoRetryInSec, null);
-  assert.equal(h.streamProbes.length, 13);
+  assert.equal(h.streamProbes.length, 21);
 });
 
 test("4. switching url or clearing sourceError discards in-flight probe results", async () => {
   const h = probeHarness();
   h.fail();
+  h.streamProbes[0].job.resolve(null);
+  await settle();
   h.cycle();
-  assert.equal(h.streamProbes.length, 1);
+  assert.equal(h.streamProbes.length, 2);
 
   h.render().clearSourceError();
   let res = h.render();
   assert.equal(res.sourceError, null);
 
-  h.streamProbes[0].job.resolve({
+  h.streamProbes[1].job.resolve({
     status: 206,
     host: "dl-a10b-0862.mypikpak.net",
     viaHost: "127.0.0.1:7000",
@@ -326,12 +365,12 @@ test("4. switching url or clearing sourceError discards in-flight probe results"
   res = h.render();
   assert.equal(res.sourceError, null, "cleared error must stay cleared after stale probe");
 
-  // Also test switching source while probe is in flight.
-  h.fail();
-  h.cycle();
-  assert.equal(h.streamProbes.length, 2);
-  h.next("http://127.0.0.1:7000/play/new_hash");
-  h.streamProbes[1].job.resolve({
+  // Also test switching source while fast-path probe is in flight.
+  const h2 = probeHarness();
+  h2.fail();
+  assert.equal(h2.streamProbes.length, 1);
+  h2.next("http://127.0.0.1:7000/play/new_hash");
+  h2.streamProbes[0].job.resolve({
     status: 504,
     host: "127.0.0.1:7000",
     viaHost: null,
@@ -340,17 +379,19 @@ test("4. switching url or clearing sourceError discards in-flight probe results"
     detail: "Timed out",
   });
   await settle();
-  res = h.render();
+  res = h2.render();
   assert.equal(res.sourceError, null, "stale probe from old URL must be ignored");
 });
 
 test("5. initial failure probe returning ready updates status/host without looping", async () => {
   const h = probeHarness();
   h.fail();
+  h.streamProbes[0].job.resolve(null);
+  await settle();
   h.cycle();
   const loadsBefore = h.bridge.loads.length;
 
-  h.streamProbes[0].job.resolve({
+  h.streamProbes[1].job.resolve({
     status: 206,
     host: "cdn.example.com",
     viaHost: "127.0.0.1:7000",
@@ -371,9 +412,11 @@ test("5. initial failure probe returning ready updates status/host without loopi
 test("6. http_error probe surfaces real status, host, and sanitized detail", async () => {
   const h = probeHarness();
   h.fail();
+  h.streamProbes[0].job.resolve(null);
+  await settle();
   h.cycle();
 
-  h.streamProbes[0].job.resolve({
+  h.streamProbes[1].job.resolve({
     status: 504,
     host: "127.0.0.1:7000",
     viaHost: null,

@@ -83,6 +83,23 @@ fn is_restore_ongoing(headers: &reqwest::header::HeaderMap) -> bool {
     })
 }
 
+fn is_xos_freeze(headers: &reqwest::header::HeaderMap) -> bool {
+    header_str(headers, "x-xos-err-desc").is_some_and(|val| val.trim() == "5")
+}
+
+fn archive_host_override(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let val = header_str(headers, "x-archive-host")?.trim();
+    if val.is_empty() || val.contains("://") || val.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(val.to_string())
+}
+
+fn is_activation_unconfigured(headers: &reqwest::header::HeaderMap) -> bool {
+    header_str(headers, "x-archive-activation")
+        .is_some_and(|val| val.trim().eq_ignore_ascii_case("unconfigured"))
+}
+
 fn is_archive_storage_class(headers: &reqwest::header::HeaderMap) -> bool {
     const STORAGE_HEADERS: &[&str] = &[
         "x-oss-storage-class",
@@ -185,13 +202,14 @@ pub(crate) async fn probe_with_client(
     let initial_host = format_host(&parsed);
     let mut builder = client.get(url);
     let mut has_user_agent = false;
+    let mut has_cache_control = false;
 
     if let Some(caller_headers) = headers {
         for (name, value) in caller_headers {
             let lower = name.to_ascii_lowercase();
             if matches!(
                 lower.as_str(),
-                "range" | "accept-encoding" | "host" | "content-length"
+                "range" | "accept-encoding" | "host" | "content-length" | "x-harbor-archive-probe"
             ) {
                 continue;
             }
@@ -204,6 +222,9 @@ pub(crate) async fn probe_with_client(
             if lower == "user-agent" {
                 has_user_agent = true;
             }
+            if lower == "cache-control" {
+                has_cache_control = true;
+            }
             builder = builder.header(header_name, header_value);
         }
     }
@@ -211,7 +232,11 @@ pub(crate) async fn probe_with_client(
     if !has_user_agent {
         builder = builder.header(reqwest::header::USER_AGENT, PLAYER_USER_AGENT);
     }
+    if !has_cache_control {
+        builder = builder.header(reqwest::header::CACHE_CONTROL, "no-cache");
+    }
     builder = builder
+        .header("X-Harbor-Archive-Probe", "1")
         .header(reqwest::header::RANGE, "bytes=0-1023")
         .header(reqwest::header::ACCEPT_ENCODING, "identity");
 
@@ -227,21 +252,53 @@ pub(crate) async fn probe_with_client(
     let status = response.status().as_u16();
     let final_host = format_host(response.url());
     let via_host = if !initial_host.is_empty() && final_host != initial_host {
-        Some(initial_host)
+        Some(initial_host.clone())
     } else {
         None
     };
 
     let resp_headers = response.headers().clone();
+    let (resolved_host, resolved_via_host) = match archive_host_override(&resp_headers) {
+        Some(override_host) => {
+            let via = if !initial_host.is_empty() && override_host != initial_host {
+                Some(initial_host.clone())
+            } else {
+                via_host.clone()
+            };
+            (override_host, via)
+        }
+        None => (final_host.clone(), via_host.clone()),
+    };
     let retry_after_sec = parse_retry_after(&resp_headers);
     let restore_ongoing = is_restore_ongoing(&resp_headers);
+    let xos_freeze = is_xos_freeze(&resp_headers);
+    let activation_unconfigured = is_activation_unconfigured(&resp_headers);
     let archive_storage_class = is_archive_storage_class(&resp_headers);
 
-    if restore_ongoing {
+    if activation_unconfigured {
+        let body = read_error_body(&mut response).await;
+        let is_plain_text = header_str(&resp_headers, "content-type")
+            .is_some_and(|ct| ct.trim().to_ascii_lowercase().starts_with("text/plain"));
+        let detail = if is_plain_text {
+            sanitize_detail(&body)
+        } else {
+            None
+        };
         return StreamProbeResult {
             status,
-            host: final_host,
-            via_host,
+            host: resolved_host,
+            via_host: resolved_via_host,
+            reason: "archive_needs_activation".to_string(),
+            retry_after_sec: None,
+            detail,
+        };
+    }
+
+    if restore_ongoing || xos_freeze {
+        return StreamProbeResult {
+            status,
+            host: resolved_host,
+            via_host: resolved_via_host,
             reason: "archive_restoring".to_string(),
             retry_after_sec,
             detail: Some("Archive · Restoring".to_string()),
@@ -533,5 +590,99 @@ mod tests {
         assert_eq!(res.reason, "no_response");
         assert_eq!(res.status, 0);
         assert_eq!(res.host, addr.to_string());
+    }
+
+    #[tokio::test]
+    async fn detects_archive_restoring_from_xos_freeze_header_5() {
+        let server = serve(Router::new().route(
+            "/file",
+            get(|| async {
+                axum::http::Response::builder()
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header("x-oss-storage-class", "Archive")
+                    .header("x-xos-err-desc", "5")
+                    .body(axum::body::Body::empty())
+                    .unwrap()
+            }),
+        ))
+        .await;
+
+        let res = probe_with_client(&test_client(), &format!("{}/file", server.url), None).await;
+        assert_eq!(res.reason, "archive_restoring");
+        assert_eq!(res.status, 206);
+        assert_eq!(res.detail.as_deref(), Some("Archive · Restoring"));
+    }
+
+    #[tokio::test]
+    async fn detects_stremlist_503_archive_restore_with_host_override_and_probe_headers() {
+        let server = serve(Router::new().route(
+            "/play",
+            get(|headers: axum::http::HeaderMap| async move {
+                assert_eq!(
+                    headers
+                        .get("x-harbor-archive-probe")
+                        .and_then(|v| v.to_str().ok()),
+                    Some("1")
+                );
+                assert_eq!(
+                    headers.get("cache-control").and_then(|v| v.to_str().ok()),
+                    Some("no-cache")
+                );
+                axum::http::Response::builder()
+                    .status(StatusCode::SERVICE_UNAVAILABLE)
+                    .header("content-type", "text/plain; charset=utf-8")
+                    .header("x-oss-storage-class", "Archive")
+                    .header("x-oss-restore", "ongoing-request=\"true\"")
+                    .header("x-xos-err-desc", "5")
+                    .header("x-archive-host", "dl-a10b-0861.mypikpak.net")
+                    .header("retry-after", "15")
+                    .body(axum::body::Body::from(
+                        "Cloud file is archived and is now being reactivated.",
+                    ))
+                    .unwrap()
+            }),
+        ))
+        .await;
+
+        let res = probe_with_client(&test_client(), &format!("{}/play", server.url), None).await;
+        assert_eq!(res.reason, "archive_restoring");
+        assert_eq!(res.status, 503);
+        assert_eq!(res.host, "dl-a10b-0861.mypikpak.net");
+        assert_eq!(
+            res.via_host.as_deref(),
+            Some(server.url.trim_start_matches("http://"))
+        );
+        assert_eq!(res.retry_after_sec, Some(15));
+    }
+
+    #[tokio::test]
+    async fn detects_archive_needs_activation_when_unconfigured() {
+        let server = serve(Router::new().route(
+            "/play",
+            get(|| async {
+                axum::http::Response::builder()
+                    .status(StatusCode::SERVICE_UNAVAILABLE)
+                    .header("content-type", "text/plain; charset=utf-8")
+                    .header("x-oss-storage-class", "Archive")
+                    .header("x-xos-err-desc", "5")
+                    .header("x-archive-host", "dl-a10b-0861.mypikpak.net")
+                    .header("x-archive-activation", "unconfigured")
+                    .body(axum::body::Body::from(
+                        "Add a secondary PikPak mount with Disable media link enabled.",
+                    ))
+                    .unwrap()
+            }),
+        ))
+        .await;
+
+        let res = probe_with_client(&test_client(), &format!("{}/play", server.url), None).await;
+        assert_eq!(res.reason, "archive_needs_activation");
+        assert_eq!(res.status, 503);
+        assert_eq!(res.host, "dl-a10b-0861.mypikpak.net");
+        assert_eq!(res.retry_after_sec, None);
+        assert_eq!(
+            res.detail.as_deref(),
+            Some("Add a secondary PikPak mount with Disable media link enabled.")
+        );
     }
 }

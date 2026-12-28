@@ -34,6 +34,13 @@ function describe(error: SourceError): { title: string; detail: string; tone: Er
         "This file hasn't been accessed for a while and the cloud drive is restoring it from archive storage. This usually takes 1–3 minutes.",
       tone: "archive",
     };
+  if (error.reason === "archive_needs_activation")
+    return {
+      title: "Cloud file needs activation",
+      detail:
+        "This file is archived in cloud storage and could not be reactivated automatically. Configure the auxiliary activation mount or open the file once in your cloud drive app, then retry.",
+      tone: "archive",
+    };
   if (error.probing && status === 0)
     return {
       title: "Checking source…",
@@ -91,7 +98,9 @@ export function SourceErrorCard({
   const statusName = STATUS_TEXT[error.status];
 
   let codeLabel: string;
-  if (isArchive) {
+  if (error.reason === "archive_needs_activation") {
+    codeLabel = t("Archive · Inactive");
+  } else if (isArchive) {
     codeLabel = t("Archive · Restoring");
   } else if (isChecking) {
     codeLabel = t("Checking…");
@@ -168,7 +177,7 @@ export function SourceErrorCard({
                 {hostLine}
               </div>
             )}
-            {error.detail && !isArchive && (
+            {error.detail && (!isArchive || error.reason === "archive_needs_activation") && (
               <div className="line-clamp-2 text-start text-[11.5px] leading-snug text-ink-muted">
                 {error.detail}
               </div>

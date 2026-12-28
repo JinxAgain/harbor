@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 export type StreamProbeReason =
   | "ready"
   | "archive_restoring"
+  | "archive_needs_activation"
   | "http_error"
   | "truncated"
   | "no_response";

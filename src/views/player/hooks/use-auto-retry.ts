@@ -27,7 +27,12 @@ import { GENUINE_FAILURE_WINDOW_MS, type EngineStats } from "@/lib/torrent/engin
 
 type OpenPicker = ReturnType<typeof useView>["openPicker"];
 
-export type SourceErrorReason = "archive_restoring" | "http_error" | "truncated" | "no_response";
+export type SourceErrorReason =
+  | "archive_restoring"
+  | "archive_needs_activation"
+  | "http_error"
+  | "truncated"
+  | "no_response";
 
 export type SourceError = {
   status: number;
@@ -43,7 +48,7 @@ export type SourceError = {
 };
 
 const ARCHIVE_POLL_INTERVAL_SEC = 15;
-const ARCHIVE_MAX_AUTO_RETRIES = 12;
+const ARCHIVE_MAX_AUTO_RETRIES = 20;
 const TRUNCATED_MAX_RELOADS = 3;
 const TRUNCATED_WINDOW_MS = 60_000;
 const TRUNCATED_HEALTHY_RESET_MS = 30_000;
@@ -238,6 +243,19 @@ export function useAutoRetry(params: {
                 probing: false,
                 autoRetryInSec: prev.exhausted ? null : clampRetryAfterSec(result.retryAfterSec),
                 autoRetryAttempt: 0,
+              };
+            }
+            if (result.reason === "archive_needs_activation") {
+              return {
+                status: result.status,
+                host: result.host || prev.host,
+                viaHost: result.viaHost || undefined,
+                reason: "archive_needs_activation",
+                detail: result.detail || undefined,
+                exhausted: prev.exhausted,
+                midPlayback: prev.midPlayback,
+                probing: false,
+                autoRetryInSec: null,
               };
             }
             if (result.reason === "ready") {
@@ -486,23 +504,91 @@ export function useAutoRetry(params: {
       if (b) {
         const startAtSec = recoveryStartAtSec();
         const preserveSubs = firstFrameRenderedRef.current || selfFrameReadyRef.current;
-        if (preserveSubs || startAtSec != null) {
-          midPlaybackReloadingRef.current = true;
-        }
         const hadExternalSubs =
           hadExternalSubsEverRef.current ||
           (snapRef.current.subtitleTracks ?? []).some((t) => t.external === true);
-        if (preserveSubs) onSameUrlReload?.(hadExternalSubs);
-        console.warn(`[player] error "${snap.errorCode}" before playback — reloading same URL`);
-        void b.load({
-          url: src.url,
-          subtitles: src.subtitles,
-          notWebReady: src.notWebReady,
-          startAtSec,
-          isLive,
-          headers: src.headers,
-          preserveSubtitles: preserveSubs,
-        });
+        const reloadSameUrl = () => {
+          if (preserveSubs || startAtSec != null) {
+            midPlaybackReloadingRef.current = true;
+          }
+          if (preserveSubs) onSameUrlReload?.(hadExternalSubs);
+          console.warn(`[player] error "${snap.errorCode}" before playback — reloading same URL`);
+          void b.load({
+            url: src.url,
+            subtitles: src.subtitles,
+            notWebReady: src.notWebReady,
+            startAtSec,
+            isLive,
+            headers: src.headers,
+            preserveSubtitles: preserveSubs,
+          });
+        };
+
+        // Fast-path probe before blind reload so archived cloud files surface immediately.
+        if (
+          !preserveSubs &&
+          !isLocal &&
+          !isLive &&
+          !isP2pEngine &&
+          /^https?:\/\//i.test(src.url) &&
+          typeof probeStreamStatus === "function"
+        ) {
+          const session = ++probeSessionRef.current;
+          const probeUrl = src.url;
+          void probeStreamStatus(probeUrl, src.headers)
+            .then((result) => {
+              if (
+                !current() ||
+                probeSessionRef.current !== session ||
+                urlSeenRef.current !== probeUrl
+              ) {
+                return;
+              }
+              if (result?.reason === "archive_restoring") {
+                const nextError: SourceError = {
+                  status: result.status,
+                  host: result.host || hostOf(probeUrl),
+                  viaHost: result.viaHost || undefined,
+                  reason: "archive_restoring",
+                  detail: result.detail || undefined,
+                  probing: false,
+                  autoRetryInSec: clampRetryAfterSec(result.retryAfterSec),
+                  autoRetryAttempt: 0,
+                };
+                sourceErrorRef.current = nextError;
+                setSourceError(nextError);
+                return;
+              }
+              if (result?.reason === "archive_needs_activation") {
+                const nextError: SourceError = {
+                  status: result.status,
+                  host: result.host || hostOf(probeUrl),
+                  viaHost: result.viaHost || undefined,
+                  reason: "archive_needs_activation",
+                  detail: result.detail || undefined,
+                  probing: false,
+                  autoRetryInSec: null,
+                };
+                sourceErrorRef.current = nextError;
+                setSourceError(nextError);
+                return;
+              }
+              reloadSameUrl();
+            })
+            .catch(() => {
+              if (
+                !current() ||
+                probeSessionRef.current !== session ||
+                urlSeenRef.current !== probeUrl
+              ) {
+                return;
+              }
+              reloadSameUrl();
+            });
+          return cancel;
+        }
+
+        reloadSameUrl();
         return;
       }
     }
@@ -1040,7 +1126,12 @@ export function useAutoRetry(params: {
           retryCurrentSource();
           return;
         }
-        if (result && (result.reason === "http_error" || result.reason === "truncated")) {
+        if (
+          result &&
+          (result.reason === "http_error" ||
+            result.reason === "truncated" ||
+            result.reason === "archive_needs_activation")
+        ) {
           const terminalReason: SourceErrorReason = result.reason;
           setSourceError((prev) => {
             if (!prev) return null;

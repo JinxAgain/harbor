@@ -1168,6 +1168,10 @@ const playback: Record<string, string> = {
     "该视频长时间未访问，云盘正在从冷存储重新激活文件，通常需要 1–3 分钟。",
   "Cloud status": "云端状态",
   "Archive · Restoring": "冷存储 · 激活中",
+  "Cloud file needs activation": "云端文件需要激活",
+  "This file is archived in cloud storage and could not be reactivated automatically. Configure the auxiliary activation mount or open the file once in your cloud drive app, then retry.":
+    "该视频已归档至云端冷存储且未能自动激活。请配置 OpenList 辅助激活挂载，或在网盘客户端打开一次后重试。",
+  "Archive · Inactive": "冷存储 · 待激活",
   "Auto-retrying in {seconds}s…": "将在 {seconds} 秒后自动重试…",
   "Checking if file is ready…": "正在检测文件是否就绪…",
   "Retry now": "立即重试",
