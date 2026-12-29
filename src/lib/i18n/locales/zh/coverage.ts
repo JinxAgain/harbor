@@ -864,6 +864,11 @@ const coverage: Record<string, string> = {
   "Auto-skip: On": "自动跳过：开",
   "Auto-skip: Off": "自动跳过：关",
   "Toggle auto-skip": "切换自动跳过",
+  "Turn automatic intro, recap, outro, and ad skipping on or off.":
+    "开启或关闭自动跳过片头、前情回顾、片尾和广告。",
+  "Enable second subtitle": "启用第二字幕",
+  "Automatically show the second subtitle track when available. You can also toggle this during playback.":
+    "当存在对应字幕轨时自动显示第二字幕。播放时也可以随时开关。",
 };
 
 export default coverage;

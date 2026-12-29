@@ -1226,6 +1226,21 @@ const uiFallback: Record<string, string> = {
   "Auto-skip: On": "Auto-skip: On",
   "Auto-skip: Off": "Auto-skip: Off",
   "Toggle auto-skip": "Toggle auto-skip",
+  "Turn automatic intro, recap, outro, and ad skipping on or off.":
+    "Turn automatic intro, recap, outro, and ad skipping on or off.",
+  "Secondary subtitles": "Secondary subtitles",
+  "Toggle secondary subtitles": "Toggle secondary subtitles",
+  "Turn the second subtitle track on or off.": "Turn the second subtitle track on or off.",
+  "Secondary subtitles: On": "Secondary subtitles: On",
+  "Secondary subtitles: Off": "Secondary subtitles: Off",
+  "Secondary subtitles: {lang}": "Secondary subtitles: {lang}",
+  "No second subtitle language set. Choose one in Settings or pick a 2nd track in Subtitles.":
+    "No second subtitle language set. Choose one in Settings or pick a 2nd track in Subtitles.",
+  "No matching secondary subtitle found ({lang}). Pick one in Subtitles or change the second language in Settings.":
+    "No matching secondary subtitle found ({lang}). Pick one in Subtitles or change the second language in Settings.",
+  "Enable second subtitle": "Enable second subtitle",
+  "Automatically show the second subtitle track when available. You can also toggle this during playback.":
+    "Automatically show the second subtitle track when available. You can also toggle this during playback.",
 };
 
 export default uiFallback;

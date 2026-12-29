@@ -664,6 +664,10 @@ export function parseStoredSettings(raw: string | null): Settings {
         typeof parsed.pickerCachedOnly === "boolean"
           ? parsed.pickerCachedOnly
           : DEFAULT.pickerCachedOnly,
+      secondarySubEnabled:
+        typeof parsed.secondarySubEnabled === "boolean"
+          ? parsed.secondarySubEnabled
+          : DEFAULT.secondarySubEnabled,
       hotkeys: sanitizeHotkeys(parsed.hotkeys),
       fullscreenMode: "fullscreen",
     };

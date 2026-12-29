@@ -20,6 +20,7 @@ export const HDR_STAGE_AUTOSYNC_REVERT = "hdr-stage://autosync-revert";
 export const HDR_STAGE_AUTOSYNC_DISMISS = "hdr-stage://autosync-dismiss";
 export const HDR_STAGE_AUTOSYNC_SUSPEND = "hdr-stage://autosync-suspend";
 export const HDR_STAGE_TOGGLE_AUTO_SKIP = "hdr-stage://toggle-auto-skip";
+export const HDR_STAGE_TOGGLE_SECONDARY_SUB = "hdr-stage://toggle-secondary-sub";
 
 export type HdrStageSubDelayRequest = {
   mediaKey: string;

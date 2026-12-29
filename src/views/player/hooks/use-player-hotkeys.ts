@@ -42,6 +42,8 @@ export function usePlayerHotkeys(params: {
   onToggleAnime4k?: () => void;
   onAnime4kOn?: () => void;
   onAnime4kOff?: () => void;
+  onToggleSecondarySub?: () => void;
+  onToggleAutoSkip?: () => void;
   onReloadSource?: () => void;
   onRestartServer?: () => void;
   onSubDelay?: (sec: number) => void;
@@ -82,6 +84,8 @@ export function usePlayerHotkeys(params: {
     onToggleAnime4k,
     onAnime4kOn,
     onAnime4kOff,
+    onToggleSecondarySub,
+    onToggleAutoSkip,
     onReloadSource,
     onRestartServer,
     onSubDelay,
@@ -134,6 +138,8 @@ export function usePlayerHotkeys(params: {
     onToggleAnime4k,
     onAnime4kOn,
     onAnime4kOff,
+    onToggleSecondarySub,
+    onToggleAutoSkip,
     onReloadSource,
     onRestartServer,
     onSubDelay,

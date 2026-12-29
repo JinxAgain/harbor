@@ -54,6 +54,8 @@ export function useKeyboardShortcuts(params: {
   onToggleAnime4k?: () => void;
   onAnime4kOn?: () => void;
   onAnime4kOff?: () => void;
+  onToggleSecondarySub?: () => void;
+  onToggleAutoSkip?: () => void;
   onReloadSource?: () => void;
   onRestartServer?: () => void;
   onSubDelay?: (sec: number) => void;
@@ -98,6 +100,8 @@ export function useKeyboardShortcuts(params: {
     onToggleAnime4k,
     onAnime4kOn,
     onAnime4kOff,
+    onToggleSecondarySub,
+    onToggleAutoSkip,
     onReloadSource,
     onRestartServer,
     onSubDelay,
@@ -390,6 +394,18 @@ export function useKeyboardShortcuts(params: {
         cycleSubtitles();
         return;
       }
+      if (match("playerSecondarySubToggle") && onToggleSecondarySub) {
+        e.preventDefault();
+        if (e.repeat) return;
+        onToggleSecondarySub();
+        return;
+      }
+      if (match("playerAutoSkipToggle") && onToggleAutoSkip) {
+        e.preventDefault();
+        if (e.repeat) return;
+        onToggleAutoSkip();
+        return;
+      }
       if (match("playerSubtitleLines") && toggleSubtitleLines) {
         e.preventDefault();
         if (!e.repeat) toggleSubtitleLines();
@@ -619,6 +635,8 @@ export function useKeyboardShortcuts(params: {
     onToggleAnime4k,
     onAnime4kOn,
     onAnime4kOff,
+    onToggleSecondarySub,
+    onToggleAutoSkip,
     onReloadSource,
     onRestartServer,
     onSubDelay,

@@ -13,6 +13,7 @@ import {
   HDR_STAGE_SET_SUB_DELAY,
   HDR_STAGE_SET_SUBTITLE_TRACK,
   HDR_STAGE_TOGGLE_AUTO_SKIP,
+  HDR_STAGE_TOGGLE_SECONDARY_SUB,
   hdrOverlayEmitProps,
   type HdrStageAddSubtitleRequest,
   type HdrStageAddSubtitleResult,
@@ -54,6 +55,7 @@ export type HdrStageHandlers = {
   autoSyncDismiss: () => void;
   autoSyncSuspend?: () => void;
   toggleAutoSkip: () => void;
+  toggleSecondarySub: () => void;
 } & Pick<
   PlayerBridge,
   "setSubtitleTrack" | "setSecondarySubtitleTrack" | "addSubtitle" | "setRate"
@@ -251,6 +253,7 @@ export function HdrStageBridge({
         h().autoSyncSuspend?.();
       });
       await bind(HDR_STAGE_TOGGLE_AUTO_SKIP, () => h().toggleAutoSkip());
+      await bind(HDR_STAGE_TOGGLE_SECONDARY_SUB, () => h().toggleSecondarySub());
       if (!cancelled) {
         listening.current = true;
         void hdrOverlayEmitProps(payloadRef.current);

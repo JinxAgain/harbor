@@ -7,6 +7,16 @@ const playback: Record<string, string> = {
   "Make subtitles larger during playback.": "在播放期间增大字幕字号。",
   "Decrease subtitle size": "减小字幕大小",
   "Make subtitles smaller during playback.": "在播放期间减小字幕字号。",
+  "Secondary subtitles": "副字幕",
+  "Toggle secondary subtitles": "切换副字幕",
+  "Turn the second subtitle track on or off.": "开启或关闭第二字幕轨道。",
+  "Secondary subtitles: On": "副字幕：开",
+  "Secondary subtitles: Off": "副字幕：关",
+  "Secondary subtitles: {lang}": "副字幕：{lang}",
+  "No second subtitle language set. Choose one in Settings or pick a 2nd track in Subtitles.":
+    "未设置第二字幕语言。请在设置中选择，或在字幕菜单中手动指定副字幕。",
+  "No matching secondary subtitle found ({lang}). Pick one in Subtitles or change the second language in Settings.":
+    "未找到匹配的副字幕（{lang}）。请在字幕菜单中手动选择，或在设置中更改第二字幕语言。",
   "Cast · {n}": "演员 · {n}",
   "Download Subtitle": "下载字幕",
   "Pause · Space": "暂停 · Space",

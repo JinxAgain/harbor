@@ -32,6 +32,7 @@ export type PlayerControlId =
   | "home-server-quality"
   | "audio-menu"
   | "subtitle-menu"
+  | "secondary-sub-toggle"
   | "speed-menu"
   | "aspect-menu"
   | "anime4k-menu"
@@ -103,6 +104,7 @@ export const CONTROL_STATES: Partial<Record<PlayerControlId, readonly string[]>>
   fullscreen: ["fullscreen", "windowed"],
   "draw-toggle": ["active", "inactive"],
   "auto-skip-toggle": ["active", "inactive"],
+  "secondary-sub-toggle": ["active", "inactive"],
   cast: ["connected", "idle"],
   dvr: ["recording", "idle"],
   pip: ["active", "inactive"],
@@ -158,6 +160,7 @@ export const ICON_REPLACEABLE_CONTROLS: readonly PlayerControlId[] = [
   "download",
   "draw-toggle",
   "auto-skip-toggle",
+  "secondary-sub-toggle",
   "pip",
   "cast",
   "fullscreen",
@@ -197,6 +200,7 @@ export const DEFAULT_DEFAULT_CONFIG: PlayerChromeConfig = {
     { id: "home-server-quality", slot: "bottom-right", order: 5 },
     { id: "audio-menu", slot: "bottom-right", order: 10 },
     { id: "subtitle-menu", slot: "bottom-right", order: 20 },
+    { id: "secondary-sub-toggle", slot: "bottom-right", order: 21 },
     { id: "aspect-menu", slot: "bottom-right", order: 25, hidden: true },
     { id: "auto-skip-toggle", slot: "bottom-right", order: 26 },
     { id: "anime4k-menu", slot: "bottom-right", order: 27 },
@@ -238,6 +242,7 @@ export const DEFAULT_STREMIO_CONFIG: PlayerChromeConfig = {
     { id: "home-server-quality", slot: "bottom-right", order: 5 },
     { id: "audio-menu", slot: "bottom-right", order: 10 },
     { id: "subtitle-menu", slot: "bottom-right", order: 20 },
+    { id: "secondary-sub-toggle", slot: "bottom-right", order: 21 },
     { id: "aspect-menu", slot: "bottom-right", order: 25, hidden: true },
     { id: "auto-skip-toggle", slot: "bottom-right", order: 26 },
     { id: "anime4k-menu", slot: "bottom-right", order: 27 },
@@ -287,6 +292,11 @@ export const CONTROL_META: Record<
   },
   "audio-menu": { label: "Audio tracks", group: "menus", defaultSlot: "bottom-right" },
   "subtitle-menu": { label: "Subtitles", group: "menus", defaultSlot: "bottom-right" },
+  "secondary-sub-toggle": {
+    label: "Secondary subtitles",
+    group: "actions",
+    defaultSlot: "bottom-right",
+  },
   "speed-menu": { label: "Playback speed", group: "menus", defaultSlot: "bottom-right" },
   "aspect-menu": {
     label: "Picture (adjustments & aspect)",

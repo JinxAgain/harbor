@@ -88,6 +88,15 @@ import {
   computeToggleAutoSkipPatch,
   isAutoSkipEnabled,
 } from "@/lib/skip-intro/auto-skip-toggle";
+import {
+  getRememberedSecondarySub,
+  publishSecondarySubToggleBridge,
+  rememberSecondarySub,
+  resolveSecondarySubToggle,
+  setSecondarySub,
+  setSecondarySubAuto,
+} from "@/lib/player/secondary-sub";
+import { subtitleTrackLanguageLabel } from "@/lib/subtitles/track-label";
 import { usePlaybackControls } from "./player/hooks/use-playback-controls";
 import { useRemotePlaybackBinding } from "@/lib/remote/use-remote-playback-binding";
 import { usePlaybackPresence } from "./player/hooks/use-playback-presence";
@@ -1163,6 +1172,95 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
     })();
   }, [liveUrl, reloadSource, showSyncToast, src.url, t, transcodedUrl]);
 
+  const toggleAutoSkip = useCallback(
+    (options?: { showToast?: boolean }) => {
+      const nextEnabled = !isAutoSkipEnabled(settingsRef.current);
+      update(computeToggleAutoSkipPatch(settingsRef.current));
+      if (options?.showToast) {
+        showSyncToast("ok", nextEnabled ? t("Auto-skip: On") : t("Auto-skip: Off"));
+      }
+    },
+    [showSyncToast, t, update],
+  );
+
+  const toggleSecondarySub = useCallback(
+    (options?: { showToast?: boolean }) => {
+      const resolution = resolveSecondarySubToggle({
+        tracks: snapRef.current.subtitleTracks,
+        secondarySubLang: settingsRef.current.secondarySubLang,
+        rememberedTrackId: getRememberedSecondarySub(),
+        allowBitmap: engine === "mpv",
+        preferEmbedded: settingsRef.current.preferEmbeddedSubs,
+      });
+      switch (resolution.kind) {
+        case "turn-off":
+          rememberSecondarySub(resolution.previousTrackId);
+          setSecondarySub(null);
+          update({ secondarySubEnabled: false });
+          if (options?.showToast) {
+            showSyncToast("ok", t("Secondary subtitles: Off"));
+          }
+          break;
+        case "turn-on-remembered":
+          setSecondarySub(resolution.track.id);
+          update({ secondarySubEnabled: true });
+          if (options?.showToast) {
+            showSyncToast(
+              "ok",
+              t("Secondary subtitles: {lang}", {
+                lang: subtitleTrackLanguageLabel(resolution.track),
+              }),
+            );
+          }
+          break;
+        case "turn-on-auto":
+          setSecondarySubAuto();
+          update({ secondarySubEnabled: true });
+          if (options?.showToast) {
+            showSyncToast(
+              "ok",
+              t("Secondary subtitles: {lang}", {
+                lang: subtitleTrackLanguageLabel(resolution.track),
+              }),
+            );
+          }
+          break;
+        case "missing-language":
+          showSyncToast(
+            "error",
+            t(
+              "No second subtitle language set. Choose one in Settings or pick a 2nd track in Subtitles.",
+            ),
+          );
+          break;
+        case "no-matching-track":
+          showSyncToast(
+            "error",
+            t(
+              "No matching secondary subtitle found ({lang}). Pick one in Subtitles or change the second language in Settings.",
+              { lang: resolution.lang },
+            ),
+          );
+          break;
+      }
+    },
+    [engine, showSyncToast, t, update],
+  );
+
+  const activeSecondarySubTrack = snap.subtitleTracks.find((tr) => tr.secondary) ?? null;
+  const activeSecondarySubLabel = activeSecondarySubTrack
+    ? subtitleTrackLanguageLabel(activeSecondarySubTrack)
+    : null;
+
+  useEffect(() => {
+    publishSecondarySubToggleBridge({
+      active: activeSecondarySubTrack != null,
+      label: activeSecondarySubLabel,
+      toggle: () => toggleSecondarySub(),
+    });
+    return () => publishSecondarySubToggleBridge(null);
+  }, [activeSecondarySubTrack, activeSecondarySubLabel, toggleSecondarySub]);
+
   const { holdSpeedActive, showStats, showHotkeys, setShowHotkeys, subtitleOffsetSec } =
     usePlayerHotkeys({
       bridgeRef,
@@ -1214,6 +1312,8 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
       onAnime4kOff: () => {
         anime4k.setMode("off");
       },
+      onToggleSecondarySub: () => toggleSecondarySub({ showToast: true }),
+      onToggleAutoSkip: !isLiveLike ? () => toggleAutoSkip({ showToast: true }) : undefined,
       onReloadSource: reloadSource,
       onRestartServer: restartStreamServer,
       onSubDelay: handleManualSubDelay,
@@ -1854,6 +1954,9 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
           screenLockBinding,
           autoSync: hdrAutoSyncState,
           autoSkipEnabled: isAutoSkipEnabled(settings),
+          secondarySubActive: activeSecondarySubTrack != null,
+          secondarySubLabel: activeSecondarySubLabel,
+          syncToast,
         }}
         handlers={{
           playPause: playPauseToggle,
@@ -1882,7 +1985,8 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
           autoSyncRevert: hdrAutoSyncActions.revert,
           autoSyncDismiss: hdrAutoSyncActions.dismiss,
           autoSyncSuspend: hdrAutoSyncActions.suspendForManualTiming,
-          toggleAutoSkip: () => update(computeToggleAutoSkipPatch(settingsRef.current)),
+          toggleAutoSkip: () => toggleAutoSkip(),
+          toggleSecondarySub: () => toggleSecondarySub(),
           pip: togglePipMode,
           cast: () => cast.openCastMenu(null),
           back: backFromPlayer,

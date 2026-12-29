@@ -5231,6 +5231,19 @@ const SETTINGS_OPTIONS: SettingsOption[] = [
     ],
   },
   {
+    label: "Enable second subtitle",
+    section: "subtitles",
+    tab: "languages",
+    anchorTitle: "Dual subtitles",
+    keywords: [
+      "dual subtitles toggle",
+      "second subtitle toggle",
+      "show second subtitle",
+      "turn on dual subtitles",
+      "disable second subtitle",
+    ],
+  },
+  {
     label: "Where it shows",
     section: "subtitles",
     tab: "languages",

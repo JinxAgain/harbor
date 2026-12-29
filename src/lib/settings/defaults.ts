@@ -309,6 +309,7 @@ export const DEFAULT: Settings = {
   subShowInPip: true,
   subHideSdh: false,
   secondarySubLang: "",
+  secondarySubEnabled: true,
   subSecondaryPlacement: "top",
   subSecondaryScale: 0.85,
   subtitleAutoSync: false,

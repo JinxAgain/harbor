@@ -15,6 +15,7 @@ import {
   HDR_STAGE_AUTOSYNC_SUSPEND,
   HDR_STAGE_SET_SUB_DELAY,
   HDR_STAGE_TOGGLE_AUTO_SKIP,
+  HDR_STAGE_TOGGLE_SECONDARY_SUB,
   hdrOverlayEmitAction,
   onHdrStageProps,
   type HdrNavigationRequest,
@@ -27,6 +28,12 @@ import {
   publishHdrAutoSkipBridge,
   type HdrAutoSkipBridge,
 } from "@/lib/skip-intro/auto-skip-toggle";
+import {
+  publishSecondarySubToggleBridge,
+  type SecondarySubToggleBridge,
+} from "@/lib/player/secondary-sub";
+import { Toaster } from "@/views/addons/toaster";
+import type { ToastInfo } from "@/views/addons/addons-types";
 import { SubSyncBar } from "@/components/player/sub-sync-bar";
 import { SpeedIndicator, type SpeedIndicatorState } from "@/components/player/speed-indicator";
 import { PlayerNavigationProvider, type PlayerNavigation, type PlayerSrc } from "@/lib/view";
@@ -55,6 +62,9 @@ export type HdrStagePayload = {
   screenLockBinding: string;
   autoSync?: HdrStageAutoSyncState;
   autoSkipEnabled?: boolean;
+  secondarySubActive?: boolean;
+  secondarySubLabel?: string | null;
+  syncToast?: ToastInfo | null;
 };
 
 function emitDead() {
@@ -218,6 +228,23 @@ function HdrOverlayChrome() {
   }, [forwardedAutoSkip]);
 
   useEffect(() => () => publishHdrAutoSkipBridge(null), []);
+
+  const secondarySubActive = payload?.secondarySubActive === true;
+  const secondarySubLabel = payload?.secondarySubLabel ?? null;
+  const forwardedSecondarySub = useMemo<SecondarySubToggleBridge | null>(() => {
+    if (!hasPayload) return null;
+    return {
+      active: secondarySubActive,
+      label: secondarySubLabel,
+      toggle: () => void hdrOverlayEmitAction(HDR_STAGE_TOGGLE_SECONDARY_SUB, {}),
+    };
+  }, [hasPayload, secondarySubActive, secondarySubLabel]);
+
+  useEffect(() => {
+    publishSecondarySubToggleBridge(forwardedSecondarySub);
+  }, [forwardedSecondarySub]);
+
+  useEffect(() => () => publishSecondarySubToggleBridge(null), []);
 
   const handleSubDelay = useCallback(
     (sec: number) => {
@@ -397,6 +424,7 @@ function HdrOverlayChrome() {
           syncAvailable={(snap.subtitleTracks ?? []).some((t) => t.selected)}
         />
       )}
+      <Toaster toast={payload.syncToast ?? null} />
       <PlayerInteractionLockControls
         enabled={payload.screenLockEnabled}
         locked={payload.screenLocked}

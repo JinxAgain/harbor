@@ -388,6 +388,7 @@ export type Settings = {
   subShowInPip: boolean;
   subHideSdh: boolean;
   secondarySubLang: string;
+  secondarySubEnabled: boolean;
   subSecondaryPlacement: "top" | "bottom";
   subSecondaryScale: number;
   subtitleAutoSync: boolean;

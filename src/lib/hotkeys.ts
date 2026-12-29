@@ -18,6 +18,8 @@ export type HotkeyId =
   | "playerPip"
   | "playerSubtitleCycle"
   | "playerSubtitleCycleAlt"
+  | "playerSecondarySubToggle"
+  | "playerAutoSkipToggle"
   | "playerNextEpisode"
   | "playerPrevEpisode"
   | "playerPrevChannel"
@@ -251,6 +253,14 @@ export const HOTKEYS: HotkeyDef[] = [
       "Toggle RTX Video Super Resolution during mpv playback. Unavailable while SVP is active.",
     defaultBinding: "ctrl+u",
   },
+  {
+    id: "playerAutoSkipToggle",
+    scope: "Player",
+    group: "Playback",
+    label: "Toggle auto-skip",
+    description: "Turn automatic intro, recap, outro, and ad skipping on or off.",
+    defaultBinding: "k",
+  },
 
   {
     id: "playerSeekBack10",
@@ -373,6 +383,14 @@ export const HOTKEYS: HotkeyDef[] = [
     label: "Cycle subtitles (alt)",
     description: "A second binding for the same action so muscle memory survives.",
     defaultBinding: "c",
+  },
+  {
+    id: "playerSecondarySubToggle",
+    scope: "Player",
+    group: "Tracks",
+    label: "Toggle secondary subtitles",
+    description: "Turn the second subtitle track on or off.",
+    defaultBinding: "d",
   },
   {
     id: "playerSubDelayDown",

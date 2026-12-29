@@ -38,6 +38,7 @@ import { Anime4kMenu } from "./anime4k-menu";
 import { ShaderMenu } from "./shader-menu";
 import { HdrToggleStremioBtn } from "./hdr-toggle-btn";
 import { AutoSkipToggleStremioBtn } from "./auto-skip-toggle-btn";
+import { SecondarySubToggleStremioBtn } from "./secondary-sub-toggle-btn";
 import { QualityInfo } from "./quality-badge";
 import { RtxHdrToggleStremioBtn } from "./rtx-hdr-toggle-btn";
 import { RtxVsrToggleStremioBtn } from "./rtx-vsr-toggle-btn";
@@ -449,6 +450,16 @@ export function RenderedStremioControl({
           episode={ctx.episode}
           useOverlayPopup={ctx.useOverlayPopups}
           onOpenChange={ctx.setSubtitleMenuOpen}
+        />
+      );
+    case "secondary-sub-toggle":
+      if (ctx.isLiveChannel && ctx.snap.subtitleTracks.length === 0) return null;
+      return (
+        <SecondarySubToggleStremioBtn
+          customIcons={ctx.customIcons}
+          previewState={
+            ctx.previewStates?.["secondary-sub-toggle"] ?? (ctx.editing ? "active" : undefined)
+          }
         />
       );
     case "audio-menu":

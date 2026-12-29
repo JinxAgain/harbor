@@ -5,7 +5,7 @@ import { Flag } from "@/components/flag";
 import { useSettings } from "@/lib/settings";
 import { useT } from "@/lib/i18n";
 import { ALL_LANGUAGE_NAMES } from "@/lib/subtitles/language";
-import { Section, Segmented } from "../shared";
+import { Section, Segmented, ToggleRow } from "../shared";
 import { SettingRow, Nested } from "../kit";
 
 function DualPreview({ placement, scale }: { placement: "top" | "bottom"; scale: number }) {
@@ -55,7 +55,12 @@ export function DualSubtitleSection() {
         <div className="flex w-full flex-wrap items-center gap-2.5">
           <Dropdown
             value={settings.secondarySubLang}
-            onChange={(v) => update({ secondarySubLang: v })}
+            onChange={(v) =>
+              update({
+                secondarySubLang: v,
+                ...(v.trim() ? { secondarySubEnabled: true } : {}),
+              })
+            }
             options={[
               { value: "", label: t("Off") },
               ...ALL_LANGUAGE_NAMES.map((name) => ({
@@ -71,6 +76,14 @@ export function DualSubtitleSection() {
 
       {on && (
         <Nested>
+          <ToggleRow
+            label={t("Enable second subtitle")}
+            sub={t(
+              "Automatically show the second subtitle track when available. You can also toggle this during playback.",
+            )}
+            value={settings.secondarySubEnabled}
+            onChange={(v) => update({ secondarySubEnabled: v })}
+          />
           <SettingRow
             wide
             icon={<ArrowUpDown size={18} strokeWidth={2} />}

@@ -407,6 +407,7 @@ export function usePlayerMedia(params: {
     snap,
     sourceUrl: src.url,
     lang: settings.secondarySubLang,
+    enabled: settings.secondarySubEnabled,
     allowBitmap: engine === "mpv",
     preferEmbedded: settings.preferEmbeddedSubs,
     nativeReady: engine === "mpv" && bridgeReady && mpvMediaReadyForStyle,
