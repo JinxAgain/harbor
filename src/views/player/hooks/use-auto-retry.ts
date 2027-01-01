@@ -7,7 +7,7 @@ import {
 } from "@/lib/player/playback-clock";
 import { isTruncatedEnd } from "@/lib/player/playback-end";
 import { isLocalUrl } from "@/lib/player/local-url";
-import { probeStreamStatus } from "@/lib/player/stream-probe";
+import { probeStreamStatus, type StreamProbeResult } from "@/lib/player/stream-probe";
 import { clearOnePickerCache } from "@/lib/picker-cache";
 import { clearMatchingPlayback } from "@/lib/playback-history";
 import { resolveViaDebrids } from "@/lib/streams/resolve";
@@ -68,6 +68,23 @@ function hostOf(url: string): string {
   }
 }
 
+function shouldPreProbeOnRefresh(url: string, isLive: boolean, isP2p: boolean): boolean {
+  if (isLive || isP2p || isLocalUrl(url)) return false;
+  return /^https?:\/\//i.test(url);
+}
+
+export type RetryCurrentSourceOptions = {
+  url?: string;
+  headers?: Record<string, string>;
+  skipPreProbe?: boolean;
+};
+
+export type StreamRefreshedInfo = {
+  url: string;
+  host: string | null;
+  viaHost: string | null;
+};
+
 export function useAutoRetry(params: {
   bridgeRef: RefObject<PlayerBridge | null>;
   src: PlayerSrc;
@@ -82,6 +99,7 @@ export function useAutoRetry(params: {
   isP2pEngine: boolean;
   engineStats: EngineStats | null;
   onSameUrlReload?: (hadExternalSubs: boolean) => void;
+  onStreamRefreshed?: (info: StreamRefreshedInfo) => void;
 }) {
   const {
     bridgeRef,
@@ -97,6 +115,7 @@ export function useAutoRetry(params: {
     isP2pEngine,
     engineStats,
     onSameUrlReload,
+    onStreamRefreshed,
   } = params;
   const isLocal = isLocalUrl(src.url);
   const isLive = src.meta.id.startsWith("iptv:");
@@ -123,6 +142,7 @@ export function useAutoRetry(params: {
   );
   const startedPlaying = usePlaybackFlag(() => getPlaybackPosition() > 0.5);
   const [slowLoad, setSlowLoad] = useState(false);
+  const [refreshingStream, setRefreshingStream] = useState(false);
   useEffect(() => {
     setSlowLoad(false);
     if (isLocal) return;
@@ -1042,54 +1062,123 @@ export function useAutoRetry(params: {
     setSourceError(null);
   }, []);
 
-  const retryCurrentSource = useCallback(() => {
-    probeSessionRef.current += 1;
-    sourceErrorRef.current = null;
-    setSourceError(null);
-    autoRetriedRef.current = false;
-    sameUrlRetriedRef.current = false;
-    proxyRetriedRef.current = false;
-    transcodeRescueRef.current = false;
-    debridFailoverTriedRef.current = false;
-    p2pCompleteReloadedRef.current = false;
-    p2pCompleteReloadedAtRef.current = 0;
-    truncatedReloadTimesRef.current = [];
-    resumedAfterTruncatedRef.current = false;
-    const startAtSec = recoveryStartAtSec();
-    const preserveSubs =
-      firstFrameRenderedRef.current || selfFrameReadyRef.current || midPlaybackReloadingRef.current;
-    if (preserveSubs || startAtSec != null) {
-      midPlaybackReloadingRef.current = true;
-    }
-    urlAtRef.current = Date.now();
-    const b = bridgeRef.current;
-    if (!b) return;
-    if (preserveSubs) {
+  const retryCurrentSource = useCallback(
+    async (options?: RetryCurrentSourceOptions): Promise<boolean> => {
+      const targetUrl = options?.url ?? src.url;
+      const targetHeaders =
+        options && "headers" in options
+          ? options.headers
+          : targetUrl === src.url
+            ? src.headers
+            : undefined;
+      const session = ++probeSessionRef.current;
+      sourceErrorRef.current = null;
+      setSourceError(null);
+      autoRetriedRef.current = false;
+      sameUrlRetriedRef.current = false;
+      proxyRetriedRef.current = false;
+      transcodeRescueRef.current = false;
+      debridFailoverTriedRef.current = false;
+      p2pCompleteReloadedRef.current = false;
+      p2pCompleteReloadedAtRef.current = 0;
+      truncatedReloadTimesRef.current = [];
+      resumedAfterTruncatedRef.current = false;
+      const livePos = !isLive ? getPlaybackPosition() : 0;
+      const startAtSec = livePos > 5 ? livePos : recoveryStartAtSec();
+      if (startAtSec != null && startAtSec > 5) {
+        resumeAtSecRef.current = startAtSec;
+      }
+      const preserveSubs =
+        firstFrameRenderedRef.current ||
+        selfFrameReadyRef.current ||
+        midPlaybackReloadingRef.current;
       const hadExternalSubs =
         hadExternalSubsEverRef.current ||
         (snapRef.current.subtitleTracks ?? []).some((t) => t.external === true);
-      onSameUrlReload?.(hadExternalSubs);
-    }
-    void b.load({
-      url: src.url,
-      subtitles: src.subtitles,
-      notWebReady: src.notWebReady,
-      startAtSec,
+
+      let refreshedHost: string | null = null;
+      let refreshedViaHost: string | null = null;
+      if (
+        !options?.skipPreProbe &&
+        typeof probeStreamStatus === "function" &&
+        shouldPreProbeOnRefresh(targetUrl, isLive, isP2pEngine)
+      ) {
+        setRefreshingStream(true);
+        let probeResult: StreamProbeResult | null = null;
+        try {
+          probeResult = await probeStreamStatus(targetUrl, targetHeaders);
+        } catch {
+          probeResult = null;
+        }
+        if (probeSessionRef.current !== session) {
+          return false;
+        }
+        setRefreshingStream(false);
+        if (
+          probeResult &&
+          (probeResult.reason === "archive_restoring" ||
+            probeResult.reason === "archive_needs_activation")
+        ) {
+          const isRestoring = probeResult.reason === "archive_restoring";
+          const nextError: SourceError = {
+            status: probeResult.status,
+            host: probeResult.host || hostOf(targetUrl),
+            viaHost: probeResult.viaHost || undefined,
+            reason: probeResult.reason,
+            detail: probeResult.detail || undefined,
+            exhausted: false,
+            midPlayback: preserveSubs,
+            probing: false,
+            autoRetryInSec: isRestoring ? clampRetryAfterSec(probeResult.retryAfterSec) : null,
+            autoRetryAttempt: 0,
+          };
+          sourceErrorRef.current = nextError;
+          setSourceError(nextError);
+          return false;
+        }
+        refreshedHost = probeResult?.host || null;
+        refreshedViaHost = probeResult?.viaHost ?? null;
+      }
+
+      if (preserveSubs || startAtSec != null) {
+        midPlaybackReloadingRef.current = true;
+      }
+      urlAtRef.current = Date.now();
+      const b = bridgeRef.current;
+      if (!b) return false;
+      if (preserveSubs) {
+        onSameUrlReload?.(hadExternalSubs);
+      }
+      void b.load({
+        url: targetUrl,
+        subtitles: src.subtitles,
+        notWebReady: src.notWebReady,
+        startAtSec,
+        isLive,
+        headers: targetHeaders,
+        preserveSubtitles: preserveSubs,
+      });
+      onStreamRefreshed?.({
+        url: targetUrl,
+        host: refreshedHost,
+        viaHost: refreshedViaHost,
+      });
+      return true;
+    },
+    [
+      bridgeRef,
+      recoveryStartAtSec,
+      onSameUrlReload,
+      onStreamRefreshed,
+      selfFrameReadyRef,
+      src.url,
+      src.subtitles,
+      src.notWebReady,
       isLive,
-      headers: src.headers,
-      preserveSubtitles: preserveSubs,
-    });
-  }, [
-    bridgeRef,
-    recoveryStartAtSec,
-    onSameUrlReload,
-    selfFrameReadyRef,
-    src.url,
-    src.subtitles,
-    src.notWebReady,
-    isLive,
-    src.headers,
-  ]);
+      isP2pEngine,
+      src.headers,
+    ],
+  );
 
   useEffect(() => {
     if (
@@ -1123,7 +1212,7 @@ export function useAutoRetry(params: {
           return;
         }
         if (result?.reason === "ready") {
-          retryCurrentSource();
+          void retryCurrentSource({ skipPreProbe: true });
           return;
         }
         if (
@@ -1199,5 +1288,6 @@ export function useAutoRetry(params: {
     sourceError,
     clearSourceError,
     retryCurrentSource,
+    refreshingStream,
   };
 }

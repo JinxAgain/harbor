@@ -46,6 +46,8 @@ export type BpStreamsProps = {
   intent?: "play" | "download";
   onClose: () => void;
   onPick?: (stream: ScoredStream) => void | Promise<void>;
+  onRefreshCurrent?: () => void | Promise<boolean | void>;
+  refreshingCurrent?: boolean;
   currentUrl?: string;
   currentInfoHash?: string | null;
   currentFileIdx?: number | null;
@@ -123,6 +125,8 @@ export function BpStreams({
   intent,
   onClose,
   onPick,
+  onRefreshCurrent,
+  refreshingCurrent,
   currentUrl,
   currentInfoHash,
   currentFileIdx,
@@ -453,34 +457,47 @@ export function BpStreams({
             );
           })}
         {showOnline &&
-          list.slice(0, shown).map((stream, i) => (
-            <BpSourceCell key={streamIdentity(stream)}>
-              <BpStreamRow
-                stream={stream}
-                logo={s.addonLogo(stream)}
-                cached={anyStreamCached(stream) || s.cachedOn(stream) != null}
-                cachedOn={s.cachedOn(stream)}
-                isAnime={s.isAnime}
-                isCurrent={
-                  currentUrl != null &&
-                  isCurrentStream(stream, currentUrl, currentInfoHash, currentFileIdx)
-                }
-                remembered={s.rememberedStream != null && s.rememberedStream === stream}
-                resolving={play.resolvingKey === streamIdentity(stream)}
-                failed={play.failed(stream)}
-                hostMatch={s.hostMatchFor(stream)}
-                showName={meta.name}
-                episode={episode}
-                autofocus={
-                  i === 0 &&
-                  (!showLocal || localFiles.length === 0) &&
-                  (!showHomeServers || homeServerCopies.length === 0)
-                }
-                download={download}
-                onPick={() => play.play(stream)}
-              />
-            </BpSourceCell>
-          ))}
+          list.slice(0, shown).map((stream, i) => {
+            const isCur =
+              currentUrl != null &&
+              isCurrentStream(stream, currentUrl, currentInfoHash, currentFileIdx);
+            return (
+              <BpSourceCell key={streamIdentity(stream)}>
+                <BpStreamRow
+                  stream={stream}
+                  logo={s.addonLogo(stream)}
+                  cached={anyStreamCached(stream) || s.cachedOn(stream) != null}
+                  cachedOn={s.cachedOn(stream)}
+                  isAnime={s.isAnime}
+                  isCurrent={isCur}
+                  remembered={s.rememberedStream != null && s.rememberedStream === stream}
+                  resolving={
+                    play.resolvingKey === streamIdentity(stream) ||
+                    (isCur && Boolean(refreshingCurrent))
+                  }
+                  failed={play.failed(stream)}
+                  hostMatch={s.hostMatchFor(stream)}
+                  showName={meta.name}
+                  episode={episode}
+                  autofocus={
+                    i === 0 &&
+                    (!showLocal || localFiles.length === 0) &&
+                    (!showHomeServers || homeServerCopies.length === 0)
+                  }
+                  download={download}
+                  onPick={() => {
+                    if (switching && isCur && onRefreshCurrent) {
+                      void Promise.resolve(onRefreshCurrent()).then((ok) => {
+                        if (ok !== false) onClose();
+                      });
+                      return;
+                    }
+                    play.play(stream);
+                  }}
+                />
+              </BpSourceCell>
+            );
+          })}
         <div ref={moreRef} aria-hidden className="h-px w-full shrink-0" />
         {(!showOnline || list.length === 0) &&
           (!showLocal || localFiles.length === 0) &&

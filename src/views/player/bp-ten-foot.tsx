@@ -51,6 +51,8 @@ export type BpTenFootProps = {
   currentInfoHash: string | null;
   currentFileIdx: number | null;
   onSwitchStream: (stream: ScoredStream) => void | Promise<void>;
+  onRefreshCurrent?: () => void | Promise<boolean | void>;
+  refreshingCurrent?: boolean;
   skipSegments: SkipSegment[];
   hasNextEpisode: boolean;
   hasNextEpDisplay: boolean;
@@ -244,6 +246,8 @@ function BpTenFoot(props: BpTenFootProps) {
               currentInfoHash={props.currentInfoHash}
               currentFileIdx={props.currentFileIdx}
               onPick={props.onSwitchStream}
+              onRefreshCurrent={props.onRefreshCurrent}
+              refreshingCurrent={props.refreshingCurrent}
             />
           </BpPlayerSlot>
         )}
@@ -334,6 +338,8 @@ export function BpTenFootLayer({ p }: { p: PlayerOverlayLayersProps }) {
       currentInfoHash={p.currentInfoHash ?? null}
       currentFileIdx={p.currentFileIdx ?? null}
       onSwitchStream={p.onSwitchStream}
+      onRefreshCurrent={p.onRefreshCurrent}
+      refreshingCurrent={p.refreshingCurrent}
       skipSegments={p.skipSegments}
       hasNextEpisode={p.hasNextEpisode}
       hasNextEpDisplay={p.hasNextEpDisplay}

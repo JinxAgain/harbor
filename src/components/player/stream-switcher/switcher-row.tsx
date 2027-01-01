@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, Loader2 } from "lucide-react";
+import { ChevronDown, Loader2, RefreshCw } from "lucide-react";
 import { AddonLogo } from "@/components/addon-logo";
 import { CopyLinkButton, resolveStreamLink } from "@/components/player/copy-link-button";
 import { FlagStack } from "@/components/flag";
@@ -26,7 +26,10 @@ export function isCurrentStream(
 
 const FLAG_EMOJI_RX = /[\u{1F1E6}-\u{1F1FF}]{2}/gu;
 function stripFlagEmoji(s: string): string {
-  return s.replace(FLAG_EMOJI_RX, "").replace(/\s{2,}/g, " ").trim();
+  return s
+    .replace(FLAG_EMOJI_RX, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
 }
 
 function Equalizer() {
@@ -51,6 +54,8 @@ export function SwitcherRow({
   resolving,
   isCurrent,
   match,
+  onRefreshCurrent,
+  refreshingCurrent,
 }: {
   stream: ScoredStream;
   addonLogo: string | null;
@@ -58,6 +63,8 @@ export function SwitcherRow({
   resolving: boolean;
   isCurrent: boolean;
   match?: "same" | "close" | null;
+  onRefreshCurrent?: () => void | Promise<boolean | void>;
+  refreshingCurrent?: boolean;
 }) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
@@ -72,7 +79,9 @@ export function SwitcherRow({
   const secondary = badges.slice(1);
   const langs = stream.audioLanguages ?? [];
   const link = resolveStreamLink(stream);
-  const filterReason = stream.reasons?.find((r) => r.signal.startsWith("filtered:"))?.signal.slice(9);
+  const filterReason = stream.reasons
+    ?.find((r) => r.signal.startsWith("filtered:"))
+    ?.signal.slice(9);
   const interactive = !isCurrent && !resolving;
 
   useLayoutEffect(() => {
@@ -103,8 +112,15 @@ export function SwitcherRow({
               : "cursor-pointer hover:bg-canvas/50 focus-visible:bg-canvas/50"
         }`}
       >
-        {isCurrent && <span className="absolute inset-y-2 start-0 w-[3px] rounded-e-full bg-accent" />}
-        <AddonLogo addonId={stream.addonId} addonName={addonName} manifestLogo={addonLogo} size="xl" />
+        {isCurrent && (
+          <span className="absolute inset-y-2 start-0 w-[3px] rounded-e-full bg-accent" />
+        )}
+        <AddonLogo
+          addonId={stream.addonId}
+          addonName={addonName}
+          manifestLogo={addonLogo}
+          size="xl"
+        />
 
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <p className="truncate text-[14px] font-semibold leading-snug text-ink">{headline}</p>
@@ -149,7 +165,9 @@ export function SwitcherRow({
           {match && !isCurrent && (
             <span
               className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.1em] ring-1 ${
-                match === "same" ? "bg-accent-soft text-accent ring-accent/30" : "bg-raised text-ink-muted ring-edge-soft"
+                match === "same"
+                  ? "bg-accent-soft text-accent ring-accent/30"
+                  : "bg-raised text-ink-muted ring-edge-soft"
               }`}
             >
               {match === "same" ? t("Same file") : t("Close match")}
@@ -170,10 +188,30 @@ export function SwitcherRow({
             </span>
           )}
           {isCurrent && (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.12em] text-accent">
-              <Equalizer />
-              {t("Now Playing")}
-            </span>
+            <div className="flex items-center gap-1.5">
+              {onRefreshCurrent && (
+                <button
+                  type="button"
+                  disabled={refreshingCurrent}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void onRefreshCurrent();
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full border border-edge bg-raised px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.08em] text-ink-muted transition-colors hover:bg-elevated hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-wait disabled:opacity-70"
+                >
+                  <RefreshCw
+                    size={11}
+                    strokeWidth={2.4}
+                    className={refreshingCurrent ? "animate-spin" : ""}
+                  />
+                  {refreshingCurrent ? t("Refreshing…") : t("Refresh link")}
+                </button>
+              )}
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.12em] text-accent">
+                <Equalizer />
+                {t("Now Playing")}
+              </span>
+            </div>
           )}
           {resolving ? (
             <Loader2 size={13} className="animate-spin text-ink-muted" />

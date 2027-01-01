@@ -42,6 +42,8 @@ export function StreamSwitcher({
   open,
   onClose,
   onPick,
+  onRefreshCurrent,
+  refreshingCurrent,
   resolvingKey,
   currentUrl,
   currentInfoHash,
@@ -56,6 +58,8 @@ export function StreamSwitcher({
   open: boolean;
   onClose: () => void;
   onPick: (stream: ScoredStream) => void;
+  onRefreshCurrent?: () => void | Promise<boolean | void>;
+  refreshingCurrent?: boolean;
   resolvingKey: string | null;
   currentUrl: string;
   currentInfoHash?: string | null;
@@ -402,6 +406,8 @@ export function StreamSwitcher({
                 resolving={resolvingKey === streamKey(s)}
                 isCurrent={matchCurrent(s)}
                 match={matchBadge(matchScores?.get(s))}
+                onRefreshCurrent={onRefreshCurrent}
+                refreshingCurrent={refreshingCurrent}
               />
             ))}
             {list.length > showCount && (

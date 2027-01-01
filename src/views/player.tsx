@@ -84,10 +84,7 @@ import {
   isResizePipActive,
   revealMainWindow,
 } from "@/lib/player/pip-state";
-import {
-  computeToggleAutoSkipPatch,
-  isAutoSkipEnabled,
-} from "@/lib/skip-intro/auto-skip-toggle";
+import { computeToggleAutoSkipPatch, isAutoSkipEnabled } from "@/lib/skip-intro/auto-skip-toggle";
 import {
   getRememberedSecondarySub,
   publishSecondarySubToggleBridge,
@@ -308,25 +305,67 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
   }, [snap.firstFrameReady, snap.status, src.pipDocked, src.url]);
   const inRoom = roomSnapshot.state === "joined" && roomSnapshot.participants.length >= 2;
   const [subReloadGen, setSubReloadGen] = useState(0);
+  const [trickplayReloadGen, setTrickplayReloadGen] = useState(0);
+  const [streamRefreshToast, setStreamRefreshToast] = useState<string | null>(null);
+  const streamRefreshTimerRef = useRef<number | null>(null);
+  const clearStreamRefreshToast = useCallback(() => {
+    if (streamRefreshTimerRef.current != null) {
+      window.clearTimeout(streamRefreshTimerRef.current);
+      streamRefreshTimerRef.current = null;
+    }
+    setStreamRefreshToast(null);
+  }, []);
+  const showStreamRefreshToast = useCallback((msg: string, autoClearMs = 3500) => {
+    if (streamRefreshTimerRef.current != null) {
+      window.clearTimeout(streamRefreshTimerRef.current);
+      streamRefreshTimerRef.current = null;
+    }
+    setStreamRefreshToast(msg);
+    if (autoClearMs > 0) {
+      streamRefreshTimerRef.current = window.setTimeout(() => {
+        streamRefreshTimerRef.current = null;
+        setStreamRefreshToast(null);
+      }, autoClearMs);
+    }
+  }, []);
+  useEffect(() => () => clearStreamRefreshToast(), [clearStreamRefreshToast]);
   const handleSameUrlReload = useCallback((hadExternalSubs: boolean) => {
     if (!hadExternalSubs) setSubReloadGen((g) => g + 1);
   }, []);
-  const { slowLoad, transcodedUrl, sourceError, clearSourceError, retryCurrentSource } =
-    useAutoRetry({
-      bridgeRef,
-      src,
-      snap,
-      stremioServerTranscode: settings.stremioServerTranscode,
-      instantPlay: settings.instantPlay,
-      inRoom,
-      debrids,
-      selfFrameReadyRef,
-      openPicker,
-      engineFailure: genuineFailure,
-      isP2pEngine,
-      engineStats,
-      onSameUrlReload: handleSameUrlReload,
-    });
+  const handleStreamRefreshed = useCallback(
+    (info: { url: string; host: string | null; viaHost: string | null }) => {
+      setTrickplayReloadGen((g) => g + 1);
+      if (info.host && info.viaHost && info.host !== info.viaHost) {
+        showStreamRefreshToast(t("Switched node ({host})", { host: info.host }));
+      } else {
+        showStreamRefreshToast(t("Stream link refreshed"));
+      }
+    },
+    [showStreamRefreshToast, t],
+  );
+  const {
+    slowLoad,
+    transcodedUrl,
+    sourceError,
+    clearSourceError,
+    retryCurrentSource,
+    refreshingStream,
+  } = useAutoRetry({
+    bridgeRef,
+    src,
+    snap,
+    stremioServerTranscode: settings.stremioServerTranscode,
+    instantPlay: settings.instantPlay,
+    inRoom,
+    debrids,
+    selfFrameReadyRef,
+    openPicker,
+    engineFailure: genuineFailure,
+    isP2pEngine,
+    engineStats,
+    onSameUrlReload: handleSameUrlReload,
+    onStreamRefreshed: handleStreamRefreshed,
+  });
 
   useWakeReconnect({ bridgeRef, src, snap });
 
@@ -1461,11 +1500,37 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
 
   const playStreamRef = liveStreamRef ?? src.streamRef;
   const playUrl = liveUrl ?? src.url;
+  const refreshCurrentStream = useCallback(async (): Promise<boolean> => {
+    if (/^https?:\/\//i.test(liveUrl) && !isLiveLike && !isP2pEngine) {
+      showStreamRefreshToast(t("Refreshing stream link…"), 0);
+    }
+    const ok = await retryCurrentSource({
+      url: liveUrl,
+      headers: activeMediaSrc.headers,
+    });
+    if (ok) {
+      setSwitcherOpen(false);
+    } else {
+      clearStreamRefreshToast();
+    }
+    return ok;
+  }, [
+    liveUrl,
+    isLiveLike,
+    isP2pEngine,
+    activeMediaSrc.headers,
+    retryCurrentSource,
+    showStreamRefreshToast,
+    clearStreamRefreshToast,
+    setSwitcherOpen,
+    t,
+  ]);
   useTrickplay({
     url: playUrl,
     enabled: settings.seekPreviewEnabled,
     isLive: isLiveLike,
     ready: snap.firstFrameReady || snap.durationSec > 0,
+    reloadGen: trickplayReloadGen,
   });
   const adSegments = useAdSegments(
     src.meta.id,
@@ -1631,7 +1696,7 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
     anime4kMode: anime4k.mode,
     onAnime4kMode: anime4k.setMode,
     anime4kAvailable: anime4k.available,
-    subDropToast: svpToast ?? subDropToast,
+    subDropToast: streamRefreshToast ?? svpToast ?? subDropToast,
     pipMode,
     drawMode,
     cast,
@@ -1746,6 +1811,8 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
     dvrOpen,
     setSwitcherOpen,
     onSwitchStream,
+    onRefreshCurrent: refreshCurrentStream,
+    refreshingCurrent: refreshingStream,
     debridSlugs: debrids.map((d) => d.slug),
     isSeriesPlayback: showEpisodePanel,
     episodePanelOpen,
@@ -1918,7 +1985,10 @@ function NativePlayerView({ src }: { src: PlayerSrc }) {
           }}
           onRetry={() => {
             if ((src.autoFired === false || sourceError.midPlayback) && !sourceError.exhausted) {
-              retryCurrentSource();
+              void retryCurrentSource({
+                url: liveUrl,
+                headers: activeMediaSrc.headers,
+              });
               return;
             }
             clearSourceError();

@@ -182,6 +182,8 @@ export type PlayerOverlayLayersProps = {
   dvrOpen: boolean;
   setSwitcherOpen: (fn: (v: boolean) => boolean) => void;
   onSwitchStream: Switcher["onPick"];
+  onRefreshCurrent?: Switcher["onRefreshCurrent"];
+  refreshingCurrent?: boolean;
   debridSlugs: string[];
   isSeriesPlayback: boolean;
   episodePanelOpen: boolean;
@@ -519,6 +521,8 @@ export const PlayerOverlayLayers = memo(function PlayerOverlayLayers(p: PlayerOv
         open={p.switcherOpen && !p.tenFoot}
         onClose={() => p.setSwitcherOpen(() => false)}
         onPick={p.onSwitchStream}
+        onRefreshCurrent={p.onRefreshCurrent}
+        refreshingCurrent={p.refreshingCurrent}
         resolvingKey={p.swapResolvingKey}
         currentUrl={p.liveUrl}
         currentInfoHash={p.currentInfoHash ?? null}

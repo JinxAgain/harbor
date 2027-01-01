@@ -14,7 +14,9 @@ function deferred<T = any>() {
   return { promise, resolve, reject };
 }
 
-function probeHarness() {
+function probeHarness(
+  opts: { isLocalUrl?: (url: string) => boolean; initialPosition?: number } = {},
+) {
   const effects: Array<{ deps?: unknown[]; cleanup?: () => void }> = [];
   const refs: Array<{ current: any }> = [];
   const states: any[] = [];
@@ -23,7 +25,7 @@ function probeHarness() {
   let si = 0;
   let mi = 0;
   let ei = 0;
-  let position = 0;
+  let position = opts.initialPosition ?? 0;
   let timer = 0;
   const timers = new Map<number, { id: number; cb: () => void; ms: number; cleared: boolean }>();
   let pending: Array<{ i: number; deps?: unknown[]; run: () => any }> = [];
@@ -72,7 +74,7 @@ function probeHarness() {
     getPlaybackPosition: () => position,
     getPlaybackBuffered: () => 0,
     usePlaybackFlag: (read: () => boolean) => read(),
-    isLocalUrl: () => false,
+    isLocalUrl: opts.isLocalUrl ?? (() => false),
     isTruncatedEnd: () => false,
     clearOnePickerCache() {},
     registerStreamProxy: () => Promise.resolve({ sessionId: "s", url: "https://proxy.test/s" }),
@@ -179,6 +181,9 @@ function probeHarness() {
     bridge,
     streamProbes,
     pickers,
+    setPosition: (sec: number) => {
+      position = sec;
+    },
     next: (url = "http://127.0.0.1:7000/play/other") =>
       render({
         src: { ...params.src, url, meta: { id: "tt0369179", type: "series" } },
@@ -435,4 +440,150 @@ test("6. http_error probe surfaces real status, host, and sanitized detail", asy
     "Offline download timed out. Please retry in a few moments.",
   );
   assert.equal(res.sourceError?.probing, false);
+});
+
+test("7. retryCurrentSource pre-probes HTTP VOD stream and reloads clean URL with resume position", async () => {
+  const refreshed: any[] = [];
+  const h = probeHarness({ initialPosition: 42.5 });
+  h.render({
+    snap: { ...emptySnapshot, status: "playing", firstFrameReady: true, durationSec: 1200 },
+    onStreamRefreshed: (info: any) => refreshed.push(info),
+  });
+
+  const promise = h.render().retryCurrentSource();
+  assert.equal(h.streamProbes.length, 1);
+  assert.equal(h.streamProbes[0].args[0], "http://127.0.0.1:7000/play/abc123");
+  assert.deepEqual(h.streamProbes[0].args[1], { "X-Test": "1" });
+  assert.equal(h.bridge.loads.length, 0, "must wait for pre-probe before reloading mpv");
+  assert.equal(h.render().refreshingStream, true);
+
+  h.streamProbes[0].job.resolve({
+    status: 206,
+    host: "dl-a10b-1558.mypikpak.net",
+    viaHost: "127.0.0.1:7000",
+    reason: "ready",
+    retryAfterSec: null,
+    detail: null,
+  });
+  const ok = await promise;
+  assert.equal(ok, true);
+  assert.equal(h.bridge.loads.length, 1);
+  assert.equal(h.bridge.loads[0].url, "http://127.0.0.1:7000/play/abc123");
+  assert.equal(h.bridge.loads[0].startAtSec, 42.5);
+  assert.equal(h.bridge.loads[0].preserveSubtitles, true);
+  assert.equal(h.render().refreshingStream, false);
+  assert.deepEqual(refreshed, [
+    {
+      url: "http://127.0.0.1:7000/play/abc123",
+      host: "dl-a10b-1558.mypikpak.net",
+      viaHost: "127.0.0.1:7000",
+    },
+  ]);
+});
+
+test("8. retryCurrentSource surfaces archive_restoring without reloading mpv", async () => {
+  const h = probeHarness({ initialPosition: 10 });
+  h.render({
+    snap: { ...emptySnapshot, status: "playing", firstFrameReady: true, durationSec: 1200 },
+  });
+
+  const promise = h.render().retryCurrentSource();
+  assert.equal(h.streamProbes.length, 1);
+
+  h.streamProbes[0].job.resolve({
+    status: 503,
+    host: "dl-a10b-1533.mypikpak.net",
+    viaHost: "127.0.0.1:7000",
+    reason: "archive_restoring",
+    retryAfterSec: 15,
+    detail: "Archive · Restoring",
+  });
+  const ok = await promise;
+  assert.equal(ok, false);
+  assert.equal(h.bridge.loads.length, 0);
+  const res = h.render();
+  assert.equal(res.refreshingStream, false);
+  assert.equal(res.sourceError?.reason, "archive_restoring");
+  assert.equal(res.sourceError?.autoRetryInSec, 15);
+  assert.equal(res.sourceError?.host, "dl-a10b-1533.mypikpak.net");
+});
+
+test("9. retryCurrentSource skips pre-probe for local files, live channels, P2P, and skipPreProbe", async () => {
+  const hLocal = probeHarness({ isLocalUrl: () => true });
+  assert.equal(await hLocal.render().retryCurrentSource(), true);
+  assert.equal(hLocal.streamProbes.length, 0);
+  assert.equal(hLocal.bridge.loads.length, 1);
+
+  const hLive = probeHarness();
+  hLive.render({
+    src: { url: "http://127.0.0.1:7000/live/1", meta: { id: "iptv:1", type: "tv" }, subtitles: [] },
+  });
+  assert.equal(await hLive.render().retryCurrentSource(), true);
+  assert.equal(hLive.streamProbes.length, 0);
+  assert.equal(hLive.bridge.loads.length, 1);
+
+  const hP2p = probeHarness();
+  hP2p.render({ isP2pEngine: true });
+  assert.equal(await hP2p.render().retryCurrentSource(), true);
+  assert.equal(hP2p.streamProbes.length, 0);
+  assert.equal(hP2p.bridge.loads.length, 1);
+
+  const hSkip = probeHarness();
+  assert.equal(await hSkip.render().retryCurrentSource({ skipPreProbe: true }), true);
+  assert.equal(hSkip.streamProbes.length, 0);
+  assert.equal(hSkip.bridge.loads.length, 1);
+});
+
+test("10. overlapping retryCurrentSource calls supersede stale probe", async () => {
+  const h = probeHarness();
+  const first = h.render().retryCurrentSource();
+  const second = h.render().retryCurrentSource();
+  assert.equal(h.streamProbes.length, 2);
+
+  h.streamProbes[0].job.resolve({
+    status: 206,
+    host: "stale.mypikpak.net",
+    viaHost: "127.0.0.1:7000",
+    reason: "ready",
+    retryAfterSec: null,
+    detail: null,
+  });
+  assert.equal(await first, false);
+  assert.equal(h.bridge.loads.length, 0, "stale refresh must not reload mpv");
+  assert.equal(h.render().refreshingStream, true, "newer refresh still owns refreshingStream");
+
+  h.streamProbes[1].job.resolve({
+    status: 206,
+    host: "fresh.mypikpak.net",
+    viaHost: "127.0.0.1:7000",
+    reason: "ready",
+    retryAfterSec: null,
+    detail: null,
+  });
+  assert.equal(await second, true);
+  assert.equal(h.bridge.loads.length, 1);
+  assert.equal(h.render().refreshingStream, false);
+});
+
+test("11. retryCurrentSource supports overridden url and headers after in-place switch", async () => {
+  const h = probeHarness();
+  const promise = h.render().retryCurrentSource({
+    url: "http://127.0.0.1:7000/play/swapped",
+  });
+  assert.equal(h.streamProbes.length, 1);
+  assert.equal(h.streamProbes[0].args[0], "http://127.0.0.1:7000/play/swapped");
+  assert.equal(h.streamProbes[0].args[1], undefined);
+
+  h.streamProbes[0].job.resolve({
+    status: 206,
+    host: "dl-a10b-0861.mypikpak.net",
+    viaHost: "127.0.0.1:7000",
+    reason: "ready",
+    retryAfterSec: null,
+    detail: null,
+  });
+  assert.equal(await promise, true);
+  assert.equal(h.bridge.loads.length, 1);
+  assert.equal(h.bridge.loads[0].url, "http://127.0.0.1:7000/play/swapped");
+  assert.equal(h.bridge.loads[0].headers, undefined);
 });

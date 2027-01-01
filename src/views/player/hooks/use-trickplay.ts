@@ -12,11 +12,13 @@ export function useTrickplay({
   enabled,
   isLive,
   ready = true,
+  reloadGen = 0,
 }: {
   url: string;
   enabled: boolean;
   isLive?: boolean;
   ready?: boolean;
+  reloadGen?: number;
 }) {
   useEffect(() => {
     if (!enabled || !url) {
@@ -51,5 +53,5 @@ export function useTrickplay({
       setTrickplayState({ active: false, bufferedOnly: false });
       void trickplayStop();
     };
-  }, [url, enabled, isLive, ready]);
+  }, [url, enabled, isLive, ready, reloadGen]);
 }
